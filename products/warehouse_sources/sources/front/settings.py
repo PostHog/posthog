@@ -75,6 +75,30 @@ _CONTACT_LIST_FANOUT = DependentEndpointConfig(
     parent_field_renames={"id": "contact_list_id"},
 )
 
+_KNOWLEDGE_BASE_FANOUT = DependentEndpointConfig(
+    parent_name="knowledge_bases",
+    resolve_param="knowledge_base_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "knowledge_base_id"},
+)
+
+_LINK_FANOUT = DependentEndpointConfig(
+    parent_name="links",
+    resolve_param="link_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "link_id"},
+)
+
+_SHIFT_FANOUT = DependentEndpointConfig(
+    parent_name="shifts",
+    resolve_param="shift_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "shift_id"},
+)
+
 
 def _datetime_incremental_field(field_name: str) -> IncrementalField:
     # Front timestamps are Unix epoch seconds, surfaced to users as a datetime cursor but
@@ -212,6 +236,43 @@ FRONT_ENDPOINTS: dict[str, FrontEndpointConfig] = {
         primary_keys=["contact_list_id", "id"],
         limit=100,
         fanout=_CONTACT_LIST_FANOUT,
+    ),
+    "knowledge_bases": FrontEndpointConfig(name="knowledge_bases", path="/knowledge_bases", partition_key="created_at"),
+    "knowledge_base_articles": FrontEndpointConfig(
+        name="knowledge_base_articles",
+        path="/knowledge_bases/{knowledge_base_id}/articles",
+        primary_keys=["knowledge_base_id", "id"],
+        partition_key="created_at",
+        limit=100,
+        fanout=_KNOWLEDGE_BASE_FANOUT,
+    ),
+    "knowledge_base_categories": FrontEndpointConfig(
+        name="knowledge_base_categories",
+        path="/knowledge_bases/{knowledge_base_id}/categories",
+        primary_keys=["knowledge_base_id", "id"],
+        partition_key="created_at",
+        limit=100,
+        fanout=_KNOWLEDGE_BASE_FANOUT,
+    ),
+    # Links carry no creation timestamp, and `id` is the only sort Front accepts.
+    "links": FrontEndpointConfig(name="links", path="/links", limit=100, sort_by="id", sort_order="asc"),
+    # One conversation can be attached to many links, so key on the pair.
+    "link_conversations": FrontEndpointConfig(
+        name="link_conversations",
+        path="/links/{link_id}/conversations",
+        primary_keys=["link_id", "id"],
+        partition_key="created_at",
+        limit=100,
+        sort_by="date",
+        sort_order="asc",
+        fanout=_LINK_FANOUT,
+    ),
+    "shifts": FrontEndpointConfig(name="shifts", path="/shifts", partition_key="created_at"),
+    "shift_teammates": FrontEndpointConfig(
+        name="shift_teammates",
+        path="/shifts/{shift_id}/teammates",
+        primary_keys=["shift_id", "id"],
+        fanout=_SHIFT_FANOUT,
     ),
 }
 

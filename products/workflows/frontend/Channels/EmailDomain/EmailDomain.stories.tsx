@@ -194,6 +194,15 @@ export const VerifyingPollingStopped: Story = {
     },
 }
 
+export const VerifyingWithoutOptionalSpf: Story = {
+    args: {
+        host: 'cloudflare',
+        seed: (backend) => backend.publishRecords(DOMAIN, (record) => record.kind !== 'spf'),
+        stage: (_, id) => emailDomainStatusLogic.findMounted({ id })?.actions.stopPolling(),
+    },
+    parameters: pollingStory,
+}
+
 export const VerifyingRecordsInPlace: Story = {
     args: {
         host: 'cloudflare',

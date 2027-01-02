@@ -505,15 +505,17 @@ def sync_execute(
 
     add_fallback_query_tags(tags)
 
+    routing_product = None if tags.product_from_client else tags.product
+
     # A ch_user tag wins on the Max AI worker, because the worker also hosts work with its own
     # ClickHouse user and concurrency budget, such as the alerts platform's AI insight checks.
-    if tags.product == Product.MAX_AI or (tags.service_name == "temporal-worker-max-ai" and not tags.ch_user):
+    if routing_product == Product.MAX_AI or (tags.service_name == "temporal-worker-max-ai" and not tags.ch_user):
         ch_user = ClickHouseUser.MAX_AI
-    elif tags.product == Product.ENDPOINTS:
+    elif routing_product == Product.ENDPOINTS:
         ch_user = ClickHouseUser.ENDPOINTS
-    elif tags.product == Product.BILLING:
+    elif routing_product == Product.BILLING:
         ch_user = ClickHouseUser.BILLING
-    elif tags.product == Product.LLM_ANALYTICS and tags.kind == "temporal" and ch_user == ClickHouseUser.DEFAULT:
+    elif routing_product == Product.LLM_ANALYTICS and tags.kind == "temporal" and ch_user == ClickHouseUser.DEFAULT:
         # Temporal only, because the interactive AI observability API shares this product tag and
         # belongs on APP rather than behind a batch concurrency budget. Callers that named a user
         # keep it, so HogQL's own metadata lookups don't spend the budget meant for real queries.

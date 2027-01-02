@@ -1,3 +1,6 @@
+import { FeatureFlagKey } from 'lib/constants'
+import { FeatureFlagsSet, peekFeatureFlag } from 'lib/logic/featureFlagLogic'
+
 import type { UserType } from '~/types'
 
 import type { ProductPushCampaignApi } from 'products/growth/frontend/generated/api.schemas'
@@ -13,12 +16,14 @@ export type NavPanelSlotCard =
 export function pickNavPanelSlotCard({
     isCloudOrDev,
     broadcastPayload,
+    featureFlags,
     activeCampaign,
     campaignResolved,
     user,
 }: {
     isCloudOrDev: boolean | undefined
     broadcastPayload: unknown
+    featureFlags: FeatureFlagsSet
     activeCampaign: ProductPushCampaignApi | null
     campaignResolved: boolean
     user: UserType | null
@@ -28,7 +33,12 @@ export function pickNavPanelSlotCard({
     }
 
     // A hand-authored broadcast outranks the scheduler, so an automated push never preempts a deliberate message.
-    if (isBroadcastPayload(broadcastPayload)) {
+    if (
+        isBroadcastPayload(broadcastPayload) &&
+        // Peeked, so the gate check does not count as an exposure of the gating flag.
+        (!broadcastPayload.requiredFlag ||
+            !!peekFeatureFlag(featureFlags, broadcastPayload.requiredFlag as FeatureFlagKey))
+    ) {
         return { type: NAV_PANEL_CARD_TYPE.BROADCAST, broadcast: broadcastPayload }
     }
 

@@ -52,6 +52,9 @@ class FinnhubEndpointConfig:
     # Documented hard cap on rows one call can return. Finnhub gives these endpoints no
     # pagination, so a response at the cap means the window was silently truncated.
     max_rows_per_request: Optional[int] = None
+    # Incremental requests start on the watermark day itself, so an append sync writes that
+    # day's rows again. Endpoints whose last event can repeat across syncs stay merge-only.
+    supports_append: bool = True
     should_sync_default: bool = True
     description: Optional[str] = None
 
@@ -337,6 +340,105 @@ FINNHUB_ENDPOINTS: dict[str, FinnhubEndpointConfig] = {
         primary_keys=["symbol", "peer"],
         should_sync_default=False,
         description="Comparable companies for each configured symbol, one row per peer. Full refresh.",
+    ),
+    "price_target": FinnhubEndpointConfig(
+        name="price_target",
+        path="/stock/price-target",
+        single_object=True,
+        requires_symbol=True,
+        primary_keys=["symbol"],
+        should_sync_default=False,
+        description="Latest analyst price target consensus (high, low, mean, median) for each configured symbol. Full refresh.",
+    ),
+    "upgrade_downgrade": FinnhubEndpointConfig(
+        name="upgrade_downgrade",
+        path="/stock/upgrade-downgrade",
+        requires_symbol=True,
+        # Rating changes carry no id. One firm changes its rating on a symbol at most once at a
+        # given time, so the firm and the time identify the row.
+        primary_keys=["symbol", "company", "gradeTime"],
+        partition_key="gradeTime",
+        windowed=True,
+        lookback_days=1825,
+        should_sync_default=False,
+        supports_append=False,
+        incremental_fields=[
+            {
+                "label": "gradeTime",
+                "type": IncrementalFieldType.DateTime,
+                "field": "gradeTime",
+                "field_type": IncrementalFieldType.Integer,
+            },
+        ],
+        description="Individual analyst upgrade, downgrade, initiation and maintained-rating events, for each configured symbol. Supports incremental sync on the grade time.",
+    ),
+    "stock_splits": FinnhubEndpointConfig(
+        name="stock_splits",
+        path="/stock/split",
+        requires_symbol=True,
+        primary_keys=["symbol", "date"],
+        partition_key="date",
+        windowed=True,
+        # `from`/`to` are required here. Splits are rare, and an old split still changes how
+        # older per-share figures read, so the first sync reaches back 20 years.
+        lookback_days=7300,
+        should_sync_default=False,
+        supports_append=False,
+        incremental_fields=[
+            {
+                "label": "date",
+                "type": IncrementalFieldType.DateTime,
+                "field": "date",
+                "field_type": IncrementalFieldType.Date,
+            },
+        ],
+        description="Stock split events with the from and to factors, for each configured symbol. Supports incremental sync on the split date.",
+    ),
+    # Consensus estimates are revised until the period reports, so they are full refresh. The
+    # quarterly series is Finnhub's default; rows carry no frequency of their own.
+    "eps_estimates": FinnhubEndpointConfig(
+        name="eps_estimates",
+        path="/stock/eps-estimate",
+        data_key="data",
+        requires_symbol=True,
+        primary_keys=["symbol", "period"],
+        partition_key="period",
+        fixed_params={"freq": "quarterly"},
+        should_sync_default=False,
+        description="Quarterly consensus EPS estimates (average, high, low, analyst count) for each configured symbol. Full refresh.",
+    ),
+    "revenue_estimates": FinnhubEndpointConfig(
+        name="revenue_estimates",
+        path="/stock/revenue-estimate",
+        data_key="data",
+        requires_symbol=True,
+        primary_keys=["symbol", "period"],
+        partition_key="period",
+        fixed_params={"freq": "quarterly"},
+        should_sync_default=False,
+        description="Quarterly consensus revenue estimates (average, high, low, analyst count) for each configured symbol. Full refresh.",
+    ),
+    "ebitda_estimates": FinnhubEndpointConfig(
+        name="ebitda_estimates",
+        path="/stock/ebitda-estimate",
+        data_key="data",
+        requires_symbol=True,
+        primary_keys=["symbol", "period"],
+        partition_key="period",
+        fixed_params={"freq": "quarterly"},
+        should_sync_default=False,
+        description="Quarterly consensus EBITDA estimates (average, high, low, analyst count) for each configured symbol. Full refresh.",
+    ),
+    "ebit_estimates": FinnhubEndpointConfig(
+        name="ebit_estimates",
+        path="/stock/ebit-estimate",
+        data_key="data",
+        requires_symbol=True,
+        primary_keys=["symbol", "period"],
+        partition_key="period",
+        fixed_params={"freq": "quarterly"},
+        should_sync_default=False,
+        description="Quarterly consensus EBIT estimates (average, high, low, analyst count) for each configured symbol. Full refresh.",
     ),
     # --- Per-index fan-out (requires configured indices) ---
     "index_constituents": FinnhubEndpointConfig(

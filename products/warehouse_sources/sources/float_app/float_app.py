@@ -221,7 +221,7 @@ def _report_window_pages(
         response.raise_for_status()
         payload = response.json()
         rows = payload.get(envelope_key) if isinstance(payload, dict) else None
-        # A month with no people is a valid empty list. A missing or non-list envelope is a changed
+        # A month with no rows is a valid empty list. A missing or non-list envelope is a changed
         # response shape, and this table is full refresh, so treating it as empty drops the month.
         if not isinstance(rows, list):
             raise ValueError(f"Float returned no `{envelope_key}` list for {config.path} {window.start}")

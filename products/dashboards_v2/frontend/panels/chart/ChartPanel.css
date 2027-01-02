@@ -12,13 +12,6 @@
     color: var(--danger);
 }
 
-.ChartPanel__ignored {
-    overflow: hidden;
-    color: var(--muted-foreground);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
 .ChartPanel__frame {
     position: relative;
     display: flex;

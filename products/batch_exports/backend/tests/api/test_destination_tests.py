@@ -456,7 +456,11 @@ def test_can_run_databricks_test_step_for_new_destination(
                 "server_hostname": "my-server-hostname",
                 "client_id": "my-client-id",
                 "client_secret": "my-client-secret",
-                "integration": databricks_integration,
+                "integration": {
+                    "config": databricks_integration.config,
+                    "sensitive_config": databricks_integration.sensitive_config,
+                    "organization_id": str(team.organization_id),
+                },
             }
         )
 

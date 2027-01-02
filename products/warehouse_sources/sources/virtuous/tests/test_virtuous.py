@@ -101,6 +101,59 @@ def test_communications_fanout_resumes_on_the_next_child_page() -> None:
     assert resumed.rows == [remaining_row, next_campaign_row]
 
 
+def test_project_notes_walk_each_project_to_its_last_page_and_carry_the_project_id() -> None:
+    projects = ScriptedResponse(json={"list": [{"id": 3}, {"id": 4}], "total": 2})
+    first_page = [{"id": 100 + offset, "note": "Site visit"} for offset in range(1000)]
+    last_row = {"id": 1100, "note": "Budget review"}
+    result = _driver().run(
+        "project_notes",
+        [
+            projects,
+            ScriptedResponse(json={"list": first_page, "total": 1001}),
+            ScriptedResponse(json={"list": [last_row], "total": 1001}),
+            ScriptedResponse(json={"list": [], "total": 0}),
+        ],
+    )
+
+    assert result.raised is None
+    assert result.paths == [
+        "/api/Project/Query",
+        "/api/ProjectNote/ByProject/3",
+        "/api/ProjectNote/ByProject/3",
+        "/api/ProjectNote/ByProject/4",
+    ]
+    assert result.params("skip") == ["0", "0", "1000", "0"]
+    assert [request.method for request in result.requests] == ["POST", "GET", "GET", "GET"]
+    assert [row["_projects_id"] for row in result.rows] == [3] * 1001
+    assert result.rows[-1]["id"] == 1100
+
+
+def test_volunteer_attendance_binds_opportunity_and_volunteer_and_reads_the_bare_array() -> None:
+    volunteers = ScriptedResponse(
+        json={
+            "list": [{"id": 11, "volunteerOpportunityId": 5}, {"id": 12, "volunteerOpportunityId": 6}],
+            "total": 2,
+        }
+    )
+    attendance = [
+        {"id": 900, "volunteerId": 11, "volunteerOpportunityId": 5, "hours": 2.5},
+        {"id": 901, "volunteerId": 11, "volunteerOpportunityId": 5, "hours": 4.0},
+    ]
+    result = _driver().run(
+        "volunteer_attendance", [volunteers, ScriptedResponse(json=attendance), ScriptedResponse(json=[])]
+    )
+
+    assert result.raised is None
+    assert result.paths == [
+        "/api/Volunteer/Search",
+        "/api/VolunteerOpportunity/5/Volunteers/11/Attendance",
+        "/api/VolunteerOpportunity/6/Volunteers/12/Attendance",
+    ]
+    assert result.params("skip") == ["0", None, None]
+    assert result.params("take") == ["1000", None, None]
+    assert result.rows == attendance
+
+
 @pytest.mark.parametrize("total", [1000, None])
 def test_communications_page_cap_fails_instead_of_publishing_an_incomplete_refresh(
     monkeypatch: pytest.MonkeyPatch, total: int | None

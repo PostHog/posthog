@@ -6,7 +6,7 @@ from products.warehouse_sources.sources.freshsales.freshsales import (
     check_credentials,
     freshsales_source,
 )
-from products.warehouse_sources.sources.freshsales.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.freshsales.settings import ENDPOINTS, FRESHSALES_ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -97,6 +97,7 @@ Both are available under **Profile settings → API settings** in Freshsales.
                 supports_incremental=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 supports_append=bool(INCREMENTAL_FIELDS.get(endpoint)),
                 incremental_fields=INCREMENTAL_FIELDS.get(endpoint, []),
+                should_sync_default=FRESHSALES_ENDPOINTS[endpoint].should_sync_default,
             )
             for endpoint in list(ENDPOINTS)
         ]

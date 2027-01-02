@@ -16,6 +16,10 @@ FLOWS_PAGE_SIZE = 100
 # The Flows API is not served from this data center.
 FLOWS_UNSUPPORTED_DATA_CENTERS = ("101",)
 
+# The docs disagree on whether a coupon list request without `status` returns every list or only
+# active ones, so the source asks for each documented status.
+COUPON_LIST_STATUSES = ("ACTIVE", "ARCHIVED", "EXPIRED")
+
 # Without this, the underlying rest_source client never times out a stalled connection.
 REQUEST_TIMEOUT_SECONDS = 60
 
@@ -100,6 +104,11 @@ MOENGAGE_ENDPOINTS: dict[str, MoEngageEndpointConfig] = {
         name="subscription_categories",
         path="/v5/subscription-categories",
         primary_keys=["name"],
+    ),
+    "coupon_lists": MoEngageEndpointConfig(
+        name="coupon_lists",
+        path="/v1/coupon-list",
+        primary_keys=["_id"],
     ),
     "daily_campaign_report": MoEngageEndpointConfig(
         name="daily_campaign_report",

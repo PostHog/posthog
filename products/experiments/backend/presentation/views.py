@@ -26,12 +26,11 @@ from posthog.api.tagged_item import (
     TaggedItemViewSetMixin,
 )
 from posthog.api.utils import MAX_LISTED_IDS, action
-from posthog.auth import ProjectSecretAPIKeyAuthentication
+from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication, is_mcp_request
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated
 from posthog.models.activity_logging.activity_log import ActivityLog, get_activity_page
 from posthog.models.activity_logging.activity_page import ActivityLogPaginatedResponseSerializer, activity_page_response
-from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.paging import Page, PageRequest
@@ -57,7 +56,6 @@ from posthog.rate_limit import (
     SessionEventDeltasSustainedRateThrottle,
 )
 from posthog.scopes.checks import scopes_not_covered
-from posthog.user_permissions import UserPermissions
 from posthog.utils import str_to_bool
 
 from products.access_control.backend.facade.api import (
@@ -65,18 +63,18 @@ from products.access_control.backend.facade.api import (
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.experiments.backend.facade import (
     experiments as experiments_facade,
     lifecycle,
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
+    api_client_recalculation_trigger,
     get_experiment_health,
     get_latest_recalculation,
     get_recalculation_run,
@@ -133,7 +131,6 @@ from products.experiments.backend.facade.sessions import (
 )
 from products.experiments.backend.facade.setup_context import build_setup_context
 from products.experiments.backend.facade.warehouse_native_access import validate_warehouse_native_connection_access
-from products.experiments.backend.presentation.saved_metrics import list_access
 from products.experiments.backend.presentation.scout_writes import (
     is_true,
     refuse_scout_cleanup_pr,
@@ -235,9 +232,7 @@ def _slugify_feature_flag_key(name: str, *, team_id: int) -> str:
     return candidate
 
 
-def _accessible_session_ids(
-    request: Request, user_access_control: UserAccessControl, team: Team, session_ids: list[str]
-) -> list[str]:
+def _accessible_session_ids(request: Request, team: Team, session_ids: list[str]) -> list[str]:
     """Drop session ids whose recording the viewer is denied at the object level.
 
     The resource-level `session_recording` check the session-context actions run first grants
@@ -255,13 +250,7 @@ def _accessible_session_ids(
         # scope and project membership instead of object-level RBAC.
         return session_ids
 
-    access = session_replay_api.recording_viewer_access(
-        team.id,
-        session_ids,
-        Subject(user_id=user_access_control.user.pk)
-        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
-        else None,
-    )
+    access = session_replay_api.recording_viewer_access(team.id, session_ids, request_subject(request))
     return [session_id for session_id in session_ids if access.get(session_id, True)]
 
 
@@ -597,10 +586,10 @@ class EnterpriseExperimentsViewSet(
     def _list_access(
         self, resource: Literal["experiment", "experiment_saved_metric"], *, include_all_if_admin: bool = False
     ) -> ListAccess | None:
-        return list_access(
-            self.user_access_control,
+        return experiments_facade.list_access(
             resource,
-            viewer_id=cast(User, self.request.user).id,
+            team_id=self.team.pk,
+            subject=request_subject(self.request),
             include_all_if_admin=include_all_if_admin,
         )
 
@@ -679,9 +668,9 @@ class EnterpriseExperimentsViewSet(
         """The team default cleanup repository is environment-wide configuration; writing it via
         experiments_config requires project admin (TeamMemberStrictManagementPermission), so the
         write through end/ship_variant must hold the same bar."""
-        user_permissions = UserPermissions(user=cast(User, request.user))
-        effective_level = user_permissions.team(self.team).effective_membership_level
-        if effective_level is None or effective_level < OrganizationMembership.Level.ADMIN:
+        if not authorization.check(
+            resource=Resource.project(self.team.pk), action=Action.EDIT, subject=request_subject(request)
+        ):
             raise PermissionDenied("Setting the default cleanup repository requires project admin access.")
 
     def _check_copy_target_access(self, request: Request, target_team: Team) -> None:
@@ -697,16 +686,23 @@ class EnterpriseExperimentsViewSet(
         if scoped_teams is not None and target_team.id not in scoped_teams:
             raise PermissionDenied(f"API key does not have access to the requested project: ID {target_team.id}.")
 
-        user = cast(User, request.user)
-        effective_level = UserPermissions(user=user).team(target_team).effective_membership_level
-        if effective_level is None or effective_level < OrganizationMembership.Level.MEMBER:
+        subject = request_subject(request)
+        if not authorization.check(resource=Resource.project(target_team.pk), action=Action.VIEW, subject=subject):
             raise PermissionDenied("You do not have write access to the target project.")
 
-        target_access_control = UserAccessControl(user=user, team=target_team)
-        if not target_access_control.check_access_level_for_object(
-            target_team, required_level="member"
-        ) or not target_access_control.check_access_level_for_resource("experiment", required_level="editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.EXPERIMENT, project_id=target_team.pk),
+            action=Action.EDIT,
+            subject=subject,
+        ):
             raise PermissionDenied("You do not have permission to create experiments in the target project.")
+
+    def _has_replay_access(self, request: Request) -> bool:
+        return authorization.check(
+            resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        )
 
     def _token_can_write_feature_flag(self, request: Request) -> bool:
         """Whether the request's token carries feature_flag:write.
@@ -1493,7 +1489,11 @@ class EnterpriseExperimentsViewSet(
         # Scope checks alone don't cover resource-level access controls: this action runs on the
         # experiment viewset, so AccessControlPermission only verifies experiment access. Check
         # prompt access explicitly before validation queries LLMPrompt and leaks which names exist.
-        if not self.user_access_control.check_access_level_for_resource("llm_prompt", required_level="viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.LLM_PROMPT, project_id=self.team.pk),
+            action=Action.VIEW,
+            subject=request_subject(request),
+        ):
             raise PermissionDenied("Creating an experiment from a prompt requires LLM analytics access.")
 
         serializer = CreateFromPromptInputSerializer(data=request.data, context={"team": self.team})
@@ -1714,7 +1714,9 @@ class EnterpriseExperimentsViewSet(
             201: ExperimentMetricsRecalculationJobSerializer,
             429: OpenApiResponse(
                 description=(
-                    "A manual trigger arrived less than five minutes after the latest completed run finished. "
+                    "A manual trigger arrived less than five minutes after the latest completed run finished, "
+                    "or a request with an API key or OAuth token found its organization's recalculation budget "
+                    "empty (code `recalculation_budget_exhausted`). "
                     "Retry-After carries the seconds until the next run is allowed."
                 )
             ),
@@ -1739,7 +1741,11 @@ class EnterpriseExperimentsViewSet(
         already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
         a run that is already failed: every metric carries the `recalculation_window_too_long` error in
         `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger within five
-        minutes after the latest completed run finished returns 429 with a Retry-After header. While recalculations are
+        minutes after the latest completed run finished, or a request authenticated with an API key or OAuth token
+        within five minutes after the latest finished run, completed or failed, returns 429 with a Retry-After header. A request
+        authenticated with an API key or OAuth token that would create a new run also spends one unit of a budget shared by its
+        organization (10 runs at once, then one more every 3 minutes); an empty budget returns 429 with the code
+        `recalculation_budget_exhausted` and a Retry-After header. While recalculations are
         paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
         include the `results` array — at POST time the workflow has just been queued and no per-metric
         results exist yet. Clients should poll `GET metrics_recalculation/{id}/` for results as the workflow
@@ -1749,8 +1755,12 @@ class EnterpriseExperimentsViewSet(
         request_serializer = RecalculateMetricsRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        is_mcp_client = request.headers.get("x-posthog-client") == "mcp"
-        trigger = RECALCULATION_TRIGGER_AGENT_MCP if is_mcp_client else request_serializer.validated_data["trigger"]
+        if isinstance(request.successful_authenticator, SessionAuthentication):
+            trigger = request_serializer.validated_data["trigger"]
+        elif is_mcp_request(request):
+            trigger = RECALCULATION_TRIGGER_AGENT_MCP
+        else:
+            trigger = api_client_recalculation_trigger(request_serializer.validated_data["trigger"])
 
         # request.user is User | AnonymousUser at the DRF level; the viewset enforces auth so it's a User here.
         experiments_facade.assert_user_may_run_warehouse_native_sources(
@@ -2003,10 +2013,10 @@ class EnterpriseExperimentsViewSet(
         if not session_id:
             raise ValidationError({"session_id": ["This field is required."]})
 
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not self._has_replay_access(request):
             raise PermissionDenied("Reading session experiment context requires session replay access.")
 
-        if not _accessible_session_ids(request, self.user_access_control, self.team, [session_id]):
+        if not _accessible_session_ids(request, self.team, [session_id]):
             raise PermissionDenied("You don't have access to this recording.")
 
         # detail=False actions skip the automatic list-action ACL filtering, so filter here —
@@ -2052,12 +2062,12 @@ class EnterpriseExperimentsViewSet(
         """
         session_ids: list[str] = request.validated_data["session_ids"]
 
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not self._has_replay_access(request):
             raise PermissionDenied("Reading session experiment context requires session replay access.")
 
         # Denied recordings are omitted rather than rejecting the batch, matching how the response
         # already treats a session whose recording metadata doesn't exist.
-        session_ids = _accessible_session_ids(request, self.user_access_control, self.team, session_ids)
+        session_ids = _accessible_session_ids(request, self.team, session_ids)
 
         # detail=False actions skip the automatic list-action ACL filtering, so filter here —
         # private experiments must not leak into another user's session context.
@@ -2118,7 +2128,7 @@ class EnterpriseExperimentsViewSet(
         """
         experiment: ExperimentHandle = self.get_object()
 
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not self._has_replay_access(request):
             raise PermissionDenied("Reading experiment session buckets requires session replay access.")
 
         try:
@@ -2145,7 +2155,7 @@ class EnterpriseExperimentsViewSet(
         # `truncated` describes what this viewer may see.
         result = finalize_session_bucket(
             scan,
-            _accessible_session_ids(request, self.user_access_control, self.team, scan.candidate_session_ids),
+            _accessible_session_ids(request, self.team, scan.candidate_session_ids),
         )
         return Response(ExperimentSessionBucketResponseSerializer(result).data)
 
@@ -2184,7 +2194,7 @@ class EnterpriseExperimentsViewSet(
         if not self._session_event_deltas_enabled():
             raise NotFound()
 
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not self._has_replay_access(request):
             raise PermissionDenied("Comparing an experiment's session behavior requires session replay access.")
 
         try:
@@ -2209,7 +2219,7 @@ class EnterpriseExperimentsViewSet(
         # still read its id, the variant it was in, and an event it contains.
         result = finalize_watch_cards(
             result,
-            _accessible_session_ids(request, self.user_access_control, self.team, all_card_session_ids(result)),
+            _accessible_session_ids(request, self.team, all_card_session_ids(result)),
         )
         return Response(ExperimentSessionEventDeltaResponseSerializer(result).data)
 

@@ -243,4 +243,22 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             email="The contact's primary email address.",
         ),
     },
+    "contact_activities": {
+        "description": "The activity timeline of each contact: stage changes, notes, calls, emails, appointments and other events on the contact or its linked records. Not synced by default, because it makes one request per contact.",
+        "docs_url": "https://developers.freshworks.com/crm/api/#contacts",
+        "columns": {
+            "contact_id": "ID of the contact whose timeline the activity is on.",
+            "composite_id": "Identifier of the activity, combining its ID and action type.",
+            "action_type": "Type of the activity, e.g. STAGE_CHANGE or APPOINTMENT_CREATED.",
+            "action_data": "Details of the activity. The keys depend on action_type.",
+            "created_at": "When the activity happened.",
+            "user_activity": "Whether a user performed the activity.",
+            "user_id": "ID of the user who performed the activity.",
+            "targetable_type": "Type of the record the activity is on, e.g. Contact or Deal.",
+            "targetable_id": "ID of the record the activity is on.",
+            "targetable_name": "Name of the record the activity is on.",
+            "actionable_type": "Type of the record the activity created, e.g. Appointment.",
+            "actionable_id": "ID of the record the activity created.",
+        },
+    },
 }

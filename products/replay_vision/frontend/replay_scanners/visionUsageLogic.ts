@@ -5,7 +5,7 @@ import { dayjs } from 'lib/dayjs'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
-import { environmentVisionQuotaSpendSeriesRetrieve, visionScannersList } from '../generated/api'
+import { visionQuotaSpendSeriesRetrieve, visionScannersList } from '../generated/api'
 import type { VisionQuotaApi, VisionSpendSeriesApi } from '../generated/api.schemas'
 import { refreshVisionQuota, visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { fleetContributions } from '../utils/quotaContributions'
@@ -79,7 +79,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
             {
                 loadSpendSeries: async (): Promise<VisionSpendSeriesApi | null> => {
                     const teamId = teamLogic.values.currentTeamId
-                    return teamId ? await environmentVisionQuotaSpendSeriesRetrieve(String(teamId)) : null
+                    return teamId ? await visionQuotaSpendSeriesRetrieve(String(teamId)) : null
                 },
             },
         ],
@@ -133,7 +133,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
             (usageScanners: ReplayScanner[]): ReplayScanner[] =>
                 usageScanners.filter(
                     (scanner) =>
-                        scanner.credits_this_month > 0 ||
+                        scanner.credits_this_period > 0 ||
                         (scanner.enabled && (scanner.estimated_monthly_credits ?? 0) > 0)
                 ),
         ],
@@ -144,7 +144,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
         ],
         usageRowsTotalCredits: [
             (s) => [s.usageRows],
-            (usageRows: ReplayScanner[]): number => usageRows.reduce((sum, s) => sum + s.credits_this_month, 0),
+            (usageRows: ReplayScanner[]): number => usageRows.reduce((sum, s) => sum + s.credits_this_period, 0),
         ],
         resetsOn: [
             (s) => [s.displayQuota],
@@ -185,7 +185,7 @@ export const visionUsageLogic = kea<visionUsageLogicType>([
             }
             try {
                 const response = await visionScannersList(String(teamId), {
-                    order_by: '-credits_this_month',
+                    order_by: '-credits_this_period',
                     limit: 100,
                 })
                 actions.loadUsageScannersSuccess((response.results ?? []) as unknown as ReplayScanner[])

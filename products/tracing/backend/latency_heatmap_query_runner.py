@@ -124,6 +124,7 @@ def run_latency_heatmap_query(
     service_names: list[str] | None = None,
     status_codes: list[int] | None = None,
     filter_group: PropertyGroupFilter | None = None,
+    session_id: str | None = None,
     root_spans: bool = True,
 ) -> TraceSpansQueryResponse | CachedTraceSpansQueryResponse:
     """Facade-friendly entry point for running a latency heatmap query."""
@@ -132,6 +133,7 @@ def run_latency_heatmap_query(
         serviceNames=service_names,
         statusCodes=status_codes,
         filterGroup=filter_group,
+        sessionId=session_id,
         rootSpans=root_spans,
     )
     runner = TraceSpansLatencyHeatmapQueryRunner(query, team)

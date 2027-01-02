@@ -15,6 +15,12 @@ describe('markdownContent', () => {
         },
         { name: 'a line that only looks like a heading', text: '\\# not a heading', shown: '# not a heading' },
         { name: 'formatting', text: '# Title\n\nSome **bold** and `a_b*c`', shown: 'TitleSome bold and a_b*c' },
+        { name: 'underline', text: 'a ++underlined++ word', shown: 'a underlined word' },
+        {
+            name: 'literal plus signs',
+            text: '\\+\\+not underlined\\+\\+ in C\\+\\+',
+            shown: '++not underlined++ in C++',
+        },
     ])('saves $name back to Markdown that reads the same', ({ text, shown }) => {
         const editor = load(text)
         const saved = serializeMarkdown(editor)

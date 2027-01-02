@@ -72,6 +72,9 @@ export function getSurveyWithTranslatedContent<TSurvey extends Survey | NewSurve
     if (translation.backButtonText) {
         appearanceUpdates.backButtonText = translation.backButtonText
     }
+    if (translation.skipButtonText) {
+        appearanceUpdates.skipButtonText = translation.skipButtonText
+    }
 
     return {
         ...survey,

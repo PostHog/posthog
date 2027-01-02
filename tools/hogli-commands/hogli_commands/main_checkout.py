@@ -23,6 +23,7 @@ from pathlib import Path
 
 from hogli import telemetry
 
+from .devbox import mutagen
 from .telemetry_props import invocation_identity_properties
 
 STAMP_PATH = Path.home() / ".config" / "posthog" / "main-checkout-refresh.stamp"
@@ -34,6 +35,11 @@ DAY_SECONDS = 24 * 60 * 60
 REFRESH_INTERVAL_SECONDS = 20 * 60
 FETCH_TIMEOUT_SECONDS = 5 * 60
 TELEMETRY_WAIT_SECONDS = 5.0
+# The dev stack's process runners, and the web server and Celery when run by hand, as in watch.py,
+# plus Django's own development server.
+# `phrocs mcp` is the MCP server an agent starts, not the dev stack.
+STACK_RUNNERS = frozenset({"phrocs", "mprocs"})
+STACK_COMMAND_PARTS = ("granian", "run_autoreload_celery", "manage.py runserver")
 
 
 class Outcome(StrEnum):
@@ -49,6 +55,14 @@ class Outcome(StrEnum):
     FETCH_FAILED = "fetch_failed"
     MERGE_FAILED = "merge_failed"
     TURNED_OFF = "turned_off"
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Process:
+    pid: int
+    parent_pid: int
+    command: str
+    cwd: Path
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -150,16 +164,16 @@ def read_state(root: Path, default_branch: str) -> CheckoutState:
     )
 
 
-def _other_process_cwds() -> set[Path] | None:
+def _other_process_cwds() -> dict[int, Path] | None:
     """Working directories of this user's processes except this one, or None when they can't be listed."""
     own_pid = os.getpid()
-    cwds: set[Path] = set()
+    cwds: dict[int, Path] = {}
     if sys.platform == "linux":
         for proc in Path("/proc").glob("[0-9]*"):
             if proc.name == str(own_pid):
                 continue
             try:
-                cwds.add((proc / "cwd").readlink())
+                cwds[int(proc.name)] = (proc / "cwd").readlink()
             except OSError:
                 continue
         return cwds or None
@@ -172,21 +186,123 @@ def _other_process_cwds() -> set[Path] | None:
     pid = None
     for line in result.stdout.splitlines():
         if line.startswith("p"):
-            pid = line[1:]
-        elif line.startswith("n/") and pid != str(own_pid):
-            cwds.add(Path(line[1:]))
+            pid = int(line[1:])
+        elif line.startswith("n/") and pid is not None and pid != own_pid:
+            cwds[pid] = Path(line[1:])
     return cwds or None
 
 
-def is_in_use(root: Path, cwds: set[Path] | None) -> bool:
-    """Whether a process works in the main checkout itself, not in a worktree that lives under it."""
+def _other_processes() -> list[Process] | None:
+    """This user's other processes with their parent and command line, or None when they can't be listed.
+
+    `lsof` and `ps` list themselves with this process's working directory, which is the main
+    checkout when flox activation there started `hogli watch`. Children of this process are left
+    out, so the refresh never waits for its own tools.
+    """
+    own_pid = os.getpid()
+    cwds = _other_process_cwds()
     if cwds is None:
+        return None
+    try:
+        result = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,args="], capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    processes = []
+    for line in result.stdout.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
+            continue
+        pid = int(fields[0])
+        parent_pid = int(fields[1])
+        if pid in cwds and parent_pid != own_pid:
+            command = fields[2] if len(fields) == 3 else ""
+            processes.append(Process(pid=pid, parent_pid=parent_pid, command=command, cwd=cwds[pid]))
+    return processes or None
+
+
+def _program(process: Process) -> str:
+    """The program name from the command line. A login shell starts with "-", as in `-zsh`."""
+    first = process.command.split(" ", 1)[0]
+    return Path(first).name.removeprefix("-")
+
+
+def _is_dev_stack(process: Process) -> bool:
+    if _program(process) in STACK_RUNNERS:
+        return process.command.split()[1:2] != ["mcp"]
+    return any(part in process.command for part in STACK_COMMAND_PARTS)
+
+
+def _with_ancestors(process: Process, by_pid: dict[int, Process]) -> list[Process]:
+    """The process and its parents, as far as the process list reaches."""
+    chain = [process]
+    seen = {process.pid}
+    parent = by_pid.get(process.parent_pid)
+    while parent is not None and parent.pid not in seen:
+        chain.append(parent)
+        seen.add(parent.pid)
+        parent = by_pid.get(parent.parent_pid)
+    return chain
+
+
+def blocks_refresh(process: Process, by_pid: dict[int, Process]) -> bool:
+    """Whether the refresh must wait for this process.
+
+    The dev stack reloads on changed code without running new migrations, so it blocks, also a
+    worker it started and a stack an agent started. Any other process, such as an agent session,
+    a shell, an editor or a test run, sees its files change the same way as after a `git pull`
+    there. The refresh never overwrites local changes and stops before a lockfile change, so the
+    worst case is a run that sees files from two commits.
+    """
+    return any(_is_dev_stack(member) for member in _with_ancestors(process, by_pid))
+
+
+def _mirrors_to_a_devbox(root: Path) -> bool:
+    """Whether an active `hogli devbox:sync` session copies the main checkout to a devbox.
+
+    The sync would carry the refresh to the devbox, where the watcher sees no processes and a
+    running stack can reload the code. The daemon's working directory says nothing about which
+    checkout it syncs, so the sessions decide. Only a running daemon is asked, because
+    `mutagen sync list` starts one when none runs. When it cannot list its sessions, the refresh
+    waits.
+    """
+    if not mutagen.daemon_running():
+        return False
+    sessions = mutagen.sync_sessions()
+    if sessions is None:
         return True
-    worktrees = _linked_worktrees(root)
-    for cwd in cwds:
-        if cwd.is_relative_to(root) and not any(cwd.is_relative_to(worktree) for worktree in worktrees):
+    for session in sessions:
+        alpha = session.get("alpha")
+        if session.get("paused") or not isinstance(alpha, dict):
+            continue
+        path = alpha.get("path")
+        if isinstance(path, str) and Path(path) == root:
             return True
     return False
+
+
+def is_in_use(root: Path, processes: list[Process] | None) -> bool:
+    """Whether the dev stack works in the main checkout itself, or a devbox sync copies it.
+
+    A process in a worktree that lives under the main checkout, such as `.claude/worktrees/`, does
+    not count. The parents of a process count, also when they work elsewhere, so the process list
+    keeps every process with a known working directory.
+    """
+    if processes is None:
+        return True
+    worktrees = _linked_worktrees(root)
+    by_pid = {process.pid: process for process in processes}
+    for process in processes:
+        if not process.cwd.is_relative_to(root):
+            continue
+        if any(process.cwd.is_relative_to(worktree) for worktree in worktrees):
+            continue
+        if blocks_refresh(process, by_pid):
+            return True
+    return _mirrors_to_a_devbox(root)
 
 
 def _lockfile_safe_target(root: Path, upstream: str) -> str | None:
@@ -200,7 +316,7 @@ def _lockfile_safe_target(root: Path, upstream: str) -> str | None:
     return None if target == _git_out(root, "rev-parse", "HEAD") else target
 
 
-def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[CheckoutState, Outcome]:
+def refresh(root: Path, *, processes: Callable[[], list[Process] | None]) -> tuple[CheckoutState, Outcome]:
     """Fast-forward the main checkout when it is on the default branch and nothing local is pending."""
     default_branch = _default_branch(root)
     if not refresh_enabled():
@@ -221,8 +337,12 @@ def refresh(root: Path, *, cwds: Callable[[], set[Path] | None]) -> tuple[Checko
     if target is None:
         return state, Outcome.BLOCKED_BY_LOCKFILE_CHANGE
     # Sampled after the fetch, which can take minutes, so a process started meanwhile still counts.
-    if is_in_use(root, cwds()):
+    if is_in_use(root, processes()):
         return state, Outcome.IN_USE
+
+    # An idle shell in the checkout does not block, so someone can switch branches after `read_state`.
+    if _git_out(root, "symbolic-ref", "--short", "-q", "HEAD") != default_branch:
+        return state, Outcome.OTHER_BRANCH
 
     # Hooks off, because the fetched commits could add or change one and it would run unattended.
     # --no-overwrite-ignore stops git from replacing an ignored local file such as `.env`, which a
@@ -286,7 +406,7 @@ class MainCheckoutRefresh:
             return
         STAMP_PATH.parent.mkdir(parents=True, exist_ok=True)
         STAMP_PATH.touch()
-        state, outcome = refresh(root, cwds=_other_process_cwds)
+        state, outcome = refresh(root, processes=_other_processes)
         if outcome != Outcome.UP_TO_DATE:
             log(f"main checkout {root}: {outcome}, {state.behind_commits} commit(s) behind before the check")
         if _older_than(EVENT_STAMP_PATH, DAY_SECONDS):

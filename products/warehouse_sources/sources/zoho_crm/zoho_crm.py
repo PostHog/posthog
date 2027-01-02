@@ -393,6 +393,11 @@ def get_rows(
         return
 
     config = endpoint_config(endpoint)
+    if not config.paginated:
+        records, _ = _fetch_page(client, api_version, config.path, config.data_key, dict(config.extra_params or {}))
+        if records:
+            yield records
+        return
 
     headers: dict[str, str] = {}
     if config.incremental and should_use_incremental_field and db_incremental_field_last_value is not None:

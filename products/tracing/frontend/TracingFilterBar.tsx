@@ -2,7 +2,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { useRef, useState } from 'react'
 
 import { IconRefresh } from '@posthog/icons'
-import { LemonButton, LemonDropdown } from '@posthog/lemon-ui'
+import { LemonButton, LemonDropdown, LemonTag } from '@posthog/lemon-ui'
 
 import { DateRangePickerWithZoom } from 'lib/components/DateFilter/DateRangePicker'
 import { InfiniteSelectResults } from 'lib/components/TaxonomicFilter/InfiniteSelectResults'
@@ -226,16 +226,29 @@ function FilterGroupValues({ allowInitiallyOpen }: { allowInitiallyOpen: boolean
 
 function TracingAppliedFilters(): JSX.Element | null {
     const { filterGroup } = useValues(universalFiltersLogic)
+    const { sessionId } = useValues(tracingFiltersLogic)
+    const { setSessionId } = useActions(tracingFiltersLogic)
     const [allowInitiallyOpen, setAllowInitiallyOpen] = useState<boolean>(false)
 
     useOnMountEffect(() => setAllowInitiallyOpen(true))
 
-    if (filterGroup.values.length === 0) {
+    if (filterGroup.values.length === 0 && !sessionId) {
         return null
     }
 
     return (
         <div className="flex gap-1 items-center flex-wrap">
+            {sessionId && (
+                <LemonTag
+                    closable
+                    onClose={() => setSessionId(null)}
+                    title="Showing spans from this session only"
+                    data-attr="tracing-session-scope-tag"
+                >
+                    <span>Session&nbsp;</span>
+                    <span translate="no">{sessionId}</span>
+                </LemonTag>
+            )}
             <FilterGroupValues allowInitiallyOpen={allowInitiallyOpen} />
         </div>
     )

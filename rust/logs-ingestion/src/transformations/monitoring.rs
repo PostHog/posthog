@@ -4,6 +4,7 @@ use std::time::Instant;
 use ingestion_framework_node_port::{IngestionOutputs, OutputMessage};
 use metrics::{counter, gauge, histogram};
 
+use crate::internal_logs_producer::{InternalLogEntry, InternalLogsProducer};
 use crate::js::{json_stringify, JsObject, JsValue};
 use crate::pipeline::app_metrics::{
     clickhouse_timestamp, datetime_from_ms, AppMetricInput, AppMetricsAggregator,
@@ -28,6 +29,7 @@ pub struct HogFunctionMonitoring {
     outputs: Arc<dyn IngestionOutputs>,
     queued_logs: Mutex<Vec<Vec<u8>>>,
     write_log_entries: bool,
+    internal_logs: Option<InternalLogsProducer>,
 }
 
 impl HogFunctionMonitoring {
@@ -37,7 +39,14 @@ impl HogFunctionMonitoring {
             outputs,
             queued_logs: Mutex::new(Vec::new()),
             write_log_entries,
+            internal_logs: None,
         }
+    }
+
+    /// `createTransformationsMonitoringService` with `hog_function_transformations` in `CDP_INTERNAL_LOGS_SOURCES`: function logs also go to the logs product.
+    pub fn with_internal_logs(mut self, producer: InternalLogsProducer) -> Self {
+        self.internal_logs = Some(producer);
+        self
     }
 
     pub fn queue_app_metric(
@@ -63,27 +72,55 @@ impl HogFunctionMonitoring {
     }
 
     /// `queueLogs` with `fixLogDeduplication`: ClickHouse dedupes equal timestamps, so each later entry moves 1 ms past the one before.
-    pub fn queue_logs(&self, mut entries: Vec<LogEntry>) {
-        if entries.is_empty() || !self.write_log_entries {
+    /// `about_internal_logs` marks logs about a batch that came from the internal producer, so they never go back to it and loop.
+    pub fn queue_logs(&self, mut entries: Vec<LogEntry>, about_internal_logs: bool) {
+        if entries.is_empty() || (!self.write_log_entries && self.internal_logs.is_none()) {
             return;
         }
         entries.sort_by(|a, b| a.timestamp_ms.total_cmp(&b.timestamp_ms));
         let mut previous = entries[0].timestamp_ms - 1.0;
-        let mut serialized = Vec::with_capacity(entries.len());
         for entry in &mut entries {
             if entry.timestamp_ms <= previous {
                 entry.timestamp_ms = previous + 1.0;
             }
             previous = entry.timestamp_ms;
-            serialized.push(serialize_log_entry(entry));
         }
-        let mut queued = self.queued_logs.lock().unwrap();
-        queued.extend(serialized);
-        gauge!("cdp_hog_function_monitoring_pending_messages").set(queued.len() as f64);
+        if self.write_log_entries {
+            let serialized: Vec<_> = entries.iter().map(serialize_log_entry).collect();
+            let mut queued = self.queued_logs.lock().unwrap();
+            queued.extend(serialized);
+            gauge!("cdp_hog_function_monitoring_pending_messages").set(queued.len() as f64);
+        }
+        let Some(producer) = &self.internal_logs else {
+            return;
+        };
+        if about_internal_logs {
+            producer.skip_looping(HOG_FUNCTION_SOURCE, entries.iter().map(|e| e.team_id));
+            return;
+        }
+        // A team reads its own log_entries in full. The copy for the logs product is scrubbed, as every service log is.
+        producer.enqueue(
+            HOG_FUNCTION_SOURCE,
+            entries
+                .into_iter()
+                .filter(|e| producer.accepts(e.team_id))
+                .map(|e| InternalLogEntry {
+                    team_id: e.team_id,
+                    message: common_log_redaction::scrub_log_text(&e.message),
+                    log_source_id: e.log_source_id,
+                    instance_id: e.instance_id,
+                    timestamp_ms: e.timestamp_ms,
+                    level: e.level,
+                }),
+        );
     }
 
     pub async fn flush(&self) {
         let start = Instant::now();
+        // Only starts the sends, so a slow capture-logs cannot hold up the Kafka flush.
+        if let Some(producer) = &self.internal_logs {
+            producer.flush();
+        }
         let messages = std::mem::take(&mut *self.queued_logs.lock().unwrap());
         gauge!("cdp_hog_function_monitoring_pending_messages").set(0.0);
         let metrics = async {

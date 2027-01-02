@@ -8,6 +8,7 @@ import { Spinner, Tooltip } from '@posthog/lemon-ui'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 
+import { workflowLogic } from '../../workflowLogic'
 import { ConditionFilters, HogFlowConditionFilters } from '../filters/HogFlowConditionFilters'
 import { useHogFlowBranchSelection } from '../HogFlowBranchSelection'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
@@ -70,6 +71,9 @@ export function StepConditionalBranchConfiguration({
     const conditions = action.config.conditions ?? []
 
     const { edgesByActionId } = useValues(hogFlowEditorLogic)
+    const { triggerAction } = useValues(workflowLogic)
+    // Other trigger types start the run with a synthetic event, so its properties are not worth pointing at.
+    const readsTriggerEvent = triggerAction?.config.type === 'event' || triggerAction?.config.type === 'internal-event'
     const { setWorkflowAction, setWorkflowActionEdges } = useActions(hogFlowEditorLogic)
     const { setSelectedBranch } = useHogFlowBranchSelection()
 
@@ -132,7 +136,10 @@ export function StepConditionalBranchConfiguration({
     return (
         <div className="flex flex-col gap-3">
             <StepSchemaErrors />
-            <p className="mb-0 text-secondary">Conditions run from top to bottom. The first match sets the path.</p>
+            <p className="mb-0 text-secondary">
+                Conditions run from top to bottom. The first match sets the path.
+                {readsTriggerEvent && ' Event properties are read from the event that triggered the workflow.'}
+            </p>
             {conditions.map((condition, index) => {
                 return (
                     <HogFlowBranchCard

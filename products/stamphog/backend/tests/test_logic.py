@@ -1101,7 +1101,7 @@ class CosmeticWriteFailOpenTests(SimpleTestCase):
         self, _name: str, minimize_failure: fakes.FakeResponse | Exception
     ) -> None:
         self._call(minimize_failure, lambda c: c.dismiss_pr_review("acme/widgets", 5, 999, "stale"))
-        assert self.requested_urls[-1] == "https://api.github.com/graphql"
+        assert self.requested_urls[-1] == "/graphql"
 
 
 class CommitGraphqlTests(SimpleTestCase):

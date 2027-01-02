@@ -108,6 +108,7 @@ function ProgressRing({
                     stroke={RING_TRACK_COLOR}
                     strokeWidth={strokeWidth}
                 />
+                {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                 <circle
                     cx={size / 2}
                     cy={size / 2}
@@ -147,6 +148,7 @@ function TrackMedallion({
                 />
             )}
             <ProgressRing percent={colorFraction * 100} size={84} strokeWidth={6} color={ringColor}>
+                {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                 <div
                     className="transition-all duration-700"
                     style={{

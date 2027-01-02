@@ -13,8 +13,8 @@ import { captureException } from '~/common/utils/posthog'
 
 import { CyclotronJobInvocationHogFunction, CyclotronJobInvocationResult, MessageAssetRow } from '../../types'
 import { isSensitiveMessage } from '../hogflows/hogflow-sensitivity'
-import { resolveEmailEngagementDistinctId } from './email-tracking.service'
 import { escapeHtml } from './helpers/escape-html'
+import { resolveEmailEngagementDistinctId } from './helpers/outbound-email-tracking'
 
 export type { MessageAssetRow } from '../../types'
 

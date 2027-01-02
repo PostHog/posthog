@@ -50,6 +50,7 @@ export function ConfirmDeleteButton({
                         key="timer"
                         className="absolute inset-0 -z-10 bg-danger/20 origin-left"
                         initial={{ scaleX: 1 }}
+                        // oxlint-disable-next-line react-doctor/prefer-motion-transform-property
                         animate={{ scaleX: reduceMotion ? 1 : 0 }}
                         exit={{ opacity: 0, transition: { duration: reduceMotion ? 0 : 0.12 } }}
                         transition={{

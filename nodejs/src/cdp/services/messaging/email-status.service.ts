@@ -101,7 +101,7 @@ const STATUS_AT_BITS = 48n
 
 // How long a flush waits for its rows. See `flush`.
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
-export const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
+const EMAIL_STATUS_STOP_MAX_WAIT_MS = 10_000
 
 async function waitWithinBudget(promise: Promise<unknown>, timeoutMs: number): Promise<boolean> {
     if (timeoutMs <= 0) {
@@ -419,9 +419,8 @@ export class EmailStatusService {
         )
     }
 
-    async stop(maxWaitMs = this.maxStopWaitMs): Promise<void> {
-        const budgetMs = Number.isFinite(maxWaitMs) && maxWaitMs >= 0 ? maxWaitMs : this.maxStopWaitMs
-        const deadline = performance.now() + budgetMs
+    async stop(): Promise<void> {
+        const deadline = performance.now() + this.maxStopWaitMs
         while (this.queuedMessages.length > 0 || this.pendingProduces.promises.size > 0) {
             void this.dispatchQueuedMessages()
             if (this.pendingProduces.promises.size === 0) {

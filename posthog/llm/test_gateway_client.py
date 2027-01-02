@@ -143,11 +143,16 @@ class TestBuildAsyncOpenAIClient:
         assert result is mock_async_openai.return_value
 
 
-class TestOpenAIClientPrivacyMode:
+class TestGatewayClientPrivacyMode:
     @override_settings(AI_GATEWAY_URL=AI_GATEWAY_URL, AI_GATEWAY_API_KEY=AI_GATEWAY_KEY)
     @pytest.mark.parametrize(
         "builder,client_target",
-        [(build_openai_client, "OpenAI"), (build_async_openai_client, "AsyncOpenAI")],
+        [
+            (build_openai_client, "OpenAI"),
+            (build_async_openai_client, "AsyncOpenAI"),
+            (build_anthropic_client, "Anthropic"),
+            (build_async_anthropic_client, "AsyncAnthropic"),
+        ],
     )
     @pytest.mark.parametrize("privacy_mode", [True, False])
     def test_gateway_mode_sends_privacy_header_only_when_asked(self, builder, client_target, privacy_mode):
@@ -220,11 +225,12 @@ class TestBuildAsyncAnthropicClient:
             team_id=42,
             trace_id="decision-1",
             properties={"signals_decision_id": "decision-1", "source_product": "linear"},
+            distinct_id="team-42",
         )
 
         _, kwargs = mock_anthropic.call_args
         headers = kwargs["default_headers"]
-        assert headers["X-PostHog-Trace-Id"] == "decision-1"
+        assert (headers["X-PostHog-Trace-Id"], headers["X-PostHog-Distinct-Id"]) == ("decision-1", "team-42")
         assert json.loads(headers["X-PostHog-Properties"]) == {
             "ai_product": "signals_safety",
             "ai_stage": "signal_safety",

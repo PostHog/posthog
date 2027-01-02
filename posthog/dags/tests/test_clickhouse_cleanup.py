@@ -1264,7 +1264,6 @@ def test_the_job_carries_its_operational_settings():
     "op_name,config_class",
     [
         ("clear_removed_cohort_data", clickhouse_cleanup.CleanupConfig),
-        ("resolve_tombstone_queue", clickhouse_cleanup.TombstoneQueueConfig),
     ],
 )
 def test_the_scheduled_config_pins_every_setting_the_sweep_reads(

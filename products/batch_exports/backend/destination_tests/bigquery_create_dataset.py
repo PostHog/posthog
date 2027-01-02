@@ -263,7 +263,7 @@ class BigQueryCreateDatasetDestinationTest(BigQueryDestinationTest):
             BigQueryVerifyServiceAccountOwnershipTestStep(
                 project_id=self.project_id,
                 integration=self.integration,
-                organization_id=str(self.integration.integration.team.organization_id) if self.integration else None,
+                organization_id=self.organization_id,
             ),
             BigQueryProjectTestStep(
                 project_id=self.project_id,

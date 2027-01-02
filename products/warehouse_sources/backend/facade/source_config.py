@@ -421,6 +421,13 @@ class SourceDocumentedTable(BaseModel):
     sync_methods: list[str]
     incremental_fields: list[str]
     primary_keys: list[str]
+    resync_history_limit_days: int | None = Field(
+        default=None,
+        description=(
+            "Days of history a resync of this table imports again, or null when a resync restores all"
+            " the history the source has. A resync deletes the table first, so older rows are lost."
+        ),
+    )
 
 
 class SourceConfigResponse(SourceConfig):

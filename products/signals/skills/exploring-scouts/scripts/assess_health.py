@@ -11,7 +11,8 @@ run duration, and memory growth.
 Inputs (`call --json` payloads saved to a file):
   --runs    scout-runs-list --json  (REQUIRED) fetched over a window via
             `date_from` (e.g. the last 3 days). Returns all scouts mixed, newest-first.
-            Keep the page within the 100-row cap; walk back with `date_to` if needed and
+            Keep the page within the 100-row cap; walk back with the oldest row's
+            `created_at` as `date_to` and its `run_id` as `before_id` if needed, and
             concatenate the JSON arrays into one file.
   --config  scout-config-list --json  (optional) supplies each scout's expected
             `run_interval_minutes` so cadence adherence can be scored.

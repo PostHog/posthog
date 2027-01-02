@@ -1,4 +1,5 @@
 import { QuotaLimiting } from '../../common/services/quota-limiting.service'
+import { DependencyUnavailableError } from '../../common/utils/db/error'
 import { CyclotronJobInvocationHogFunction, HogFunctionInvocationGlobals, HogFunctionType } from '../types'
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
 import { HogFunctionInvocationPipeline } from './hog-function-invocation-pipeline.service'
@@ -6,6 +7,7 @@ import { HogFunctionManagerService } from './managers/hog-function-manager.servi
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
 import { HogWatcherService, HogWatcherState } from './monitoring/hog-watcher.service'
+import { OrganizationAdmission } from './organization-admission'
 
 jest.mock('../utils/invocation-utils', () => ({
     ...jest.requireActual('../utils/invocation-utils'),
@@ -103,6 +105,7 @@ describe('HogFunctionInvocationPipeline', () => {
             quotaLimiting,
             redis: {} as any,
             valkeyShadow: { writer: {} as any, reader: {} as any },
+            organizationAdmission: new OrganizationAdmission('off', {} as any),
         })
 
         rateLimitGroupedMock = (pipeline as any).hogRateLimiter.rateLimitGrouped as jest.Mock
@@ -172,6 +175,61 @@ describe('HogFunctionInvocationPipeline', () => {
         await expect(
             pipeline.buildInvocations([makeGlobals()], { hogTypes: ['destination'], filterFn: () => true })
         ).rejects.toThrow('Postgres is down')
+    })
+
+    it('rejects on a retriable build error only after the other events recorded their build failures', async () => {
+        const outage = Object.assign(new Error('Postgres is down'), { isRetriable: true })
+        const failure = { sourceId: 'fn-1', sourceKind: 'hog_function', step: 'inputs', error: 'bad input' } as any
+        jest.mocked(buildHogFunctionInvocations)
+            .mockRejectedValueOnce(outage)
+            .mockImplementationOnce(async () => {
+                await new Promise((resolve) => setImmediate(resolve))
+                return { invocations: [], metrics: [], logs: [], buildFailures: [failure] }
+            })
+        const recorded: unknown[] = []
+        const withDeadLetters = new HogFunctionInvocationPipeline(config, {
+            hogFunctionManager,
+            hogInputsService: {} as any,
+            hogWatcher,
+            hogWatcherMirror: hogWatcher,
+            hogMasker,
+            hogFunctionMonitoringService,
+            quotaLimiting,
+            redis: {} as any,
+            valkeyShadow: { writer: {} as any, reader: {} as any },
+            organizationAdmission: new OrganizationAdmission('off', {} as any),
+            deadLetterService: {
+                recordBuildFailures: (_globals, failures) => recorded.push(...failures),
+                recordProcessFailure: () => true,
+            },
+        })
+
+        const build = withDeadLetters.buildInvocations([makeGlobals(), makeGlobals()], {
+            hogTypes: ['destination'],
+            filterFn: () => true,
+        })
+
+        await expect(build).rejects.toThrow('Postgres is down')
+        expect(recorded).toEqual([failure])
+    })
+
+    it.each([
+        { label: 'an error', bug: new Error('builder walked off a cliff') },
+        { label: 'no reason', bug: undefined },
+    ])('rejects with a bug that carries $label rather than with a dependency error', async ({ bug }) => {
+        jest.mocked(buildHogFunctionInvocations)
+            .mockImplementationOnce(async () => {
+                await new Promise((resolve) => setImmediate(resolve))
+                throw new DependencyUnavailableError('Postgres is down', 'Postgres', new Error('down'))
+            })
+            .mockImplementationOnce(() => Promise.reject(bug))
+
+        await expect(
+            pipeline.buildInvocations([makeGlobals(), makeGlobals()], {
+                hogTypes: ['destination'],
+                filterFn: () => true,
+            })
+        ).rejects.toBe(bug)
     })
 
     it('drops invocations in disabled watcher state', async () => {

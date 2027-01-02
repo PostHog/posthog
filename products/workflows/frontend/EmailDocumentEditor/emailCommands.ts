@@ -6,6 +6,9 @@ import { findWrapping } from '@tiptap/pm/transform'
 import { EmailBlockStyle, EmailPageStyle, resolvePageStyle } from './emailDocument'
 import { headingSize } from './renderEmailHtml'
 
+/** Set on a change the editor makes by itself, such as recording an image's size once it loads. */
+export const AUTOMATIC_CHANGE_META = 'emailAutomaticChange'
+
 export interface EmailBlockAt {
     node: ProseMirrorNode
     pos: number

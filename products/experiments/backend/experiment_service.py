@@ -2362,7 +2362,7 @@ class ExperimentService:
             return
 
         try:
-            validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id)
+            validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id, user=self.user)
         except ValidationError:
             logger.warning(
                 "experiment_flag_unarchive_skipped",

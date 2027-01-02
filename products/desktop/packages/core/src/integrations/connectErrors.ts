@@ -83,6 +83,8 @@ const GITHUB_CONNECT_ERROR_MESSAGES: Record<string, string> = {
     "Couldn't verify your access to this GitHub installation. Please retry.",
   installation_not_authorized:
     "Your GitHub account isn't authorized for this installation. Ask the org admin to grant access, or sign in with a different GitHub account.",
+  installation_owner_required:
+    "Only an owner of the GitHub organization or account can connect this installation for the first time. Ask an owner to connect it.",
   installation_fetch_failed:
     "Couldn't fetch installation details from GitHub. Please retry.",
   installation_token_failed:

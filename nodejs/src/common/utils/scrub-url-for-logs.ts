@@ -39,7 +39,7 @@ const KEY_PREFIXES = new RegExp(
     `(\\b|%[0-9A-Fa-f]{2})(${[...KEY_LENGTHS.keys()]
         .sort((a, b) => b.length - a.length)
         .map(escapeRegExp)
-        .join('|')})([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*)`,
+        .join('|')})([A-Za-z0-9_-]+(?:\\.\\.?[A-Za-z0-9_-]+)*)`,
     'g'
 )
 // A URL may percent-encode any letter of a parameter name, in either case, so each letter also matches its escapes.
@@ -62,21 +62,27 @@ const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
 const SCHEME_RUN = /(?<![A-Za-z0-9+.-])(?=([A-Za-z0-9+.-]+))\1:\\?\/\\?\//g
 const USER_INFO = /(?:\\[^\s/?#]|[^\s/?#"\\])*@/y
 const NAME_RUN = /(?<![\w.-])(?=((?:[\w.-]|%(?!3D)[0-9A-F]{2})+))\1/gi
-const SEPARATOR = /\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+const SEPARATOR = /\s*(?:[bB]?\\?["']\s*)?(?:[:=]|%3D)\s*(?:[bB]?\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
 const ASSIGNMENT_AT =
-    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:[bB]?\\?["']\s*)?(?:[:=]|%3D)\s*(?:[bB]?\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
 const NAME_PREFIX = /^%(?:3F|26|23)$/i
 const MAX_SCHEME_LENGTH = 32
 const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
+const FIELD_START = /^\s+[\w.-]+[:=]/
+const FIELD_NAME = /^([A-Za-z0-9_.-]{1,48})[:=]/
+const QUOTE_GAP = /["']\s+$/
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
 const COOKIE_NAME = /^(?:set-)?cookie$/
 // A header holds several cookies, so the rest of the first value and the pairs after it go too. A cookie value takes
-// any character RFC 6265 allows except `'`, which ends a quoted log string. It may be quoted, or JSON-escaped quoted.
-const COOKIE_VALUE = String.raw`(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\")?[^\s;,"'\\]*`
+// any character RFC 6265 allows. A `'` before a space, punctuation or the end closes a quoted log string.
+const COOKIE_UNQUOTED = String.raw`(?:[^\s;,"'\\]|'(?![\s,;:)\]}]|$))*`
+// A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
+const COOKIE_QUOTED = String.raw`(?:"[^"\\;,\r\n]*(?:\\(?:[0-7]{3}|["\\])[^"\\;,\r\n]*)*"(?![^\s;,"'\\])|\\"[^"\\;,\r\n]*\\"(?![^\s;,"'\\])|\\?"(?=[^\s;,"'\\]))`
+const COOKIE_VALUE = String.raw`${COOKIE_QUOTED}?${COOKIE_UNQUOTED}`
 const COOKIE_REST = new RegExp(
-    String.raw`(?:(?<==)(?:"[^"\s;\\]*"|\\"[^"\s;\\]*\\"))?[^\s;,"'\\]*(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
+    String.raw`(?:(?<==)${COOKIE_QUOTED})?${COOKIE_UNQUOTED}(?:(?:;[ \t]*)+[^\s;=,"'<>\\]+=${COOKIE_VALUE})*`,
     'y'
 )
 const URL_PARAMETER_START = /(?:[?&#;]|%3F|%26|%23)$/i
@@ -163,10 +169,54 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
-const cookieEnd = (text: string, from: number): number => {
+const cookieEnd = (text: string, valueStart: number, from: number, rewind: boolean): [number, number] => {
     COOKIE_REST.lastIndex = from
     COOKIE_REST.test(text)
-    return COOKIE_REST.lastIndex
+    const end = COOKIE_REST.lastIndex
+    return [(rewind ? openPairStart(text, valueStart, end) : null) ?? end, end]
+}
+
+// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan reads that pair again.
+const openPairStart = (text: string, valueStart: number, end: number): number | null => {
+    if (!/\s/.test(text[end] ?? '')) {
+        return null
+    }
+    let separator = end - 1
+    while (separator >= valueStart && text[separator] !== ';') {
+        separator--
+    }
+    const assigned = separator < valueStart && text[valueStart - 1] === '='
+    let nameStart = separator < valueStart ? valueStart : separator + 1
+    while (text[nameStart] === ' ' || text[nameStart] === '\t') {
+        nameStart++
+    }
+    let equals = assigned ? valueStart - 1 : nameStart
+    while (equals < end && text[equals] !== '=') {
+        equals++
+    }
+    if (equals >= end) {
+        return null
+    }
+    const value = text.slice(equals + 1, end)
+    const name = decodeOnce(text.slice(nameStart, equals)).toLowerCase()
+    const openQuote = /^["'\\]/.test(value) && !value.endsWith('"')
+    if (
+        value &&
+        value !== REDACTED &&
+        !openQuote &&
+        !(SCHEME_WORD.test(value) && !FIELD_START.test(text.slice(end, end + 256))) &&
+        !SCHEMED_NAME.test(name)
+    ) {
+        return null
+    }
+    if (separator < valueStart) {
+        return valueStart
+    }
+    let start = separator
+    while (start > valueStart && '; \t'.includes(text[start - 1])) {
+        start--
+    }
+    return start
 }
 
 // In a URL, a `;` after the value starts the next parameter, not another cookie. A header name takes `:` instead.
@@ -176,6 +226,7 @@ const isUrlParameter = (text: string, start: number, runEnd: number, end: number
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
+    let rewoundEnd = 0
     NAME_RUN.lastIndex = 0
     for (let run = NAME_RUN.exec(text); run; run = NAME_RUN.exec(text)) {
         const runEnd = NAME_RUN.lastIndex
@@ -193,6 +244,10 @@ const redactAssignments = (text: string): string => {
             continue
         }
         const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
+        const field = FIELD_NAME.exec(text.slice(end, VALUE.lastIndex))
+        if (!COOKIE_NAME.test(name) && QUOTE_GAP.test(separator[0]) && field && isCredentialName(field[1])) {
+            continue
+        }
         // A sentence can end right after the id, so trailing punctuation does not count against it.
         if (name === 'sessionid' && REPLAY_SESSION_ID.test(text.slice(end, VALUE.lastIndex).replace(/[.:)\]]+$/, ''))) {
             continue
@@ -200,12 +255,20 @@ const redactAssignments = (text: string): string => {
         const scheme = separator[1]
         const isAuthorization = SCHEMED_NAME.test(name)
         const keepsScheme = !scheme || isAuthorization
-        const valueEnd =
-            isAuthorization && !scheme
-                ? secondWordEnd(text, end, VALUE.lastIndex)
-                : COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)
-                  ? cookieEnd(text, VALUE.lastIndex)
-                  : VALUE.lastIndex
+        let valueEnd = VALUE.lastIndex
+        if (isAuthorization && !scheme) {
+            valueEnd = secondWordEnd(text, end, VALUE.lastIndex)
+        } else if (COOKIE_NAME.test(name) && !isUrlParameter(text, start, runEnd, end)) {
+            // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+            const [cookieValueEnd, scanned] = cookieEnd(text, end, VALUE.lastIndex, end >= rewoundEnd)
+            if (cookieValueEnd < scanned) {
+                rewoundEnd = scanned
+            }
+            valueEnd = cookieValueEnd
+        }
+        if (valueEnd === end) {
+            continue
+        }
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
         last = NAME_RUN.lastIndex = valueEnd
     }

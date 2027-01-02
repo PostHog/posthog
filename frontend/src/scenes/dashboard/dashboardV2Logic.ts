@@ -121,6 +121,21 @@ export function deferOffscreenTiles<T extends DashboardTile>(
     return tilesToRefresh
 }
 
+export function tilesInViewForAutoRefresh<T extends DashboardTile>(
+    logic: BuiltLogic<dashboardV2LogicType>,
+    tiles: T[],
+    onDashboardPage: boolean
+): T[] {
+    return splitOffscreenTiles(tiles, {
+        isInitialLoad: false,
+        forceRefresh: true,
+        isAutomatic: true,
+        onDashboardPage,
+        tilesInView: new Set(logic.values.tilesInView),
+        visibilityReported: logic.values.tileVisibilityReported,
+    }).tilesToRefresh
+}
+
 type InsightTile = DashboardTile & { insight: InsightModel }
 
 function usesBoardStream(placement: DashboardPlacement, tileCount: number): boolean {
@@ -458,9 +473,11 @@ export interface dashboardV2LogicActions {
     refreshDeferredTiles: (
         tileIds: number[],
         forceRefresh: boolean,
-        settings: DashboardSettings | null
+        settings: DashboardSettings | null,
+        isAutomatic: boolean
     ) => {
         forceRefresh: boolean
+        isAutomatic: boolean
         settings: DashboardSettings | null
         tileIds: number[]
     }
@@ -521,10 +538,16 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
         ) => ({ tileIds, forceRefresh, settings }),
         setTileInView: (tileId: number, inView: boolean) => ({ tileId, inView }),
         loadDeferredTiles: (tileIds: number[]) => ({ tileIds }),
-        refreshDeferredTiles: (tileIds: number[], forceRefresh: boolean, settings: DashboardSettings | null) => ({
+        refreshDeferredTiles: (
+            tileIds: number[],
+            forceRefresh: boolean,
+            settings: DashboardSettings | null,
+            isAutomatic: boolean
+        ) => ({
             tileIds,
             forceRefresh,
             settings,
+            isAutomatic,
         }),
     })),
 
@@ -595,7 +618,7 @@ export const dashboardV2Logic = kea<dashboardV2LogicType>([
                 forceRefresh,
                 settings
             )
-            actions.refreshDeferredTiles(deferred, forceRefresh, settings)
+            actions.refreshDeferredTiles(deferred, forceRefresh, settings, false)
         },
     })),
 ])

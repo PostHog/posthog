@@ -1,6 +1,7 @@
 import { JSONContent } from '@tiptap/core'
 import { EditorContent, Extensions } from '@tiptap/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+// oxlint-disable-next-line react-doctor/no-flush-sync
 import { flushSync } from 'react-dom'
 
 import { IconArrowLeft, IconArrowRight } from '@posthog/icons'

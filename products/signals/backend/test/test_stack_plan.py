@@ -40,6 +40,7 @@ from products.signals.backend.stack_plan import (
 from products.signals.backend.task_run_artefacts import record_implementation_task
 from products.signals.backend.test.test_billing import _seed_canonical_scout_skill
 from products.signals.backend.typed_report_links import outgoing_links
+from products.tasks.backend.facade.repo_selection_types import RepositoryDiscoveryScope
 from products.tasks.backend.models import Task, TaskRun
 
 AUTOSTART = "products.signals.backend.auto_start.maybe_autostart_from_report_artefacts"
@@ -159,9 +160,27 @@ class TestStackPlan(BaseTest):
         link.pull_request = pr
         link.save(update_fields=["pull_request"])
 
-    def test_each_layer_becomes_a_ready_report_linked_into_the_stack(self):
+    def test_each_layer_becomes_a_ready_report_linked_into_the_stack(self) -> None:
+        parent_target = RepoSelectionResult(
+            repository="example/repo",
+            reason="Selected for research",
+            discovery_scope=RepositoryDiscoveryScope(
+                source_repositories=["example/repo"], require_private_destination=True
+            ),
+        )
+        SignalReportArtefact.append_status(
+            team_id=self.team.id,
+            report_id=str(self.parent.id),
+            content=parent_target,
+            attribution=ArtefactAttribution.system(),
+            reevaluate_autostart=False,
+        )
         child_ids = self._create_layers()
 
+        for content in SignalReportArtefact.objects.filter(report_id__in=child_ids, type="repo_selection").values_list(
+            "content", flat=True
+        ):
+            assert RepoSelectionResult.model_validate_json(content) == parent_target
         children = {str(r.id): r for r in SignalReport.objects.filter(id__in=child_ids)}
         assert [children[child_id].title for child_id in child_ids] == [
             "feat(x): schema",

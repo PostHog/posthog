@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from posthog.hogql.database.trino_locator import TrinoTableLocator
+from posthog.hogql.database.trino_locator import TrinoLocatorKey, TrinoModelLocatorKey, TrinoTableLocator
 
 from products.managed_warehouse.backend.common import (
     duckgres_data_imports_schema,
@@ -52,13 +52,13 @@ def build_trino_table_locators(
     *,
     catalog_name: str,
     table_names: ManagedWarehouseTableNames,
-) -> dict[str, TrinoTableLocator]:
+) -> dict[TrinoLocatorKey, TrinoTableLocator]:
     """Build explicit Trino targets from the relations managed warehouse provisions."""
     from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
     from products.managed_warehouse.backend.facade import team_state as team_state_facade
     from products.warehouse_sources.backend.facade.ducklake import list_ducklake_imported_tables
 
-    locators: dict[str, TrinoTableLocator] = {
+    locators: dict[TrinoLocatorKey, TrinoTableLocator] = {
         "events": (catalog_name, "posthog", table_names.events_table),
         "persons": (catalog_name, "posthog", table_names.persons_table),
     }
@@ -76,7 +76,7 @@ def build_trino_table_locators(
     model_table_names = get_data_modeling_table_names(team_id, [saved_query.id for saved_query in materialized_models])
     for saved_query in materialized_models:
         if database.has_table(saved_query.name):
-            locators[saved_query.name] = (
+            locators[TrinoModelLocatorKey(saved_query_id=str(saved_query.id))] = (
                 catalog_name,
                 model_schema,
                 model_table_names[saved_query.id],

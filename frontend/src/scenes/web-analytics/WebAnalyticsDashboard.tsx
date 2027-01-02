@@ -12,7 +12,7 @@ import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductI
 import { SetupTaskId, globalSetupLogic } from 'lib/components/ProductSetup'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
 import { useShortcut } from 'lib/components/Shortcuts/useShortcut'
-import { FEATURE_FLAGS } from 'lib/constants'
+import { AI_VISIBILITY_STAGE, FEATURE_FLAGS } from 'lib/constants'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { IconOpenInNew, IconTableChart } from 'lib/lemon-ui/icons'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
@@ -801,8 +801,8 @@ const contentAutopilotTab = (
             label: (
                 <div className="flex items-center gap-1">
                     AI visibility
-                    <LemonTag type="completion" className="uppercase">
-                        Alpha
+                    <LemonTag type={AI_VISIBILITY_STAGE === 'beta' ? 'warning' : 'completion'} className="uppercase">
+                        {AI_VISIBILITY_STAGE === 'beta' ? 'Beta' : 'Alpha'}
                     </LemonTag>
                 </div>
             ),

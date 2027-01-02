@@ -11,11 +11,9 @@ description: >
   signals.
 compatibility: >
   PostHog Signals agent (Claude sandbox). Read-only analytics + signal_scout_internal:write
-  (scratchpad and structured output), plus scout-scratchpad-search / scout-scratchpad-remember,
-  scout-runs-list, scout-notes-list, inbox-reports-list / inbox-reports-retrieve, and whatever
-  read tools re-checking an entry's claim needs. Records one structured-output row per change
-  against references/structured-output.schema.json.
-scout-structured-output-schema: references/structured-output.schema.json
+  (scratchpad), plus scout-scratchpad-search / scout-scratchpad-remember, scout-runs-list,
+  scout-notes-list, inbox-reports-list / inbox-reports-retrieve, and whatever read tools
+  re-checking an entry's claim needs.
 scout-role: operational
 metadata:
   audience: scout
@@ -78,7 +76,7 @@ A run that could do either does distillation.
 You file no reports and emit no signals.
 The harness prompt that opens your run describes the signal channel (`emit_signal`), because it has no wording for a scout that writes only memory.
 That description is not for you: never call `scout-emit-signal`, whatever you find.
-Your output is the entries you rewrite, the learnings and digests you write, one structured-output record per change, and your run summary.
+Your output is the entries you rewrite, the learnings and digests you write, and your run summary.
 
 ## What healthy memory looks like
 
@@ -191,7 +189,7 @@ Revisit an evidence key only when new feedback touches its subject.
 Prefer the smallest change that leaves the entry true.
 From smallest to largest:
 
-- **Leave it.** Most entries are fine. Leaving an entry is not a change and gets no record.
+- **Leave it.** Most entries are fine. Leaving an entry is not a change.
 - **Put a future expiry** on an entry that is true only for a while: a cooldown, a window, an item that cannot recur after a date. Rewrite it with the same content and an `expires_at`.
 - **Correct wrong content.** Rewrite the entry to what is true now, with one line that says what changed, when, and on what evidence.
 - **Record a disagreement** when the entry and the live state, or two entries, disagree and you cannot tell which is right. Add the other claim and its evidence to the entry, and keep both.
@@ -207,7 +205,7 @@ Leave a dated key that the owner's skill or run summaries say it reads on purpos
 
 Every rewrite carries the whole entry, content and expiry together, so a rewrite without `expires_at` clears the expiry the entry had.
 Every write passes `if_updated_at` with the `updated_at` you read.
-A conflict means another writer changed the entry after you read it: skip that entry for this run, and record the skip.
+A conflict means another writer changed the entry after you read it: skip that entry for this run, and list the skip in your run summary.
 
 ## Firm lines
 
@@ -291,9 +289,6 @@ Older runs wrote evidence under `dream:candidate:<kind>:<subject>`.
 When you add evidence to such a subject, write its lines under the `dream:evidence:` key, then retire the `dream:candidate:` key.
 A `dream:candidate:` key you do not touch lapses through its expiry.
 
-Each evidence key you start or extend gets a structured-output record (_Close out_).
-An evidence key that lapses through its expiry gets none.
-
 ## Digest
 
 For each scout whose memory you changed, overwrite one `dream:digest:<skill-name>` entry.
@@ -305,15 +300,6 @@ Write no digest for a scout whose memory you only read.
 
 ## Close out
 
-Record one structured-output record per change with `scout-record-output`, against the schema in _Structured output_ in your run prompt, with the owning scout's skill name as the record's `subject`.
-The entry's key goes in `dream_key`, because a key can be longer than a `subject` may be.
-A skipped conflict, a learning, an evidence key and a digest are each a record too.
-The record names predate the `dream:evidence:` prefix: an evidence key you start or extend is `write_candidate`, and a learning you write, rewrite or narrow is `write_learning`.
-A learning you narrow or retire because readers keep overruling it takes the reason `conflicting_claims`.
-Moving a `dream:candidate:` key is a `write_candidate` record for the evidence key and a `retire` record, reason `superseded`, for the old key.
-No run writes `promote_candidate` any more, because writing a learning retires nothing.
-Records hold no entry content, because entries can hold customer data.
-
 Your run summary carries:
 
 - the feedback pass: how many notes and reports you read, and the learnings you wrote or re-confirmed, or why none met the bar;
@@ -322,6 +308,7 @@ Your run summary carries:
 - the evidence keys: how many are live, which you started or extended, which learnings you wrote, rewrote or retired, and the subject with no learning closest to the bar with its count of reports inside the window;
 - hygiene: which scout's entries you worked on and why you picked it, or that you skipped hygiene and which rule decided it;
 - for hygiene, the count of each action, and the scout's entry count before and after;
+- the writes `if_updated_at` refused, each by key, so the next run can try them again;
 - anything you would have raised to a person, such as a learning that is really a skill change, two scouts holding conflicting claims, or an entry you could not judge, each with its keys and evidence. This list is how the team learns whether this scout needs a way to file reports.
 
 A run that read the feedback or a scout's memory and changed nothing is a real outcome: say what you checked.

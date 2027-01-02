@@ -1,6 +1,6 @@
 import { AnyPropertyFilter, FilterLogicalOperator, PropertyFilterType, PropertyOperator } from '~/types'
 
-import { fromConditionFilterGroups, toConditionFilterGroups } from './conditionFilterGroups'
+import { conditionTriggerEventNames, fromConditionFilterGroups, toConditionFilterGroups } from './conditionFilterGroups'
 
 const planPro: AnyPropertyFilter = {
     key: 'plan',
@@ -48,5 +48,47 @@ describe('conditionFilterGroups', () => {
 
     it('treats a missing list as one empty group', () => {
         expect(toConditionFilterGroups(undefined)).toEqual({ type: And, values: [{ type: And, values: [] }] })
+    })
+
+    it.each([
+        {
+            case: 'the event ids of an event trigger, not their display names',
+            trigger: {
+                type: 'event',
+                filters: {
+                    events: [
+                        { id: 'survey sent', name: 'Survey sent', type: 'events' },
+                        { id: '$pageview', name: '$pageview', type: 'events' },
+                    ],
+                },
+            },
+            expected: ['survey sent', '$pageview'],
+        },
+        {
+            case: 'nothing when the trigger matches all events',
+            trigger: { type: 'event', filters: { events: [{ id: null, name: 'All events', type: 'events' }] } },
+            expected: [],
+        },
+        {
+            case: 'nothing when the trigger includes an action',
+            trigger: {
+                type: 'event',
+                filters: { events: [{ id: '$pageview', type: 'events' }], actions: [{ id: 7, type: 'actions' }] },
+            },
+            expected: [],
+        },
+        {
+            case: 'nothing for an internal event trigger, whose events have no stored properties',
+            trigger: {
+                type: 'internal-event',
+                filters: { events: [{ id: '$slack_message_received', type: 'events' }] },
+            },
+            expected: [],
+        },
+        { case: 'nothing when an event trigger has no filters', trigger: { type: 'event' }, expected: [] },
+        { case: 'nothing for a schedule trigger', trigger: { type: 'schedule' }, expected: [] },
+        { case: 'nothing when no trigger is set', trigger: undefined, expected: [] },
+    ])('scopes condition event properties to $case', ({ trigger, expected }) => {
+        expect(conditionTriggerEventNames(trigger as any)).toEqual(expected)
     })
 })

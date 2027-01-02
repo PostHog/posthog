@@ -6,7 +6,8 @@ import { CARD_DURATION_MS, mcpWrappedLogic } from './mcpWrappedLogic'
 const WRAPPED = {
     year: 2026,
     generated_at: '2026-11-24T12:00:00Z',
-    expires_at: '2026-12-08T12:00:00Z',
+    expires_at: '2027-01-15T00:00:00Z',
+    pop_up_until: '2027-01-01T00:00:00Z',
     cards: {
         intro: { tracked_since: '2026-07', server_count: 1 },
         tool_calls: { total_calls: 365, months: [{ month: '2026-07', calls: 365 }], growth_multiple: null },
@@ -52,5 +53,17 @@ describe('mcpWrappedLogic', () => {
         expect(logic.values.cardIndex).toBe(0)
         jest.advanceTimersByTime(2)
         expect(logic.values.cardIndex).toBe(1)
+    })
+
+    it.each([
+        ['opens the pop-up on new year’s eve', '2026-12-31T23:59:00Z', 'teaser'],
+        ['leaves only the header button in january', '2027-01-01T00:00:00Z', 'closed'],
+    ])('%s', (_name, now, view) => {
+        logic.actions.closeWrapped()
+        jest.setSystemTime(new Date(now))
+
+        logic.actions.loadWrappedSuccess({ ...WRAPPED, generated_at: now })
+
+        expect(logic.values.view).toBe(view)
     })
 })

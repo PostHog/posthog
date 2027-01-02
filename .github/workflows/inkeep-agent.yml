@@ -15,6 +15,7 @@ permissions:
 jobs:
     trigger-agent:
         if: |
+            github.repository == 'PostHog/posthog' &&
             !contains(github.event.pull_request.labels.*.name, 'skip-inkeep-docs') &&
             !contains(github.event.issue.labels.*.name, 'skip-inkeep-docs') &&
             (

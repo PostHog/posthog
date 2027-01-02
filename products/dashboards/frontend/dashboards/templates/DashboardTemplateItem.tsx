@@ -194,6 +194,7 @@ export function TemplateItem({
             data-attr={dataAttr}
             aria-labelledby={titleId}
         >
+            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
             <div className="transition-all w-full overflow-hidden z-0 h-30 min-h-30 group-hover:h-4 group-hover:min-h-4">
                 <FallbackCoverImage
                     src={template?.image_url}

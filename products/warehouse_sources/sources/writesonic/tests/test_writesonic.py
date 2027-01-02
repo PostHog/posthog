@@ -301,21 +301,147 @@ class TestContentOptimizeEndpoints:
             "https://example.com/c",
         ]
 
-    def test_issues_summary_rows_carry_scan_date(self) -> None:
-        summary: dict[str, Any] = {
-            "issues": [
-                {"issue_type": "TITLE", "sub_issue_type": "TITLE_MISSING", "impacted_urls": 2, "urls": [{"url": "u"}]},
-                {"issue_type": "FAQ", "sub_issue_type": "FAQ_MISSING", "impacted_urls": 1, "urls": []},
-            ],
-            "last_scan_date": "2026-07-01T08:00:00Z",
-        }
-        result = _driver(project_id="proj-1").run(
-            "content_optimize_issues_summary", always(ScriptedResponse(json=summary))
-        )
+    @parameterized.expand(
+        [
+            (
+                "issues_summary_rows_carry_scan_date",
+                "content_optimize_issues_summary",
+                {
+                    "issues": [
+                        {
+                            "issue_type": "TITLE",
+                            "sub_issue_type": "TITLE_MISSING",
+                            "impacted_urls": 2,
+                            "urls": [{"url": "u"}],
+                        },
+                        {"issue_type": "FAQ", "sub_issue_type": "FAQ_MISSING", "impacted_urls": 1, "urls": []},
+                    ],
+                    "last_scan_date": "2026-07-01T08:00:00Z",
+                },
+                [
+                    {
+                        "issue_type": "TITLE",
+                        "sub_issue_type": "TITLE_MISSING",
+                        "impacted_urls": 2,
+                        "urls": [{"url": "u"}],
+                        "last_scan_date": "2026-07-01T08:00:00Z",
+                    },
+                    {
+                        "issue_type": "FAQ",
+                        "sub_issue_type": "FAQ_MISSING",
+                        "impacted_urls": 1,
+                        "urls": [],
+                        "last_scan_date": "2026-07-01T08:00:00Z",
+                    },
+                ],
+            ),
+            (
+                "scanned_urls_without_total",
+                "content_optimize_scanned_urls",
+                {
+                    "items": [
+                        {"url": "https://example.com/a", "title": "A", "last_scanned_at": "2026-07-01T08:00:00Z"},
+                        {"url": "https://example.com/b", "title": None, "last_scanned_at": "2026-07-02T08:00:00Z"},
+                    ],
+                    "total": 2,
+                },
+                [
+                    {"url": "https://example.com/a", "title": "A", "last_scanned_at": "2026-07-01T08:00:00Z"},
+                    {"url": "https://example.com/b", "title": None, "last_scanned_at": "2026-07-02T08:00:00Z"},
+                ],
+            ),
+            ("scanned_urls_empty", "content_optimize_scanned_urls", {"items": [], "total": 0}, []),
+        ]
+    )
+    def test_single_request_rows(self, _name, endpoint, body, expected):
+        result = _driver(project_id="proj-1").run(endpoint, always(ScriptedResponse(json=body)))
 
-        assert result.rows == [{**row, "last_scan_date": "2026-07-01T08:00:00Z"} for row in summary["issues"]]
+        assert result.rows == expected
         assert len(result.requests) == 1
         assert result.requests[0].param("project_id") == "proj-1"
+
+
+_AUDIT: dict[str, Any] = {
+    "audit_id": "audit-1",
+    "issue_classes": [
+        {
+            "issue_class": "content_issues",
+            "categories": [
+                {
+                    "issue_category": "missing_h1_tag",
+                    "title": "Missing H1 tag",
+                    "description": "Pages without an H1 heading.",
+                    "severity": "Critical",
+                    "table_headers": ["pageUrl"],
+                    "issues": [{"page_url": "https://example.com/a", "properties": {}}],
+                },
+                {
+                    "issue_category": "broken_link",
+                    "title": "Broken link",
+                    "description": "Links that return an error.",
+                    "severity": "Warning",
+                    "table_headers": ["pageUrl", "link"],
+                    "issues": [
+                        {"page_url": "https://example.com/b", "properties": {"link": "https://example.com/x"}},
+                        {"page_url": "https://example.com/b", "properties": {"link": "https://example.com/y"}},
+                    ],
+                },
+            ],
+        },
+        {"issue_class": "meta_issues", "categories": [{"issue_category": "empty", "issues": []}]},
+    ],
+}
+
+
+class TestSeoAuditIssues:
+    def test_flattens_each_issue_instance(self) -> None:
+        result = _driver().run("seo_audit_issues", always(ScriptedResponse(json=_AUDIT)))
+
+        assert [
+            (r["audit_id"], r["issue_class"], r["issue_category"], r["severity"], r["page_url"], r["properties"])
+            for r in result.rows
+        ] == [
+            ("audit-1", "content_issues", "missing_h1_tag", "Critical", "https://example.com/a", {}),
+            (
+                "audit-1",
+                "content_issues",
+                "broken_link",
+                "Warning",
+                "https://example.com/b",
+                {"link": "https://example.com/x"},
+            ),
+            (
+                "audit-1",
+                "content_issues",
+                "broken_link",
+                "Warning",
+                "https://example.com/b",
+                {"link": "https://example.com/y"},
+            ),
+        ]
+        assert all("issues" not in r for r in result.rows)
+        # Two instances of one category on one page differ only in `properties`; they must not share a key.
+        assert len({r["issue_key"] for r in result.rows}) == 3
+        # `severity` is required and repeats per value.
+        assert result.requests[0].query["severity"] == ("Critical", "Warning")
+
+    def test_issue_key_is_stable_across_runs(self) -> None:
+        first = _driver().run("seo_audit_issues", always(ScriptedResponse(json=_AUDIT)))
+        second = _driver().run("seo_audit_issues", always(ScriptedResponse(json=_AUDIT)))
+
+        assert [r["issue_key"] for r in first.rows] == [r["issue_key"] for r in second.rows]
+
+    @parameterized.expand(
+        [
+            ("audit_missing_is_empty", "seo_audit_issues", False),
+            ("scanned_urls_404_still_fails", "content_optimize_scanned_urls", True),
+        ]
+    )
+    def test_404_handling(self, _name, endpoint, raises):
+        result = _driver().run(endpoint, always(ScriptedResponse(status=404, json={"detail": "Audit not found"})))
+
+        assert result.rows == []
+        assert isinstance(result.raised, requests.HTTPError) is raises
 
 
 class TestCheckResponse:

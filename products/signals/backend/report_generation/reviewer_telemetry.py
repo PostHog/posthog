@@ -78,6 +78,7 @@ def capture_suggested_reviewers_resolved(
     removal_reason: str | None = None,
     has_removal_note: bool | None = None,
     self_removal: bool | None = None,
+    removed_reviewer_positions: list[int] | None = None,
     proposed_count: int | None = None,
     reviewer_outcome: str | None = None,
     report_status: str | None = None,
@@ -101,6 +102,9 @@ def capture_suggested_reviewers_resolved(
     correction was addressed to, which is the larger number when the suppression window swallowed a
     target's logins. Both are absent on every other path, so absence reads as "no correction".
     `self_removal` marks the "Remove yourself" path, the negative counterpart of `signals_report_claimed`.
+    `removed_reviewer_positions` holds the 1-based place each person the editor removed held in the
+    list before the edit, so removals can be split by position: the first reviewer meets the
+    responsibility bar, and the second and third meet a lower one.
 
     Scout paths add `proposed_count` (how many reviewers the scout sent, before reviewer rules
     filtered them), `reviewer_outcome`, and `report_status`. Every surfaced scout report emits
@@ -146,6 +150,7 @@ def capture_suggested_reviewers_resolved(
                 **({"removal_reason": removal_reason} if removal_reason else {}),
                 **({"has_removal_note": has_removal_note} if has_removal_note is not None else {}),
                 **({"self_removal": True} if self_removal else {}),
+                **({"removed_reviewer_positions": removed_reviewer_positions} if removed_reviewer_positions else {}),
                 **({"proposed_count": proposed_count} if proposed_count is not None else {}),
                 **({"reviewer_outcome": reviewer_outcome} if reviewer_outcome else {}),
                 **({"report_status": report_status} if report_status else {}),

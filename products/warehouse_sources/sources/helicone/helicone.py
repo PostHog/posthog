@@ -8,9 +8,12 @@ from structlog.types import FilteringBoundLogger
 from tenacity import retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
 
 from products.warehouse_sources.sources.helicone.settings import (
+    DASHBOARD_SCORES_ENDPOINT,
+    DASHBOARD_SCORES_START,
     EVAL_SCORES_ENDPOINT,
     HELICONE_ENDPOINTS,
     HELICONE_HOSTS,
+    MODEL_REGISTRY_MODELS_ENDPOINT,
     PROMPTS_ENDPOINT,
     PROMPTS_PAGE_SIZE,
     PROPERTIES_ENDPOINT,
@@ -19,6 +22,8 @@ from products.warehouse_sources.sources.helicone.settings import (
     REQUESTS_PAGE_SIZE,
     SESSIONS_ENDPOINT,
     SESSIONS_PAGE_SIZE,
+    USER_METRICS_ENDPOINT,
+    USER_METRICS_PAGE_SIZE,
     USERS_ENDPOINT,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -70,6 +75,11 @@ def _format_timestamp(value: Any) -> str | None:
     return None
 
 
+def _raise_for_error_result(body: Any, url: str) -> None:
+    if isinstance(body, dict) and body.get("error"):
+        raise Exception(f"Helicone API returned an error for {url}: {body['error']}")
+
+
 def _extract_data(body: Any, url: str) -> list[Any]:
     """Unwrap Helicone's `{"data": [...], "error": null}` result union.
 
@@ -77,15 +87,20 @@ def _extract_data(body: Any, url: str) -> list[Any]:
     """
     if isinstance(body, list):
         return body
+    _raise_for_error_result(body, url)
     if isinstance(body, dict):
-        error = body.get("error")
-        if error:
-            raise Exception(f"Helicone API returned an error for {url}: {error}")
         data = body.get("data")
         if isinstance(data, list):
             return data
-        return []
     return []
+
+
+def _extract_nested_list(body: Any, url: str, key: str) -> list[Any]:
+    """Unwrap a `{"data": {key: [...], ...}, "error": null}` result."""
+    _raise_for_error_result(body, url)
+    data = body.get("data") if isinstance(body, dict) else None
+    rows = data.get(key) if isinstance(data, dict) else None
+    return rows if isinstance(rows, list) else []
 
 
 @retry_with_deadline(
@@ -330,6 +345,75 @@ def _eval_scores_rows(
         yield rows
 
 
+def _user_metrics_rows(
+    session: requests.Session,
+    host: str,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[HeliconeResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    url = f"{host}{HELICONE_ENDPOINTS[USER_METRICS_ENDPOINT].path}"
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    offset = resume.offset if resume is not None else 0
+
+    while True:
+        # No timeFilter: the API then aggregates each user over their full request history. The
+        # default sort is last_active desc, which reshuffles while users make requests, so page on
+        # user_id instead.
+        body = {
+            "filter": "all",
+            "offset": offset,
+            "limit": USER_METRICS_PAGE_SIZE,
+            "sort": {"user_id": "asc"},
+        }
+        rows = _extract_nested_list(_post(session, url, headers, body, logger), url, "users")
+        if not rows:
+            break
+
+        offset += len(rows)
+        resumable_source_manager.save_state(HeliconeResumeConfig(offset=offset))
+        yield rows
+
+        if len(rows) < USER_METRICS_PAGE_SIZE:
+            break
+
+
+def _model_registry_models_rows(
+    session: requests.Session,
+    host: str,
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    url = f"{host}{HELICONE_ENDPOINTS[MODEL_REGISTRY_MODELS_ENDPOINT].path}"
+    # Public and unpaginated, so the API key is not sent.
+    rows = _extract_nested_list(_get(session, url, {}, logger), url, "models")
+    if rows:
+        yield rows
+
+
+def _dashboard_scores_rows(
+    session: requests.Session,
+    host: str,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    url = f"{host}{HELICONE_ENDPOINTS[DASHBOARD_SCORES_ENDPOINT].path}"
+    body = {
+        "timeFilter": {"start": DASHBOARD_SCORES_START, "end": _format_timestamp(datetime.now(UTC))},
+        "userFilter": "all",
+        "dbIncrement": "day",
+        "timeZoneDifference": 0,
+    }
+    # The API gap-fills days that have no scores with rows that have an empty score_key.
+    rows = [
+        row
+        for row in _extract_data(_post(session, url, headers, body, logger), url)
+        if isinstance(row, dict) and row.get("score_key")
+    ]
+    if rows:
+        yield rows
+
+
 def _get_rows(
     api_key: str,
     region: str,
@@ -369,6 +453,12 @@ def _get_rows(
         yield from _properties_rows(session, host, headers, logger)
     elif endpoint == EVAL_SCORES_ENDPOINT:
         yield from _eval_scores_rows(session, host, headers, logger)
+    elif endpoint == USER_METRICS_ENDPOINT:
+        yield from _user_metrics_rows(session, host, headers, logger, resumable_source_manager)
+    elif endpoint == MODEL_REGISTRY_MODELS_ENDPOINT:
+        yield from _model_registry_models_rows(session, host, logger)
+    elif endpoint == DASHBOARD_SCORES_ENDPOINT:
+        yield from _dashboard_scores_rows(session, host, headers, logger)
     else:
         raise ValueError(f"Unknown Helicone endpoint: {endpoint}")
 

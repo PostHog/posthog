@@ -18,4 +18,7 @@ HOGLAKE_BACKFILL_REGISTRATION_FLAG = "managed-warehouse-hoglake-backfill-registr
 # Rollout gate for hoglake-backed organizations: it marks those whose data imports go to Gigahog's `team_<id>`
 # namespaces. The organization's warehouse backend picks the path, and this flag only allows it.
 GIGAHOG_DATA_IMPORTS_FLAG = "managed-warehouse-gigahog-imports"
+# Marks a DuckLake-backed organization whose data imports also register in Gigahog, next to the DuckLake
+# registration. It does nothing for a hoglake-backed organization.
+GIGAHOG_DATA_IMPORTS_SHADOW_FLAG = "managed-warehouse-gigahog-imports-shadow"
 DUCKLAKE_DATA_IMPORTS_COPY_FLAG = "ducklake-data-imports-copy-workflow"

@@ -42,11 +42,13 @@ export function listAppliedTicketFilters(state: AppliedTicketFiltersState): Appl
     const chips: AppliedTicketFilter[] = []
 
     for (const status of state.statusFilter) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const label = statusMultiselectOptions.find((option) => option.key === status)?.label ?? status
         chips.push({ key: `status:${status}`, kind: 'status', value: status, label: `Status: ${label}` })
     }
 
     for (const priority of state.priorityFilter) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const label = priorityMultiselectOptions.find((option) => option.key === priority)?.label ?? priority
         chips.push({ key: `priority:${priority}`, kind: 'priority', value: priority, label: `Priority: ${label}` })
     }
@@ -63,6 +65,7 @@ export function listAppliedTicketFilters(state: AppliedTicketFiltersState): Appl
     }
 
     for (const result of state.aiTriageResultFilter) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const label = aiTriageFilterOptions.find((option) => option.key === result)?.label ?? result
         chips.push({ key: `ai:${result}`, kind: 'ai', value: result, label: `AI result: ${label}` })
     }

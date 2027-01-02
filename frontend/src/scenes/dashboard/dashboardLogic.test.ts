@@ -4779,6 +4779,67 @@ describe('dashboardLogic', () => {
                 }
             })
 
+            it.each([
+                [
+                    'a manual refresh',
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'http.requests' }] },
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'posthog.derived.spans' }] },
+                    undefined,
+                    (): void => logic.actions.triggerDashboardRefresh(),
+                ],
+                [
+                    'a 15s auto refresh',
+                    { kind: NodeKind.MetricsQuery, clauses: [{ metricName: 'http.requests' }] },
+                    { kind: NodeKind.MetricsHistogramQuery, metricName: 'http.duration' },
+                    false,
+                    (): void => {
+                        const interval = jest.spyOn(window, 'setInterval')
+                        logic.actions.setAutoRefresh(true, 15)
+                        ;(interval.mock.calls.at(-1)![0] as () => void)()
+                        interval.mockRestore()
+                    },
+                ],
+            ])(
+                '%s inside the bulk refresh limit reloads only metrics panels',
+                async (_case, metricsQuery, limitedQuery, updatesLastSeen, refresh) => {
+                    const flags = [FEATURE_FLAGS.DASHBOARD_V2, FEATURE_FLAGS.DASHBOARD_V2_USERS]
+                    featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((f) => [f, true])))
+                    await expectLogic(logic).toFinishAllListeners()
+                    const [metricsTile, analyticsTile] = logic.values.insightTiles
+                    for (const tile of [metricsTile, analyticsTile]) {
+                        dashboardsModel.actions.updateDashboardInsight(
+                            {
+                                ...tile.insight!,
+                                last_refresh: now().toISOString(),
+                                query: (tile === metricsTile ? metricsQuery : limitedQuery) as any,
+                            },
+                            undefined,
+                            5
+                        )
+                    }
+                    logic.actions.updateDashboardLastRefresh(now())
+                    await expectLogic(logic).toFinishAllListeners()
+                    const refreshInsight = jest
+                        .spyOn(dashboardUtils, 'getInsightWithRetry')
+                        .mockImplementation(async (_teamId, insight) => insight)
+                    const capture = jest.spyOn(posthog, 'capture').mockClear()
+
+                    try {
+                        await expectLogic(logic, refresh).toFinishAllListeners()
+
+                        const refreshed = capture.mock.calls.find(([event]) => event === 'dashboard insight refreshed')
+                        expect(refreshed?.[1]?.$update_person_last_seen_at).toBe(updatesLastSeen)
+
+                        expect(refreshInsight.mock.calls.map((call) => [call[1].short_id, call[4]])).toEqual([
+                            [metricsTile.insight!.short_id, 'force_blocking'],
+                        ])
+                    } finally {
+                        logic.actions.setAutoRefresh(false, 15)
+                        refreshInsight.mockRestore()
+                    }
+                }
+            )
+
             it('manual refresh reloads all insights', async () => {
                 const dashboard = dashboards[5]
                 const insight1 = dashboard.tiles[0].insight!
@@ -5484,6 +5545,51 @@ describe('dashboardLogic', () => {
                 organization: 'Default org',
             })
             expect(logic.values.dashboardSettingsState).toBe('unsavedChanges')
+        })
+
+        it('keeps the chosen default in the refresh payload when the dashboard saved another value', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+            const insightRefreshUrls: string[] = []
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/insights/:id/': ({ request }) => {
+                        insightRefreshUrls.push(request.url)
+                        return [200, logic.values.insightTiles[0]?.insight ?? null]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'Default org', false)
+            }).toFinishAllListeners()
+
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'Default org', isNull: false })
+            )
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('Default org')
+
+            const variablesOverrides = insightRefreshUrls.flatMap((url) => {
+                const raw = new URL(url).searchParams.get('variables_override')
+                return raw == null ? [] : [JSON.parse(raw)]
+            })
+            expect(variablesOverrides).toContainEqual({
+                [variableId]: expect.objectContaining({ value: 'Default org', isNull: false }),
+            })
+        })
+
+        it('keeps the saved SQL variable when that value is selected again', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'persisted', false)
+            }).toFinishAllListeners()
+
+            expect(logic.values.dashboardSettingsState).toBe('saved')
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('persisted')
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'persisted' })
+            )
+            expect(router.values.searchParams).toEqual({})
         })
 
         it('discards filter and SQL variable changes and restores the saved settings', async () => {

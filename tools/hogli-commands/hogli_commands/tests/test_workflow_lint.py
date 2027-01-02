@@ -3407,6 +3407,34 @@ class TestRequiredStatusChecksCheck:
         issues = [i for i in RequiredStatusChecksCheck().run(wfs).issues if "Some Posted Check" in i.message]
         assert len(issues) == 1, [i.render() for i in issues]
 
+    @pytest.mark.parametrize(
+        "caller_name,required,missing",
+        [
+            ("Caller", "Caller / Gate Checks Pass", False),
+            ("Caller", "Caller / Other Job", False),
+            (None, "call / Gate Checks Pass", False),
+            ("Caller", "Gate Checks Pass", True),
+            ("Caller", "Renamed Caller / Gate Checks Pass", True),
+            ("Caller", "Caller / Renamed Gate", True),
+        ],
+    )
+    def test_names_a_reusable_workflow_check_after_its_caller(
+        self, tmp_path: Path, caller_name: str | None, required: str, missing: bool
+    ) -> None:
+        caller_name_line = f"    name: {caller_name}\n" if caller_name else ""
+        caller = (
+            "name: Parent\non: pull_request\npermissions:\n  contents: read\njobs:\n  call:\n"
+            f"{caller_name_line}    uses: ./.github/workflows/wf.yml\n"
+        )
+        callee = (
+            _REQUIRED_WF.replace("on: pull_request", "on: workflow_call")
+            + "  other:\n    name: Other Job\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - run: echo hi\n"
+        )
+        _repo_with_snapshot(tmp_path, f"{required}\n", callee)
+        (tmp_path / ".github" / "workflows" / "parent.yml").write_text(caller)
+        issues = RequiredStatusChecksCheck().run(_read_all(tmp_path / ".github" / "workflows")).issues
+        assert bool(issues) is missing, [i.render() for i in issues]
+
     def test_skips_when_no_snapshot_exists(self, tmp_path: Path) -> None:
         wf_dir = tmp_path / ".github" / "workflows"
         wf_dir.mkdir(parents=True)

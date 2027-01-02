@@ -2,8 +2,10 @@
 //! part through the real decompress pipeline into a live S3-compatible store, then read it
 //! back by byte range and clean it up.
 //!
-//! Requires SeaweedFS running at localhost:8333 with a `posthog` bucket (docker-compose.dev.yml).
+//! Requires the dev `objectstorage` SeaweedFS at localhost:19000 with a `posthog` bucket (docker-compose.dev.yml).
 //! Skips if unreachable. No MinIO dependency.
+
+mod common;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -16,28 +18,11 @@ use chrono::{TimeZone, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use httpmock::MockServer;
-use object_store::aws::AmazonS3Builder;
-use object_store::{ObjectStore, ObjectStoreExt};
+use object_store::ObjectStoreExt;
 use std::io::Write;
 use uuid::Uuid;
 
-const SEAWEEDFS_ENDPOINT: &str = "http://localhost:8333";
-const TEST_BUCKET: &str = "posthog";
-
-fn seaweedfs_store() -> Arc<dyn ObjectStore> {
-    let store = AmazonS3Builder::new()
-        .with_bucket_name(TEST_BUCKET)
-        .with_endpoint(SEAWEEDFS_ENDPOINT)
-        .with_region("us-east-1")
-        .with_allow_http(true)
-        .with_virtual_hosted_style_request(false)
-        // SeaweedFS dev runs in open-access mode; any credentials are accepted.
-        .with_access_key_id("any")
-        .with_secret_access_key("any")
-        .build()
-        .expect("failed to build SeaweedFS object_store");
-    Arc::new(store)
-}
+use common::seaweedfs;
 
 fn gzip(data: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -45,32 +30,11 @@ fn gzip(data: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-/// Probe SeaweedFS: a head on a missing key returns NotFound when reachable, and a
-/// transport error when the dev stack isn't running. Unreachable is a silent skip
-/// locally (developer convenience) but a hard failure in CI, where the dev compose
-/// stack (including SeaweedFS) is always booted — a down store must produce a red
-/// build, never a silently-skipped green one.
-async fn seaweedfs_reachable(store: &Arc<dyn ObjectStore>) -> bool {
-    let probe = object_store::path::Path::from("__reachability_probe__");
-    let result = tokio::time::timeout(std::time::Duration::from_secs(3), store.head(&probe)).await;
-    let reachable = matches!(
-        result,
-        Ok(Ok(_)) | Ok(Err(object_store::Error::NotFound { .. }))
-    );
-    if !reachable && std::env::var("CI").is_ok() {
-        panic!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT} in CI — the dev stack must be up");
-    }
-    reachable
-}
-
 #[tokio::test]
 async fn test_temp_bucket_seaweedfs_round_trip() {
-    let store = seaweedfs_store();
-
-    if !seaweedfs_reachable(&store).await {
-        eprintln!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT}, skipping test");
+    let Some(store) = seaweedfs::connect().await else {
         return;
-    }
+    };
 
     // Unique job id so repeated runs don't collide, and so we can prove prefix cleanup.
     let job_id = format!("job-{}", Uuid::now_v7());
@@ -141,11 +105,9 @@ fn open_plaintext_stream_from_bytes(data: &[u8]) -> batch_import_worker::staging
 /// rest of the job prefix.
 #[tokio::test]
 async fn test_data_error_pause_quarantines_staged_part_and_resume_redownloads() {
-    let store = seaweedfs_store();
-    if !seaweedfs_reachable(&store).await {
-        eprintln!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT}, skipping test");
+    let Some(store) = seaweedfs::connect().await else {
         return;
-    }
+    };
 
     let body = b"{\"event\":\"a\"}\nnot valid json\n{\"event\":\"c\"}";
     let server = MockServer::start();
@@ -226,11 +188,9 @@ async fn test_data_error_pause_quarantines_staged_part_and_resume_redownloads() 
 
 #[tokio::test]
 async fn test_remote_staged_source_round_trip_on_seaweedfs() {
-    let store = seaweedfs_store();
-    if !seaweedfs_reachable(&store).await {
-        eprintln!("SeaweedFS unreachable at {SEAWEEDFS_ENDPOINT}, skipping test");
+    let Some(store) = seaweedfs::connect().await else {
         return;
-    }
+    };
 
     let body = b"{\"event\":\"a\"}\n{\"event\":\"b\"}\n{\"event\":\"c\"}";
     let server = MockServer::start();

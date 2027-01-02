@@ -6,7 +6,12 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import { SurveyQuestion } from '~/types'
 
-import { BACK_BUTTON_DEFAULT_TEXT, defaultSurveyAppearance, INTRO_SCREEN_DEFAULT_BUTTON_TEXT } from './constants'
+import {
+    BACK_BUTTON_DEFAULT_TEXT,
+    defaultSurveyAppearance,
+    INTRO_SCREEN_DEFAULT_BUTTON_TEXT,
+    SKIP_BUTTON_DEFAULT_TEXT,
+} from './constants'
 import { isChoiceQuestion, isLinkQuestion, isRatingQuestion } from './questionTypeGuards'
 import { surveyLogic } from './surveyLogic'
 
@@ -260,6 +265,21 @@ export function SurveyTranslationFields({ activeLanguage }: { activeLanguage: st
                         aiGenerated={isGeneratedSurveyField('backButtonText')}
                         onChange={(backButtonText) =>
                             updateSurveyTranslation({ backButtonText: backButtonText || undefined })
+                        }
+                    />
+                </section>
+            ) : null}
+
+            {survey.questions.some((question) => question.optional) ? (
+                <section className="space-y-3">
+                    <h4 className="m-0 text-xs font-semibold uppercase tracking-wide text-muted">Skip button</h4>
+                    <GuidedTranslationInput
+                        label="Button text"
+                        value={translations[activeLanguage]?.skipButtonText || ''}
+                        source={appearance.skipButtonText || SKIP_BUTTON_DEFAULT_TEXT}
+                        aiGenerated={isGeneratedSurveyField('skipButtonText')}
+                        onChange={(skipButtonText) =>
+                            updateSurveyTranslation({ skipButtonText: skipButtonText || undefined })
                         }
                     />
                 </section>

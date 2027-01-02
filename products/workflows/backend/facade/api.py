@@ -19,7 +19,9 @@ from products.workflows.backend.facade.contracts import (
     EmailDomainVerification,
     EmailSendingSuspensionChange,
     FlowUtmUpdate,
+    MessagingFailure,
     RecentWorkflow,
+    ReportOutcome,
     SendCalendarBatchJob,
     TeamUtmDefaults,
     TierDecision,
@@ -35,6 +37,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowViewAccess,
     WorkflowVisionScanDailyLimits,
 )
+from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
 from products.workflows.backend.models.hog_flow.hog_flow import (
     MESSAGING_ACTION_TYPES,
@@ -43,7 +46,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     static_cohort_ids,
 )
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services import email_utm_defaults
+from products.workflows.backend.services import email_utm_defaults, messaging_failure_notices, workflow_viewers
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
@@ -187,6 +190,13 @@ def _can_edit(team_id: int, user_id: int | None, resource_type: ResourceType) ->
             ]
         )
     )
+
+
+def users_who_can_view_workflow(
+    *, team: Team, workflow_id: str, created_by_id: int | None, users: Collection[User]
+) -> list[User]:
+    """The `users` that the workflow detail route lets view this workflow."""
+    return workflow_viewers.users_who_can_view_workflow(team, workflow_id, created_by_id, users)
 
 
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:
@@ -663,3 +673,15 @@ def plan_flow_utm_update(
     actions: list[Any], draft: dict[str, Any] | None, defaults: TeamUtmDefaults, enable_where_off: bool
 ) -> FlowUtmUpdate | None:
     return email_utm_defaults.plan_flow_update(actions, draft, defaults, enable_where_off)
+
+
+def messaging_failure_notices_enabled(team: Team, *, only_evaluate_locally: bool = False) -> bool:
+    return messaging_failure_notices.notices_enabled(team, only_evaluate_locally=only_evaluate_locally)
+
+
+def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:
+    return messaging_failure_notices.report_failure(failure)
+
+
+def report_messaging_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
+    messaging_failure_notices.report_recovered(team_id, kind, resource_id)

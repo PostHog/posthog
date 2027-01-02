@@ -129,6 +129,20 @@ describe('contentAutopilotBrandDetailLogic', () => {
         expect(logic.values.pickerBrands?.map((brand) => brand.id)).toEqual(['competitor-1', 'competitor-2'])
     })
 
+    it('says when the picker brands fail to load, and clears it on a retry that works', async () => {
+        mockList.mockRejectedValue(new Error('network'))
+
+        logic.actions.openBrandDetail(BRAND_ID)
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.pickerBrandsFailed).toBe(true)
+
+        mockList.mockResolvedValue({ count: 0, next: null, results: [] })
+        logic.actions.loadPickerBrands()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.pickerBrandsFailed).toBe(false)
+        expect(logic.values.pickerBrands).toEqual([])
+    })
+
     it('says a brand of another project is not found', async () => {
         mockDetail.mockRejectedValue(new ApiError('Not found', 404))
 

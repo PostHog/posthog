@@ -21,6 +21,7 @@ Flow:
 import string
 import secrets
 from datetime import datetime
+from typing import cast
 
 from django.core.cache import cache
 from django.utils import timezone
@@ -29,11 +30,13 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.accessible_teams import AccessibleTeams, CredentialScopeDenied
 from posthog.api.personal_api_key import validate_personal_api_key_scopes
 from posthog.auth import SessionAuthentication
+from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.models import PersonalAPIKey, Team, User
 from posthog.permissions import TimeSensitiveActionPermission
@@ -215,20 +218,27 @@ class CLIAuthViewSet(viewsets.ViewSet):
 
     @extend_schema(request=DeviceAuthorizationSerializer)
     @action(methods=["POST"], detail=False, url_path="authorize")
-    def authorize(self, request):
+    def authorize(self, request: Request) -> Response:
         """
         Step 2: User authorizes in browser
 
         Requires authenticated session. Creates a Personal API Key and marks
         the device code as authorized.
         """
+        # The key never expires and outlives the session, so staff must not mint one as the user.
+        if is_impersonated(request):
+            return Response(
+                {"error": "access_denied", "error_description": "You can't authorize the CLI while impersonating."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         serializer = DeviceAuthorizationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         user_code = serializer.validated_data["user_code"]
         project_id = serializer.validated_data["project_id"]
         scopes = translate_renamed_scopes(serializer.validated_data.get("scopes", CLI_SCOPES))
-        user: User = request.user
+        user = cast(User, request.user)
 
         # Validate that at least one scope is provided
         if not scopes:

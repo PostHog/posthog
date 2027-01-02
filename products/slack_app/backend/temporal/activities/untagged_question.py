@@ -5,6 +5,7 @@ conversation in public. Jev, a System One decision model, answers two yes/no que
 the message, and both must clear a strict threshold. The channel's task instructions tell the
 first question what the team wants picked up there. Without them it picks up only requests for
 information. A missed message costs the author one @PostHog, which they can still type.
+A message that tags another app is that app's to answer, so it never reaches the model.
 """
 
 from django.core.cache import cache
@@ -27,8 +28,9 @@ from products.slack_app.backend.services.channel_settings import (
     resolve_channel_untagged_question_mode,
 )
 from products.slack_app.backend.services.slack_conversations import channel_is_ext_shared
-from products.slack_app.backend.services.slack_messages import post_slack_ephemeral
+from products.slack_app.backend.services.slack_messages import post_slack_ephemeral, resolve_user_mentions_text
 from products.slack_app.backend.services.slack_settings import own_untagged_question_mode
+from products.slack_app.backend.services.slack_user_info import find_addressed_bot_user_id, memoized_slack_user_info
 from products.slack_app.backend.services.workspace_integrations import (
     WorkspaceIntegration,
     require_workspace_integration,
@@ -78,6 +80,8 @@ IN_SCOPE_TRUE = (
     "A request to find where something lives, such as which file sends a tracking call, is a lookup. "
     "A question about why a number or an error count changed asks for an analysis, even when it names the "
     "change it saw. "
+    "A tagged person appears as `<@U…|name>`. Such a question counts when it asks that person for this kind of "
+    "information. "
     "When `task_instructions` names the kind of message to act on, such as bug reports, "
     "papercuts, feature requests or every post: the message is of that kind, even when it is a statement and not "
     "a question. The message can be in any language."
@@ -200,11 +204,24 @@ def classify_untagged_question_activity(inputs: PostHogCodeSlackMentionWorkflowI
     # Deferred like the other ee imports in this product, so ee stays off the import path of every caller.
     from ee.hogai.utils.feature_flags import is_privacy_mode_enabled  # noqa: PLC0415
 
+    slack = SlackIntegration(integration)
+    user_info = memoized_slack_user_info(slack, integration)
+    text = inputs.event.get("text") or ""
+    addressed_bot_user_id = find_addressed_bot_user_id(slack, integration, text, user_info=user_info)
+    if addressed_bot_user_id:
+        logger.info(
+            "slack_app_untagged_question_addressed_to_another_app",
+            slack_team_id=inputs.slack_team_id,
+            message_ts=inputs.event.get("ts"),
+            addressed_bot_user_id=addressed_bot_user_id,
+        )
+        return False
+
     verdict: UntaggedQuestionVerdict | None = None
     instructions = channel_task_instructions(integration, inputs.event.get("channel")) or ""
     try:
         verdict = classify_untagged_question(
-            inputs.event.get("text") or "",
+            resolve_user_mentions_text(slack, integration, text, user_info=user_info),
             team_id=integration.team_id,
             distinct_id=user.distinct_id,
             trace_id=_thread_trace_id(inputs.slack_team_id, inputs.event.get("ts")),

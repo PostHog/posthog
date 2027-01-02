@@ -50,7 +50,7 @@ class TestPwnedPasswordsTransport(SimpleTestCase):
 
         with patch("requests.request", return_value=response, side_effect=error) as request:
             with suppress(requests.Timeout):
-                pwned_passwords_request(f"https://api.pwnedpasswords.com/range/{PREFIX}", source="test", timeout=1.0)
+                pwned_passwords_request(f"/range/{PREFIX}", source="test", timeout=1.0)
 
         assert request.call_args.kwargs["headers"]["Add-Padding"] == "true"
         assert _request_count(status_code) == before + 1

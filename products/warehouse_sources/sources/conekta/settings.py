@@ -56,6 +56,9 @@ def _customer_fanout() -> DependentEndpointConfig:
 
 
 CONEKTA_ENDPOINTS: dict[str, ConektaEndpointConfig] = {
+    # Antifraud rules carry `created_at` as an ISO 8601 string, not epoch seconds like the rest of the API.
+    "antifraud_blacklists": ConektaEndpointConfig(name="antifraud_blacklists", path="/antifraud/blacklists"),
+    "antifraud_whitelists": ConektaEndpointConfig(name="antifraud_whitelists", path="/antifraud/whitelists"),
     # The balance is a single point-in-time object with no id, so each full refresh replaces it.
     "balance": ConektaEndpointConfig(
         name="balance", path="/balance", partition_key=None, primary_keys=None, single_object=True

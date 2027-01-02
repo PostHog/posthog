@@ -171,11 +171,13 @@ Captured exactly once per failed run, by whichever component performs the DB tra
 `TaskRun.mark_failed()` (janitor sweeps via the facade), the `update_task_run_status` Temporal activity (workflow failures), the facade run PATCH path (agent-reported failures), or `_terminalize_unstarted_task_run` (workflow dispatch failures).
 Additional properties:
 
-| Property           | Type    | Description                                                                                                                                                                                                    |
-| ------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `error_type`       | `str`   | Stable failure source: exception class name (workflow failures), `agent_reported`, `stale_queued_cleanup`, `workflow_start_failed`, `followup_delivery_failed`, `stale_run_reaped`; `unspecified` when unknown |
-| `error_message`    | `str`   | Error message (truncated to the **last** 500 chars — the root cause sits at the tail)                                                                                                                          |
-| `duration_seconds` | `float` | Time from creation to failure                                                                                                                                                                                  |
+| Property                      | Type    | Description                                                                                                                                                                                                    |
+| ----------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `error_type`                  | `str`   | Stable failure source: exception class name (workflow failures), `agent_reported`, `stale_queued_cleanup`, `workflow_start_failed`, `followup_delivery_failed`, `stale_run_reaped`; `unspecified` when unknown |
+| `error_message`               | `str`   | Error message (truncated to the **last** 500 chars — the root cause sits at the tail)                                                                                                                          |
+| `duration_seconds`            | `float` | Time from creation to failure                                                                                                                                                                                  |
+| `failed_activity_type`        | `str`   | Temporal activity whose failure or timeout ended the run (workflow failures only), e.g. `get_task_processing_context`; null otherwise                                                                          |
+| `failed_activity_retry_state` | `str`   | How Temporal gave up on that activity, e.g. `TIMEOUT`, `MAXIMUM_ATTEMPTS_REACHED`, `NON_RETRYABLE_FAILURE`; null otherwise                                                                                     |
 
 ## Workflow Events
 

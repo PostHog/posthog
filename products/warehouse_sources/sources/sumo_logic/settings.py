@@ -190,6 +190,21 @@ SUMO_LOGIC_ENDPOINTS: dict[str, SumoLogicEndpointConfig] = {
         data_key="data",
         primary_keys=["eventId"],
     ),
+    "budgets": SumoLogicEndpointConfig(name="budgets", path="/v1/budgets", data_key="data"),
+    "budget_usages": SumoLogicEndpointConfig(
+        name="budget_usages",
+        path="/v1/budgets/usage",
+        data_key="data",
+        primary_keys=["budgetId"],
+    ),
+    "parsers": SumoLogicEndpointConfig(
+        name="parsers",
+        path="/v1/parsers/search",
+        pagination="offset",
+        nest_key="item",
+        extra_params={"query": "type:parser"},
+    ),
+    "macros": SumoLogicEndpointConfig(name="macros", path="/v2/macros", data_key="data"),
 }
 
 ENDPOINTS = tuple(SUMO_LOGIC_ENDPOINTS.keys())

@@ -13,7 +13,7 @@ import { AccessControlAction } from 'lib/components/AccessControlAction'
 import { FeedbackSurveyButton } from 'lib/components/FeedbackSurveyButton/FeedbackSurveyButton'
 import { Shortcut } from 'lib/components/Shortcuts/Shortcut'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
-import { REPLAY_LAYOUT_FEEDBACK_SURVEY_ID } from 'lib/constants'
+import { REPLAY_FEEDBACK_SURVEY_ID } from 'lib/constants'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
@@ -57,7 +57,7 @@ const HedgehogExplorer = pngHoggie(explorerPng)
 function Header(): JSX.Element {
     const { tab } = useValues(sessionReplaySceneLogic)
     const { currentTeam } = useValues(teamLogic)
-    const { watchLayoutOffered, replayLayout, canOverrideLayout } = useValues(playerSettingsLogic)
+    const { replayLayout } = useValues(playerSettingsLogic)
     const recordingsDisabled = currentTeam && !currentTeam?.session_recording_opt_in
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const quill = todayRailNav || isNewReplayLayout(replayLayout)
@@ -71,14 +71,12 @@ function Header(): JSX.Element {
             {tab === ReplayTabs.Home && !recordingsDisabled && (
                 <>
                     <ReplayLayoutSwitch />
-                    {watchLayoutOffered && !canOverrideLayout && isNewReplayLayout(replayLayout) && (
-                        <FeedbackSurveyButton
-                            quill
-                            surveyId={REPLAY_LAYOUT_FEEDBACK_SURVEY_ID}
-                            properties={{ replay_layout: replayLayout, trigger: 'button' }}
-                            data-attr="replay-layout-feedback-button"
-                        />
-                    )}
+                    <FeedbackSurveyButton
+                        quill={quill}
+                        surveyId={REPLAY_FEEDBACK_SURVEY_ID}
+                        properties={{ replay_layout: replayLayout, trigger: 'button' }}
+                        data-attr="replay-layout-feedback-button"
+                    />
                     <LiveRecordingsCount />
                     {filePlaybackAvailable &&
                         (quill ? (

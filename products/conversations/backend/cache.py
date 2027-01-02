@@ -129,8 +129,12 @@ def set_cached_session_has_tickets(team_id: int, widget_session_id: str) -> None
 
 
 def get_tickets_cache_key(team_id: int, widget_session_id: str, status: str | None = None) -> str:
-    """Cache key for widget tickets list endpoint."""
-    return _make_cache_key("tickets", str(team_id), widget_session_id, status or "all")
+    """Cache key for widget tickets list endpoint.
+
+    The prefix carries a version. Change it with the rule for which tickets a session lists, so
+    that a list cached under the previous rule is never served under the new one.
+    """
+    return _make_cache_key("tickets2", str(team_id), widget_session_id, status or "all")
 
 
 def get_cached_tickets(team_id: int, widget_session_id: str, status: str | None = None) -> dict | None:

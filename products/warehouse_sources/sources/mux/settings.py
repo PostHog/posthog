@@ -19,6 +19,9 @@ AGGREGATE_LOOKBACK = timedelta(days=90)
 DELIVERY_USAGE_SETTLE_DELAY = timedelta(hours=12)
 # Incremental delivery-usage syncs re-read the last stored day as well, in case Mux revised it.
 DELIVERY_USAGE_OVERLAP = timedelta(days=1)
+# Mux serves delivery usage only for the last 90 days and rejects an older `timeframe[]` start with
+# `400 invalid_parameters`, so every requested day must start inside that span.
+DELIVERY_USAGE_MAX_HISTORY = timedelta(days=90)
 
 # Every metric the Mux Data breakdown and timeseries endpoints accept (`METRIC_ID` in the API reference).
 DATA_METRICS: tuple[str, ...] = (

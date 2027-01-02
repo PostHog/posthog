@@ -106,7 +106,6 @@ export function SupportSetupCard({ mode, preview }: { mode: ProductEmptyStateMod
     const settings = currentTeam?.conversations_settings
     const widgetOn = supportEnabled && !!settings?.widget_enabled
     const copy = widgetOn ? WIDGET_ON_COPY : COPY[mode]
-    const aiAgentAvailable = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_AI_SUGGESTION_ORGS]
 
     const channels = setupChannels(settings, widgetOn, !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED])
 
@@ -153,7 +152,7 @@ export function SupportSetupCard({ mode, preview }: { mode: ProductEmptyStateMod
             </div>
             {supportEnabled ? <SupportSetupTestTicket preview={preview} /> : null}
             <SupportSetupImports mode={mode} preview={preview} restrictionReason={enableRestriction} />
-            {aiAgentAvailable ? <SupportSetupAIAgent supportEnabled={supportEnabled} /> : null}
+            <SupportSetupAIAgent supportEnabled={supportEnabled} />
         </div>
     )
 }

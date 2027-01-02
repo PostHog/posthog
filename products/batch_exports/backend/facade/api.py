@@ -32,8 +32,10 @@ from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import Coalesce
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.integrations import IntegrationManager
+from posthog.models.team import Team
 from posthog.paging import CursorPageRequest, Page, PageRequest
 
 from products.batch_exports.backend import (
@@ -73,6 +75,7 @@ __all__ = [
     "delete_batch_exports_for_teams",
     "describe_destination_test",
     "drop_unknown_hogql_modifiers",
+    "execute_destination_test_step",
     "find_hogql_interval_placeholders",
     "get_batch_export",
     "get_batch_export_backfill",
@@ -95,6 +98,7 @@ __all__ = [
     "list_supported_intervals",
     "organization_has_custom_events_schema_exports",
     "pause_batch_export",
+    "resolve_destination_test_config",
     "retry_batch_export_run",
     "run_destination_test_step",
     "start_file_download",
@@ -676,6 +680,70 @@ def describe_destination_test(destination_type: str) -> contracts.DestinationTes
     return contracts.DestinationTest(steps=tuple(_to_destination_test_step(step) for step in destination_test.steps))
 
 
+def resolve_destination_test_config(
+    team_id: int,
+    *,
+    destination_type: str,
+    config: Mapping[str, object],
+    integration_id: int | None,
+    export_id: UUID | None = None,
+) -> dict[str, JsonValue]:
+    """Resolve the config that ``execute_destination_test_step`` needs, reading what it must from the database.
+
+    ``config`` is a destination config that already passed validation. With ``export_id``, the
+    test runs against that export: ``config`` may be partial, and the export's stored config
+    fills the fields it leaves out. When the destination authenticates through an integration,
+    the integration's config and secrets override any key of the same name in ``config``, and
+    the integration's values and its organization ID also go under the ``integration`` key. The
+    result holds only JSON-serializable values. Raises ``contracts.UnsupportedDestinationTestError``
+    when the destination has no connection test, ``contracts.BatchExportNotFoundError`` when the
+    team has no such live export, and ``contracts.InvalidDestinationConfigError`` when the merged
+    config is not complete.
+    """
+    destination_tests.get_destination_test(destination=destination_type)
+
+    test_configuration: dict[str, Any] = dict(config)
+    if export_id is not None:
+        # The stored config holds the destination's credentials, so it is merged here and never
+        # leaves the product.
+        # TODO: once inline credentials are gone, a request can send the full config. Then remove
+        # this merge, the `export_id` parameter and `get_destination_test_config`.
+        stored_config = _import_exports().get_destination_test_config(team_id, export_id)
+        test_configuration = validate_destination_config(destination_type, {**stored_config, **config}, partial=False)
+    if integration_id is not None:
+        integration = IntegrationManager.kinds(*BATCH_EXPORT_INTEGRATION_KINDS).get(team_id, integration_id)
+        organization_id = Team.objects.values_list("organization_id", flat=True).get(id=integration.team_id)
+        integration_values: destination_tests.base.IntegrationValues = {
+            "config": dict(integration.config),
+            "sensitive_config": dict(integration.sensitive_config),
+            "organization_id": str(organization_id),
+        }
+        test_configuration = {
+            **test_configuration,
+            **integration.config,
+            **integration.sensitive_config,
+            "integration": integration_values,
+        }
+    return test_configuration
+
+
+def execute_destination_test_step(
+    *,
+    destination_type: str,
+    config: Mapping[str, object],
+    step: int,
+) -> contracts.DestinationTestStep:
+    """Run one step of a destination's connection test, and return that step with its result.
+
+    ``config`` is the output of ``resolve_destination_test_config``. The step reaches the
+    destination over the network and makes no database query. Raises
+    ``contracts.UnsupportedDestinationTestError`` when the destination has no connection test.
+    """
+    destination_test = destination_tests.get_destination_test(destination=destination_type)
+    destination_test.configure(**config)
+    return _to_destination_test_step(destination_test.run_step(step))
+
+
 def run_destination_test_step(
     team_id: int,
     *,
@@ -687,35 +755,17 @@ def run_destination_test_step(
 ) -> contracts.DestinationTestStep:
     """Run one step of a destination's connection test, and return that step with its result.
 
-    ``config`` is a destination config that already passed validation. With ``export_id``, the
-    test runs against that export: ``config`` may be partial, and the export's stored config
-    fills the fields it leaves out. The step reaches the destination over the network. When the
-    destination authenticates through an integration, the integration's config and secrets
-    override any key of the same name in ``config``. Raises ``contracts.BatchExportNotFoundError``
-    when the team has no such live export, and ``contracts.InvalidDestinationConfigError`` when
-    the merged config is not complete.
+    It resolves the config with ``resolve_destination_test_config``, then runs the step with
+    ``execute_destination_test_step``. Raises the errors of both.
     """
-    destination_test = destination_tests.get_destination_test(destination=destination_type)
-
-    test_configuration = dict(config)
-    if export_id is not None:
-        # The stored config holds the destination's credentials, so it is merged here and never
-        # leaves the product.
-        # TODO: once inline credentials are gone, a request can send the full config. Then remove
-        # this merge, the `export_id` parameter and `get_destination_test_config`.
-        stored_config = _import_exports().get_destination_test_config(team_id, export_id)
-        test_configuration = validate_destination_config(destination_type, {**stored_config, **config}, partial=False)
-    if integration_id is not None:
-        integration = IntegrationManager.kinds(*BATCH_EXPORT_INTEGRATION_KINDS).get(team_id, integration_id)
-        test_configuration = {
-            **test_configuration,
-            **integration.config,
-            **integration.sensitive_config,
-            "integration": integration,
-        }
-
-    destination_test.configure(**test_configuration)
-    return _to_destination_test_step(destination_test.run_step(step))
+    test_configuration = resolve_destination_test_config(
+        team_id,
+        destination_type=destination_type,
+        config=config,
+        integration_id=integration_id,
+        export_id=export_id,
+    )
+    return execute_destination_test_step(destination_type=destination_type, config=test_configuration, step=step)
 
 
 def drop_unknown_hogql_modifiers(stored: Mapping[str, Any]) -> dict[str, Any]:

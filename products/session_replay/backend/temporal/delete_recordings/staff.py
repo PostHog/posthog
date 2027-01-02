@@ -30,7 +30,7 @@ from products.session_replay.backend.facade.contracts import (
     RecordingsWithPersonInput,
     RecordingsWithTeamInput,
 )
-from products.session_replay.backend.recording_deletion_form import RECENT_RUNS
+from products.session_replay.backend.logic.recording_deletion_form import RECENT_RUNS
 from products.session_replay.backend.temporal.delete_recordings.object_storage import (
     discard_session_id_chunks,
     store_session_id_chunks,

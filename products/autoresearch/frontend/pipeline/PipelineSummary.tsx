@@ -9,8 +9,9 @@ import { autoresearchPipelineLogic } from '../autoresearchPipelineLogic'
 import { dominantDriver, modelQuality } from '../modelQuality'
 import { ModelQualityTag } from '../ModelQualityTag'
 import { PipelineStatusTag } from '../PipelineStatusTag'
+import { ResearchModeTag } from '../ResearchModeTag'
 
-/** The line under the model's question: status, quality verdict, and how many people the model scored. */
+/** The line under the model's question: status, research mode when it is not search, quality verdict, and how many people the model scored. */
 export function PipelineSummary(): JSX.Element | null {
     const { pipeline, champion } = useValues(autoresearchPipelineLogic)
     if (!pipeline) {
@@ -27,6 +28,7 @@ export function PipelineSummary(): JSX.Element | null {
     return (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <PipelineStatusTag status={pipeline.status} />
+            {pipeline.research_mode !== 'search' && <ResearchModeTag pipeline={pipeline} />}
             {quality && (
                 <span className="flex items-center gap-1 min-w-0">
                     <ModelQualityTag

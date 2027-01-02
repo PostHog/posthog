@@ -3,18 +3,17 @@
 A partner under review has its provisioning config written but left inactive, so every partner
 endpoint refuses it the way it refuses a deactivated partner. Accepting turns it on. Declining, or
 asking for changes, keeps it off, and the partner's organization admins can answer with a note
-that sends the review back to staff. Declining and blocking revoke the app's sessions. Blocking,
-which only staff do, also sets the ``disabled`` kill switch, which neither re-registering nor a note
-can clear. Staff
-can reverse any verdict later, and the review keeps each change in its run log. The pipeline that
-reaches the verdict is ``posthog/temporal/cimd_provisioning_review/``.
+that sends the review back to staff. Declining and blocking revoke the app's sessions. Blocking
+also sets the ``disabled`` kill switch, which neither re-registering nor a note can clear. Only staff
+decide, and they can reverse any verdict later. The review keeps each change in its run log. The
+pipeline in ``posthog/temporal/cimd_provisioning_review/`` collects web evidence for staff and hands
+every review to them.
 """
 
 import json
 import asyncio
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlparse
 
 from django.conf import settings
 from django.core.cache import cache
@@ -83,12 +82,9 @@ PARTNER_NOTE_STATUSES = frozenset(
 
 
 def review_required() -> bool:
-    """Self-hosted instances have no System One server, so a review there could never finish.
-    Their partners keep the self-serve behavior of being active as soon as they register.
-
-    Cloud always reviews, so a missing or broken gateway setting sends every partner to staff
-    instead of letting them in unreviewed.
-    """
+    """Cloud partners wait for staff. A self-hosted instance that configures the AI gateway opted into
+    review, so its partners wait for its staff too. Other self-hosted instances keep the self-serve
+    behavior of being active as soon as they register."""
     return is_cloud() or system_one_configured()
 
 
@@ -187,41 +183,6 @@ def ensure_review_running(app: OAuthApplication) -> CIMDProvisioningReview | Non
     if review is not None:
         start_review(str(app.pk))
     return review
-
-
-# PostHog serves documents that its own customers control under paths on these domains, such as
-# webhook responses, so one tenant's accepted client must not vouch for another tenant's.
-SHARED_POSTHOG_DOMAINS = frozenset({"posthog.com"})
-
-
-def _client_id_host(client_id: str) -> str | None:
-    try:
-        return urlparse(client_id).hostname
-    except ValueError:
-        return None
-
-
-def host_already_accepted(client_id: str, *, domain: str, excluding_application_id: str) -> bool:
-    """Whether another client whose metadata document is on the same host already passed a review
-    and is still an active partner. The match is on the host, not the registrable domain, because a
-    hosting platform missing from the public suffix list gives every tenant a subdomain of one
-    registrable domain. An IP host has no registrable domain, so an empty domain never matches."""
-    host = _client_id_host(client_id)
-    if not host or not domain or domain in SHARED_POSTHOG_DOMAINS:
-        return False
-    accepted_client_ids = (
-        CIMDProvisioningReview.objects.filter(
-            domain=domain,
-            status=ProvisioningReviewStatus.ACCEPTED,
-            application__is_provisioning_partner=True,
-            application___provisioning_config__active=True,
-        )
-        # Blocking a partner after it was accepted withdraws its vouching for the host too.
-        .exclude(application___provisioning_config__disabled=True)
-        .exclude(application_id=excluding_application_id)
-        .values_list("application__client_id", flat=True)
-    )
-    return any(_client_id_host(accepted) == host for accepted in accepted_client_ids)
 
 
 def _write_verdict(
@@ -378,9 +339,8 @@ def send_partner_review_email(review_id: str, status: str) -> None:
     message.send()
 
 
-PIPELINE_VERDICTS = frozenset(
-    {ProvisioningReviewStatus.ACCEPTED, ProvisioningReviewStatus.DECLINED, ProvisioningReviewStatus.NEEDS_HUMAN}
-)
+# The pipeline only collects evidence, so it hands every review to staff, who decide with ``decide_partner``.
+PIPELINE_VERDICTS = frozenset({ProvisioningReviewStatus.NEEDS_HUMAN})
 
 
 def settle_review(
@@ -390,9 +350,9 @@ def settle_review(
     stage: ProvisioningReviewStage,
     reason: str,
 ) -> bool:
-    """Write the pipeline's verdict and apply it to the app. Returns False when the review is no
-    longer pending, which leaves a decision staff made in place. Staff decide with ``decide_partner``,
-    and only staff block or ask for changes."""
+    """Hand a pending review to staff. Returns False when the review is no longer pending, which
+    leaves a decision staff made in place. Only staff accept, decline, block or ask for changes,
+    with ``decide_partner``."""
     if status not in PIPELINE_VERDICTS:
         raise ValueError(f"The pipeline cannot settle a review as {status}")
 
@@ -406,12 +366,6 @@ def settle_review(
             return False
         previous = _write_verdict(review, status=status, stage=stage, reason=reason)
 
-        app = review.application
-        if status == ProvisioningReviewStatus.ACCEPTED and not app.provisioning.disabled:
-            app.update_provisioning(active=True)
-        elif status == ProvisioningReviewStatus.DECLINED:
-            _decline(app)
-
     _capture_settled(review, previous_status=previous)
     return True
 
@@ -424,8 +378,8 @@ def _block(app: OAuthApplication) -> None:
 
 
 def _decline(app: OAuthApplication) -> None:
-    """Like a block, a decline signs out every connection, because the pipeline declines the apps it judges
-    malicious. It leaves the kill switch off, so the partner's organization can ask for another review."""
+    """Like a block, a decline signs out every connection. It leaves the kill switch off, so the partner's
+    organization can ask for another review."""
     app.update_provisioning(active=False, disabled=False)
     revoke_application_sessions(app)
 

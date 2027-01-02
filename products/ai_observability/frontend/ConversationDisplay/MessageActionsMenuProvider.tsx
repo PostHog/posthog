@@ -30,6 +30,7 @@ export function MessageActionsMenuProvider({
     }
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <MessageActionsMenuContext.Provider value={{ activeMenuKey, setActiveMenuKey }}>
             {children}
         </MessageActionsMenuContext.Provider>

@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 
-import type { EmailVariableContext, EmailVariableOption } from './emailVariables'
+import type { EmailVariableContext, EmailVariableOption, EmailVariableSyntax } from './emailVariables'
 
 export interface EmailEditorContextValue {
     variableContext: EmailVariableContext
@@ -17,6 +17,7 @@ export interface EmailEditorContextValue {
     openLinkEditor: () => void
     /** The email is one HTML block that goes out as written, so the canvas shows it without the page around it. */
     sentAsWritten: boolean
+    variableSyntax: EmailVariableSyntax
 }
 
 export const EmailEditorContext = createContext<EmailEditorContextValue>({
@@ -25,6 +26,7 @@ export const EmailEditorContext = createContext<EmailEditorContextValue>({
     pickImage: () => {},
     openLinkEditor: () => {},
     sentAsWritten: false,
+    variableSyntax: 'liquid',
 })
 
 export function useEmailEditorContext(): EmailEditorContextValue {

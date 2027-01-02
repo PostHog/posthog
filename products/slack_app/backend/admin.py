@@ -160,12 +160,14 @@ class SlackUserProfileCacheAdmin(admin.ModelAdmin):
         "real_name",
         "is_admin",
         "is_owner",
+        "is_email_confirmed",
         "refreshed_at",
         "updated_at",
     )
     list_filter = (
         "is_admin",
         "is_owner",
+        "is_email_confirmed",
         ("refreshed_at", admin.DateFieldListFilter),
         ("updated_at", admin.DateFieldListFilter),
     )
@@ -176,7 +178,7 @@ class SlackUserProfileCacheAdmin(admin.ModelAdmin):
 
     fieldsets = (
         (None, {"fields": ("id", "integration", "slack_user_id")}),
-        ("Profile", {"fields": ("email", "display_name", "real_name", "is_admin", "is_owner")}),
+        ("Profile", {"fields": ("email", "is_email_confirmed", "display_name", "real_name", "is_admin", "is_owner")}),
         ("Dates", {"fields": ("created_at", "updated_at", "refreshed_at")}),
     )
 

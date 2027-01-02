@@ -1,5 +1,6 @@
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -19,6 +20,7 @@ from products.event_definitions.backend.models import EventDefinition, EventProp
 from products.subscriptions.backend.facade.contracts import PromptRejectedError
 from products.subscriptions.backend.models.subscription import AIQueryPlanStatus, Subscription
 from products.subscriptions.backend.temporal.ai_subscription.schemas import (
+    CompiledTemplate,
     CoverageItem,
     CoveredQueryPlan,
     CoveredQueryPlanStep,
@@ -26,6 +28,7 @@ from products.subscriptions.backend.temporal.ai_subscription.schemas import (
     QueryPlan,
     QueryPlanStep,
     RelevantEvents,
+    ReportTemplate,
 )
 from products.subscriptions.backend.temporal.ai_subscription.spec_generator import (
     AI_QUERY_PLAN_VERSION,
@@ -50,12 +53,14 @@ from products.subscriptions.backend.temporal.ai_subscription.spec_generator impo
     build_context_blob,
     build_frozen_prompt,
     check_plan_coverage,
+    compile_report_template,
     compute_report_window,
     generate_query_plan,
     get_ai_query_plan_status,
     sanitize_prompt,
     step_reads_table,
     validate_stored_query_plan,
+    validated_report_template,
     window_token_problems,
 )
 
@@ -1027,7 +1032,9 @@ class TestPlanCoverageCheck:
 
 
 class TestGenerateQueryPlan(APIBaseTest):
-    def _run(self, mock_chat: MagicMock, responses: dict[type, list[object]]) -> tuple[GeneratedQueryPlan, list[str]]:
+    def _run(
+        self, mock_chat: MagicMock, responses: dict[type, list[object]], template: Optional[ReportTemplate] = None
+    ) -> tuple[GeneratedQueryPlan, list[str]]:
         prompts: list[str] = []
 
         def structured_output(schema: type, **_kwargs: object) -> MagicMock:
@@ -1049,8 +1056,23 @@ class TestGenerateQueryPlan(APIBaseTest):
             context_blob="CONTEXT_BLOB_MARKER",
             team=self.team,
             user=self.user,
+            template=template,
         )
         return generated, prompts
+
+    @patch(f"{_SG}.MaxChatOpenAI")
+    def test_only_the_planner_is_given_the_template_layout(self, mock_chat: MagicMock) -> None:
+        _generated, (coverage_prompt, planner_prompt) = self._run(
+            mock_chat,
+            {
+                QueryCoverage: [_coverage(("c1", False))],
+                CoveredQueryPlan: [_covered_plan((_COMPARE_EVENTS, ["c1"]))],
+            },
+            template=ReportTemplate(layout="Signups: {{signups_total}}"),
+        )
+
+        assert "Signups: {{signups_total}}" in planner_prompt
+        assert "Signups: {{signups_total}}" not in coverage_prompt
 
     @patch(f"{_SG}.MaxChatOpenAI")
     def test_plans_one_step_per_coverage_item_without_repair(self, mock_chat: MagicMock) -> None:
@@ -1159,6 +1181,188 @@ class TestGenerateQueryPlan(APIBaseTest):
             self._run(mock_chat, {QueryCoverage: ["not a checklist"]})
 
 
+_TEMPLATE_PROMPT = "Use exactly this format:\n\n**Signups: {total}**\n🆓 Free: {free}\nSplit: {web}{app}"
+_OTHER_GAPS_PROMPT = "Use exactly this format:\n\nSignups: [N]\nFree: ___\nPaid: XX%"
+
+
+class TestValidatedReportTemplate:
+    @parameterized.expand(
+        [
+            ("the_users_own_lines", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}", True),
+            (
+                "a_gap_with_decimal_places",
+                True,
+                "**Signups: {{total:2}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+            ),
+            ("a_dropped_last_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}", False),
+            (
+                "a_stray_backtick_beside_a_gap",
+                True,
+                "**Signups: `{{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+                "Use exactly this format:\n\n**Signups: `{total}**\n🆓 Free: {free}\nSplit: {web}{app}",
+            ),
+            (
+                "a_stray_backtick_between_two_gaps",
+                True,
+                "**Signups: {{total}}`{{free}}**\n🆓 Free: {{web}}\nSplit: {{app}}",
+                False,
+                "Use exactly this format:\n\n**Signups: {total}`{free}**\n🆓 Free: {web}\nSplit: {app}",
+            ),
+            (
+                "a_gap_touching_the_users_code_span",
+                True,
+                "**Signups: ``name``{{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+                "Use exactly this format:\n\n**Signups: ``name``{total}**\n🆓 Free: {free}\nSplit: {web}{app}",
+            ),
+            (
+                "a_sparse_table_that_expands_past_the_cell_limit",
+                True,
+                "Signups: {{total}}\n|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|\n|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx",
+                False,
+                "Use exactly this format:\n\nSignups: {total}\n|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|h|\n|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|-|\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx\nx",
+            ),
+            (
+                "a_gap_inside_the_users_code_span",
+                True,
+                "**Signups: `{{total}}`**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+                "Use exactly this format:\n\n**Signups: `{total}`**\n🆓 Free: {free}\nSplit: {web}{app}",
+            ),
+            ("a_dropped_middle_line", True, "**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
+            (
+                "the_model_says_no_template",
+                False,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            ("a_restyled_line", True, "## Signups: {{total}}\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}", False),
+            ("an_added_line", True, "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}\nFree", False),
+            ("reordered_lines", True, "🆓 Free: {{free}}\n**Signups: {{total}}**\nSplit: {{web}}{{app}}", False),
+            (
+                "a_gap_left_in_the_users_syntax",
+                True,
+                "**Signups: {total}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            ("one_id_in_two_gaps", True, "**Signups: {{total}}**\n🆓 Free: {{total}}\nSplit: {{web}}{{app}}", False),
+            (
+                "one_id_with_and_without_decimal_places",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{total:2}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            ("no_gaps", True, "Use exactly this format:", False),
+            (
+                "a_line_that_is_only_a_gap",
+                True,
+                "{{intro}}\n**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+            ),
+            (
+                "an_instruction_with_a_placeholder_the_template_does_not_use",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                True,
+                _TEMPLATE_PROMPT + "\n\nCount only <event name> events.",
+            ),
+            (
+                "an_id_ending_in_value_beside_an_instruction_naming_its_stem",
+                True,
+                "Orders: {{order_value}}",
+                True,
+                "Use exactly this format:\n\nOrders: {order_value}\n\nCount only <order> events.",
+            ),
+            (
+                "bracket_underscore_and_x_gaps",
+                True,
+                "Signups: {{signups}}\nFree: {{free}}\nPaid: {{paid}}%",
+                True,
+                _OTHER_GAPS_PROMPT,
+            ),
+            ("a_bracket_gap_left_in", True, "Signups: [N]\nFree: {{free}}\nPaid: {{paid}}%", False, _OTHER_GAPS_PROMPT),
+            ("an_x_gap_left_in", True, "Signups: {{signups}}\nFree: {{free}}\nPaid: XX%", False, _OTHER_GAPS_PROMPT),
+            ("a_dropped_line_with_an_x_gap", True, "Signups: {{signups}}\nFree: {{free}}", False, _OTHER_GAPS_PROMPT),
+            (
+                "a_markdown_rule_and_a_link_are_not_gaps",
+                True,
+                "Signups: {{signups}}\n___\nSee [docs](https://example.com)",
+                True,
+                "Use exactly this format:\n\nSignups: [N]\n___\nSee [docs](https://example.com)",
+            ),
+            (
+                "a_gap_in_a_link_destination",
+                True,
+                "Signups: {{signups}}\n[Open page]({{page}})",
+                False,
+                "Use exactly this format:\n\nSignups: {signups}\n[Open page]({page})",
+            ),
+            (
+                "a_gap_in_a_bare_url",
+                True,
+                "Signups: {{signups}}\nServer: https://{{host}}/login",
+                False,
+                "Use exactly this format:\n\nSignups: {signups}\nServer: https://{host}/login",
+            ),
+            (
+                "a_dropped_line_that_reuses_a_gap_name",
+                True,
+                "**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}",
+                False,
+                _TEMPLATE_PROMPT + "\n\nTotal again: {total}",
+            ),
+        ]
+    )
+    def test_accepts_only(
+        self, _name: str, is_template: bool, layout: str, accepted: bool, prompt: str = _TEMPLATE_PROMPT
+    ) -> None:
+        compiled = CompiledTemplate(is_template=is_template, layout=layout)
+
+        template = validated_report_template(compiled, prompt)
+
+        assert (template is not None) == accepted
+
+
+@pytest.mark.parametrize(
+    "layout,expected",
+    [
+        ("**Signups: {{timestamp}}**", "**Signups: {{timestamp_value}}**"),
+        ("**Signups: {{date_range:2}}**", "**Signups: {{date_range_value:2}}**"),
+    ],
+)
+def test_a_slot_id_that_names_a_column_or_placeholder_is_renamed(layout: str, expected: str) -> None:
+    rest = "\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}"
+    template = validated_report_template(CompiledTemplate(is_template=True, layout=layout + rest), _TEMPLATE_PROMPT)
+
+    assert template is not None and template.layout == expected + rest
+
+
+class TestCompileReportTemplate(APIBaseTest):
+    _GOOD = CompiledTemplate(
+        is_template=True, layout="**Signups: {{total}}**\n🆓 Free: {{free}}\nSplit: {{web}}{{app}}"
+    )
+    _RESTYLED = CompiledTemplate(is_template=True, layout="## Signups: {{total}}\n🆓 Free: {{free}}")
+
+    @parameterized.expand(
+        [
+            ("a_second_attempt_after_a_restyled_layout", [_RESTYLED, _GOOD], True, False),
+            ("two_restyled_layouts", [_RESTYLED, _RESTYLED], False, False),
+            ("a_model_error", [RuntimeError("boom")], False, True),
+            ("a_malformed_response", [{"is_template": True}], False, True),
+            ("a_prompt_without_a_template", [CompiledTemplate(is_template=False)], False, False),
+        ]
+    )
+    @patch(f"{_SG}.MaxChatOpenAI")
+    def test_compiles(self, _name: str, responses: list, has_template: bool, retry: bool, mock_chat: MagicMock) -> None:
+        mock_chat.return_value.with_structured_output.return_value.invoke.side_effect = responses
+
+        compilation = compile_report_template(cleaned_prompt=_TEMPLATE_PROMPT, team=self.team, user=self.user)
+
+        assert (compilation.template is not None, compilation.retry) == (has_template, retry)
+
+
 class TestStoredQueryPlan:
     def test_validated_stored_plan_exposes_named_fields(self) -> None:
         raw_plan = QueryPlan(
@@ -1259,6 +1463,30 @@ class TestBuildFrozenPrompt(APIBaseTest):
                 "non_string_relevant_event",
                 {**_stored_plan(), "relevant_events": [123]},
                 "relevant events",
+            ),
+            (
+                "malformed_template",
+                {**_stored_plan(), "template": {"layout": ""}},
+                "template",
+            ),
+            (
+                "template_slot_without_binding",
+                {
+                    **_stored_plan(),
+                    "template": {
+                        "layout": "A: {{a}}\nB: {{b}}",
+                        "bindings": {"a": {"step_index": 0, "column": "a"}},
+                    },
+                },
+                "bindings",
+            ),
+            (
+                "template_binding_past_last_step",
+                {
+                    **_stored_plan(),
+                    "template": {"layout": "A: {{a}}", "bindings": {"a": {"step_index": 5, "column": "a"}}},
+                },
+                "bindings",
             ),
         ]
     )

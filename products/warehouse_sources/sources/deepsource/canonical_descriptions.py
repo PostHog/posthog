@@ -212,4 +212,29 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "user": "The member's user: ID, email, first name, and last name.",
         },
     },
+    "code_coverage": {
+        "description": "One repository in the account's Code Coverage report, with its latest line coverage (LCV) and branch coverage (BCV) values and whether each passes its threshold.",
+        "docs_url": "https://docs.deepsource.com/docs/developers/api/reports",
+        "columns": {
+            "id": "Relay global ID of the repository.",
+            "name": "Name of the repository.",
+            "lcvMetricValue": "Line coverage (LCV) metric value for the repository.",
+            "bcvMetricValue": "Branch coverage (BCV) metric value for the repository.",
+            "isLcvPassing": "Whether the line coverage value passes the threshold set for the metric.",
+            "isBcvPassing": "Whether the branch coverage value passes the threshold set for the metric.",
+        },
+    },
+    "code_formatters": {
+        "description": "The catalog of code formatters DeepSource offers. The same for every account.",
+        "docs_url": "https://docs.deepsource.com/docs/developers/api/code-formatter",
+        "columns": {
+            "id": "Relay global ID of the code formatter.",
+            "shortcode": "Globally unique short name of the code formatter (gofmt, black, ...).",
+            "name": "Name of the code formatter.",
+            "description": "Description of the code formatter, in Markdown.",
+            "logo": "URL of the code formatter's logo.",
+            "exampleConfig": "Example configuration for this code formatter.",
+            "analyzer": "The analyzer the code formatter belongs to: shortcode and name.",
+        },
+    },
 }

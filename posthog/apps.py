@@ -163,7 +163,8 @@ class PostHogConfig(AppConfig):
 
         # Skip during tests since we handle this in conftest.py
         # Skip during collectstatic (STATIC_COLLECTION=1 in Dockerfile) — no Redis available at build time
-        if not settings.TEST and not settings.STATIC_COLLECTION:
+        # Skip in the connector gateway worker, which has no Redis
+        if not settings.TEST and not settings.STATIC_COLLECTION and not settings.CONNECTOR_GATEWAY_WORKER:
             queue_sync_hog_function_templates()
 
         file_system_registrations.register_core_file_system_types()

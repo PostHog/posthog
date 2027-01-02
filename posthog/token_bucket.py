@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import math
 import time
+import threading
+from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 import structlog
@@ -218,7 +220,135 @@ def peek(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
     )
 
 
+class LocalBuckets:
+    """Token buckets held in this process, for when Redis can't answer.
+
+    Each worker counts on its own, so the fleet allows workers times the budget. Use a much smaller budget than the
+    Redis one: it bounds an outage instead of reproducing the shared limit.
+    """
+
+    def __init__(self, max_keys: int = 10_000) -> None:
+        self._max_keys = max_keys
+        self._lock = threading.Lock()
+        # key -> (tokens, updated_at, full_at), least recently used first
+        self._buckets: OrderedDict[str, tuple[float, float, float]] = OrderedDict()
+        # No bucket is full before this, so a full store skips the scan until then.
+        self._next_full_at = 0.0
+
+    def consume(self, key: str, budget: Budget) -> BucketDecision:
+        with self._lock:
+            # Read inside the lock and never behind the stored time, so no refill is counted twice.
+            now = time.time()
+            if key not in self._buckets and len(self._buckets) >= self._max_keys:
+                self._evict_full(now)
+                if len(self._buckets) >= self._max_keys:
+                    # Every bucket is still spent. Dropping one would hand its key a fresh burst, so the new key waits.
+                    wait = max(1, math.ceil(self._next_full_at - now))
+                    return BucketDecision(allowed=False, remaining=0, limit=budget.burst, retry_after=wait, reset=wait)
+            tokens, updated_at, _full_at = self._buckets.get(key, (float(budget.burst), now, now))
+            now = max(now, updated_at)
+            tokens = min(float(budget.burst), tokens + max(0.0, now - updated_at) * budget.refill_per_second)
+            allowed = tokens >= 1
+            if allowed:
+                tokens -= 1
+            self._buckets[key] = (tokens, now, now + (budget.burst - tokens) / budget.refill_per_second)
+            self._buckets.move_to_end(key)
+        return BucketDecision(
+            allowed=allowed,
+            remaining=math.floor(tokens),
+            limit=budget.burst,
+            retry_after=0 if allowed else math.ceil((1 - tokens) / budget.refill_per_second),
+            reset=math.ceil((budget.burst - tokens) / budget.refill_per_second),
+        )
+
+    def _evict_full(self, now: float) -> None:
+        if now < self._next_full_at:
+            return
+        for key, (_tokens, _updated_at, full_at) in list(self._buckets.items()):
+            if now >= full_at:
+                del self._buckets[key]
+        self._next_full_at = min((full_at for _tokens, _updated_at, full_at in self._buckets.values()), default=0.0)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+            self._next_full_at = 0.0
+
+
+_local_buckets = LocalBuckets()
+
+# consume_within_deadline reads Redis inside requests that a stalled Redis would otherwise hold for the default 20 seconds.
+REDIS_DEADLINE_SECONDS = 0.25
+# After a failure, requests use the local buckets this long before one request tries Redis again.
+REDIS_BREAKER_SECONDS = 10
+_breaker_lock = threading.Lock()
+_redis_retry_at = 0.0
+_fast_consume_script: Script | None = None
+
+
+def _deadline_consume_script() -> Script:
+    global _fast_consume_script
+    if _fast_consume_script is None:
+        client = get_client(socket_timeout=REDIS_DEADLINE_SECONDS, socket_connect_timeout=REDIS_DEADLINE_SECONDS)
+        _fast_consume_script = client.register_script(_CONSUME_LUA)
+    return _fast_consume_script
+
+
+def _may_try_redis(now: float) -> bool:
+    global _redis_retry_at
+    with _breaker_lock:
+        if now < _redis_retry_at:
+            return False
+        if _redis_retry_at:
+            # This request probes, and the others keep to the local buckets until it answers.
+            _redis_retry_at = now + REDIS_BREAKER_SECONDS
+        return True
+
+
+def _record_redis(ok: bool, now: float) -> None:
+    global _redis_retry_at
+    with _breaker_lock:
+        _redis_retry_at = 0.0 if ok else now + REDIS_BREAKER_SECONDS
+
+
+def consume_within_deadline(key: str, budget: Budget) -> BucketDecision | BucketUnavailable:
+    """Charge the Redis bucket, or report it unavailable after a short deadline or while a recent failure holds."""
+    now = time.time()
+    if not _may_try_redis(now):
+        return BucketUnavailable(error="Redis failed recently")
+    try:
+        allowed, remaining, retry_after_ms, reset_ms = _deadline_consume_script()(
+            keys=[key], args=[budget.burst, budget.refill_per_second, 1, int(now * 1000)]
+        )
+    except RedisError as e:
+        logger.warning("token_bucket_unavailable", key=key, operation="consume_within_deadline", error=str(e))
+        _record_redis(False, now)
+        return BucketUnavailable(error=str(e))
+    _record_redis(True, now)
+    return BucketDecision(
+        allowed=bool(allowed),
+        remaining=int(remaining),
+        limit=budget.burst,
+        retry_after=math.ceil(retry_after_ms / 1000),
+        reset=math.ceil(reset_ms / 1000),
+    )
+
+
+def consume_or_local(key: str, budget: Budget, *, fallback: Budget) -> BucketDecision:
+    """Charge the Redis bucket, or a per-process ``fallback`` bucket when Redis can't answer.
+
+    For limits that should stay open through a Redis outage without becoming unlimited.
+    """
+    decision = consume_within_deadline(key, budget)
+    if isinstance(decision, BucketUnavailable):
+        return _local_buckets.consume(key, fallback)
+    return decision
+
+
 def TEST_reset_scripts() -> None:
     """Drop cached script bindings so tests that swap the redis client re-register."""
-    global _registered_scripts
+    global _registered_scripts, _fast_consume_script, _redis_retry_at
     _registered_scripts = None
+    _fast_consume_script = None
+    _redis_retry_at = 0.0
+    _local_buckets.clear()

@@ -20,13 +20,13 @@ class TestHasRecentRecordings(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("recordings found", SimpleNamespace(results=[[1]]), True),
-            ("no recordings", SimpleNamespace(results=[]), False),
+            ("recordings found", [[1]], True),
+            ("no recordings", [], False),
             ("a failed check", RuntimeError("clickhouse is down"), None),
         ]
     )
     def test_the_answer_is_kept_so_the_next_read_does_not_query(self, _name, outcome, expected) -> None:
-        with patch.object(recent_recordings, "execute_hogql_query", side_effect=[outcome]) as query:
+        with patch.object(recent_recordings, "run_query", side_effect=[outcome]) as query:
             assert has_recent_recordings(_TEAM) is expected  # type: ignore[arg-type]
             assert has_recent_recordings(_TEAM) is expected  # type: ignore[arg-type]
         assert query.call_count == 1

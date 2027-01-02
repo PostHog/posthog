@@ -1412,6 +1412,25 @@ def test_trino_status_for_says_whether_the_catalog_is_hoglake(
 
 
 @pytest.mark.parametrize(
+    "top, shared",
+    [
+        ({"backend": "ducklake", "shared_hoglake_access": True}, True),
+        ({"backend": "ducklake", "shared_hoglake_access": False}, False),
+        ({"backend": "ducklake"}, False),
+        ({"backend": "ducklake", "shared_hoglake_access": "true"}, False),
+        ({"backend": "ducklake", "shared_hoglake_access": 1}, False),
+    ],
+)
+@patch("products.managed_warehouse.backend.presentation.views._request")
+def test_trino_status_for_reports_shared_hoglake_access_only_for_a_true_boolean(
+    mock_request: MagicMock, top: dict[str, object], shared: bool
+) -> None:
+    mock_request.return_value = _trino_upstream(top=top)
+
+    assert managed_warehouse.trino_status_for(_TRINO_ORG_ID)["shared_hoglake_access"] is shared
+
+
+@pytest.mark.parametrize(
     "upstream, expected",
     [
         (
@@ -1426,52 +1445,119 @@ def test_trino_status_for_says_whether_the_catalog_is_hoglake(
                     "username": "root",
                 },
                 "hoglake": False,
+                "shared_hoglake_access": False,
             },
         ),
         # The coordinator is unreachable, so duckgres advertises no connection.
         (
             _trino_upstream(connection=None),
-            {"state": "ready", "ready_at": "2026-09-01T12:00:00Z", "connection": None, "hoglake": False},
+            {
+                "state": "ready",
+                "ready_at": "2026-09-01T12:00:00Z",
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state="provisioning", ready_at=None),
-            {"state": "provisioning", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "provisioning",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state="failed"),
-            {"state": "failed", "ready_at": "2026-09-01T12:00:00Z", "connection": None, "hoglake": False},
+            {
+                "state": "failed",
+                "ready_at": "2026-09-01T12:00:00Z",
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state="", ready_at=None),
-            {"state": "pending", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "pending",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state=None, ready_at=None),
-            {"state": "pending", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "pending",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state="resharding"),
-            {"state": "unavailable", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "unavailable",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(state=["ready"]),
-            {"state": "unavailable", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "unavailable",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             Response({"enabled": False, "assigned": False}, status=200),
-            {"state": "not_enabled", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "not_enabled",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             _trino_upstream(org="another-organization"),
-            {"state": "unavailable", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "unavailable",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             Response({"error": "the assigned Trino cell is not configured"}, status=409),
-            {"state": "unavailable", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "unavailable",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
         (
             Response({"error": "Provisioning service is unreachable"}, status=502),
-            {"state": "unavailable", "ready_at": None, "connection": None, "hoglake": False},
+            {
+                "state": "unavailable",
+                "ready_at": None,
+                "connection": None,
+                "hoglake": False,
+                "shared_hoglake_access": False,
+            },
         ),
     ],
 )

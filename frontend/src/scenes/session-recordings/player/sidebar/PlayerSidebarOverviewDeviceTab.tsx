@@ -28,10 +28,17 @@ export function PlayerSidebarOverviewDeviceTab(): JSX.Element {
                     <>
                         <Tooltip
                             title={
-                                <>
-                                    The page was captured at <b>{resolutionDisplay}</b>. The dashed box is the part you
-                                    see at <b>{scaleDisplay}</b> of the original size.
-                                </>
+                                scale > 1 ? (
+                                    <>
+                                        The page was captured at <b>{resolutionDisplay}</b>. You see all of it, enlarged
+                                        to <b>{scaleDisplay}</b> of the original size.
+                                    </>
+                                ) : (
+                                    <>
+                                        The page was captured at <b>{resolutionDisplay}</b>. The dashed box is the part
+                                        you see at <b>{scaleDisplay}</b> of the original size.
+                                    </>
+                                )
                             }
                         >
                             <div className="flex flex-col items-center shrink-0 pb-1">

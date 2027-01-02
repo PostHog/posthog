@@ -41,6 +41,7 @@ import type {
     PaginatedAutoresearchSuggestionListApi,
     PaginatedAutoresearchTrainingRunListApi,
     PatchedAutoresearchPipelineCreateApi,
+    PatchedProjectLimitsUpdateApi,
     ProjectLimitsApi,
     RecordIterationApi,
     ResolveTemplateRequestApi,
@@ -940,6 +941,27 @@ export const autoresearchLimitsRetrieve = async (
     return apiMutator<ProjectLimitsApi>(getAutoresearchLimitsRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getAutoresearchLimitsPartialUpdateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/autoresearch/limits/`
+}
+
+/**
+ * Set the project's own monthly budget for sandbox training, in whole US dollars, up to the ceiling that the limits endpoint reports. At the budget a new training run is refused, a run in progress finishes, and scoring continues. The month is the UTC calendar month. Null clears the project's budget, so the ceiling applies. The other limits can only be changed by staff. The change is recorded in the activity log.
+ * @summary Change the project's training budget
+ */
+export const autoresearchLimitsPartialUpdate = async (
+    projectId: string,
+    patchedProjectLimitsUpdateApi?: PatchedProjectLimitsUpdateApi,
+    options?: RequestInit
+): Promise<ProjectLimitsApi> => {
+    return apiMutator<ProjectLimitsApi>(getAutoresearchLimitsPartialUpdateUrl(projectId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedProjectLimitsUpdateApi),
     })
 }
 

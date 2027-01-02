@@ -15,6 +15,7 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_modeling.backend.facade.contracts import (
+    ENDPOINT_VIEW_REFUSAL,
     IncrementalConfig,
     IncrementalConfigRefusedError,
     MaterializationFailedError,
@@ -99,6 +100,7 @@ def disable_saved_query_materialization(
     saved_query = _live_saved_query(team_id, saved_query_id)
     if saved_query.managed_viewset_id is not None:
         raise MaterializationRefusedError(MANAGED_VIEWSET_REVERT_REFUSAL)
+    _refuse_endpoint_view(saved_query)
     _require_edit_access(saved_query, user)
 
     with transaction.atomic():
@@ -168,6 +170,7 @@ def _enable_materialization(
 ) -> None:
     if saved_query.managed_viewset_id is not None:
         raise MaterializationRefusedError(MANAGED_VIEWSET_REFUSAL)
+    _refuse_endpoint_view(saved_query)
 
     _require_edit_access(saved_query, user)
     assert_user_can_read_saved_query(saved_query, user)
@@ -224,6 +227,11 @@ def _enable_materialization(
         frequency_target=frequency_target,
         trigger=trigger,
     )
+
+
+def _refuse_endpoint_view(saved_query: DataWarehouseSavedQuery) -> None:
+    if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT:
+        raise MaterializationRefusedError(ENDPOINT_VIEW_REFUSAL)
 
 
 def _require_edit_access(saved_query: DataWarehouseSavedQuery, user: User) -> None:

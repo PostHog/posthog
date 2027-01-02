@@ -27,5 +27,13 @@ export function warehouseStatusFixture(
 }
 
 export function trinoStatusFixture(overrides: Partial<WarehouseTrinoStatusApi> = {}): WarehouseTrinoStatusApi {
-    return { state: 'ready', ready_at: '2026-09-01T12:00:00Z', connection: null, hoglake: false, ...overrides }
+    return {
+        state: 'ready',
+        ready_at: '2026-09-01T12:00:00Z',
+        connection: null,
+        hoglake: false,
+        shared_hoglake_access: false,
+        shared_hoglake_schema: null,
+        ...overrides,
+    }
 }

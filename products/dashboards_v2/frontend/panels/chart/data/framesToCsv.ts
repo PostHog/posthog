@@ -108,10 +108,15 @@ function longRows(frames: DataFrame[]): Cell[][] {
     return [named ? ['series', ...names] : names, ...rows]
 }
 
-// A spreadsheet splits pasted text on every tab and line break and ignores quotes, so a value holding one would start
-// a new cell that `escapeFormulae` never saw.
-function flattenForPaste(rows: Cell[][]): Cell[][] {
-    return rows.map((row) => row.map((cell) => (typeof cell === 'string' ? cell.replace(/[\t\r\n]+/g, ' ') : cell)))
+// A spreadsheet drops NUL characters on import, so `\0=1+1` would reach it as a formula that `escapeFormulae` never
+// saw. Pasted text is also split on every tab and line break, ignoring quotes, so those become spaces.
+function cleanForSpreadsheet(rows: Cell[][], forPaste: boolean): Cell[][] {
+    const pattern = forPaste ? /\0|[\t\r\n]+/g : /\0/g
+    return rows.map((row) =>
+        row.map((cell) =>
+            typeof cell === 'string' ? cell.replace(pattern, (match) => (match === '\0' ? '' : ' ')) : cell
+        )
+    )
 }
 
 /**
@@ -125,7 +130,7 @@ export function framesToCsv(frames: DataFrame[], delimiter: ',' | '\t' = ','): s
     // A cell that starts with `=` would run as a formula when the file opens in a spreadsheet. Papa's own pattern
     // needs the whole value on one line, so a value with a line break would slip past it.
     const rows = joinable ? wideRows(keyed) : longRows(withFields)
-    return Papa.unparse(delimiter === '\t' ? flattenForPaste(rows) : rows, {
+    return Papa.unparse(cleanForSpreadsheet(rows, delimiter === '\t'), {
         delimiter,
         escapeFormulae: /^[=+\-@\t\r]/,
     })

@@ -352,13 +352,7 @@ class TestAdmittedV2Updates(AdmittedV2TestCase):
         assert flag.name == "Renamed"
         assert flag.version == 4
 
-    @parameterized.expand(
-        [
-            ("false_default", {"default_value": False}),
-            ("null_default", {"default_value": None}),
-            ("true_default", {"default_value": True}),
-        ]
-    )
+    @parameterized.expand([("false_default", {"default_value": False}), ("true_default", {"default_value": True})])
     def test_document_level_values_round_trip(self, _name: str, extra: dict) -> None:
         flag = self.flag()
         document = config(targeted(), **extra)
@@ -366,6 +360,29 @@ class TestAdmittedV2Updates(AdmittedV2TestCase):
         assert response.status_code == status.HTTP_200_OK, response.json()
         flag.refresh_from_db()
         assert flag.filters == document
+
+    @parameterized.expand(
+        [
+            ("null_boolean_default", config(targeted(), default_value=None), "filters__default_value"),
+            (
+                "text_under_a_number_comparison",
+                config(
+                    targeted(
+                        targeting={"properties": [{"key": "seats", "type": "person", "operator": "gt", "value": "ten"}]}
+                    )
+                ),
+                "filters__rules__0__targeting__properties__0__value",
+            ),
+        ]
+    )
+    def test_documents_the_contract_rules_out_are_not_stored(self, _name: str, document: dict, attr: str) -> None:
+        flag = self.flag()
+        stored = copy.deepcopy(flag.filters)
+        response = self.patch_flag(flag, {"version": 3, "filters": document})
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == attr
+        flag.refresh_from_db()
+        assert (flag.filters, flag.version) == (stored, 3)
 
     @parameterized.expand(
         [

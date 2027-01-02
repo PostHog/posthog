@@ -1,9 +1,9 @@
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { z } from 'zod'
 
 import type { ChartDisplayIcon } from 'lib/components/ChartFilter/chartDisplayOptions'
 
-import type { DataFrame } from '../../query/queryTypes'
+import type { DataFrame, QueryRequest } from '../../query/queryTypes'
 import { type PanelSize } from '../core/panelSpec'
 import type { ChartClick } from './chartClick'
 
@@ -30,8 +30,13 @@ export type VizSpec<Options = unknown> = {
     ignoredFilterTypes?: string[]
     /** Whether it draws a compared query's previous period. Other kinds of chart run their query without a compare. */
     drawsPrevious?: boolean
+    drawsAnnotations?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
+    /** `table` asks for a SQL result as its own rows and columns, instead of one series per string column. */
+    queryFormat?: QueryRequest['format']
+    /** Options the chart ignores while the others are as given, such as a legend on horizontal bars. Forms leave them out. */
+    unusedOptions?: (options: VizOptions) => string[]
 }
 
 /**
@@ -54,7 +59,14 @@ export type VizProps<Options> = {
     options: Options
     /** Set when a click on an item can do something. A kind of chart that has clickable items calls it with what was clicked. */
     onItemClick?: (click: ChartClick) => void
+    /** Drawn inside the chart, such as annotation markers. A kind of chart that sets `drawsAnnotations` renders it. */
+    overlay?: ReactNode
 }
+
+/** A saved option value: what JSON can hold. */
+export type OptionValue = string | number | boolean | OptionValue[] | VizOptions
+
+export type VizOptions = { [name: string]: OptionValue | undefined }
 
 export type OptionEditorProps<Value> = {
     value: Value | undefined
@@ -64,7 +76,7 @@ export type OptionEditorProps<Value> = {
 
 /** Erased to a lookup by name once `defineViz` drops the options type. */
 type OptionEditors<Options> = unknown extends Options
-    ? Partial<Record<string, ComponentType<OptionEditorProps<unknown>>>>
+    ? Partial<Record<string, ComponentType<OptionEditorProps<OptionValue>>>>
     : { [Key in keyof Options]?: ComponentType<OptionEditorProps<NonNullable<Options[Key]>>> }
 
 export type VizDefinition<Options = unknown> = VizSpec<Options> &
@@ -73,7 +85,7 @@ export type VizDefinition<Options = unknown> = VizSpec<Options> &
         Component: ComponentType<VizProps<Options>>
         /** The made-up frames sample data draws, for a kind that draws something other than a series over time. */
         sampleFrames?: DataFrame[]
-        /** Forms in the chart options menu for options a checkbox or a list of choices cannot set, by option name. */
+        /** Forms for options no built-in control can set, by option. They show in the chart menu and the Edit panel. */
         optionEditors?: OptionEditors<Options>
     }
 

@@ -1621,6 +1621,13 @@ class Resolver(CloningVisitor):
                     if cte_table is not None:
                         break
             if cte_table:
+                if cte_table.cte_type != "subquery":
+                    # `expr AS name` aliases a value, so the database reads `FROM name` as the physical table
+                    # of that name, which the printer does not guard because it treats the name as a CTE.
+                    raise QueryError(
+                        f"Cannot use scalar CTE {cte_table.name} as a table. "
+                        f"Define it as `{cte_table.name} AS (SELECT ...)` to use it in a FROM clause."
+                    )
                 assert isinstance(cte_table.expr.type, ast.SelectQueryType | ast.SelectSetQueryType)
                 # Use CTETableType so that fields are properly qualified with the CTE name when printed
                 cte_table_type = ast.CTETableType(name=cte_table.name, select_query_type=cte_table.expr.type)

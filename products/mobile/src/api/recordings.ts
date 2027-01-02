@@ -3,7 +3,7 @@ import { runQuery } from './query'
 import { type ProjectScope, scopeKey } from './reports'
 
 // Shapes follow `SessionRecordingSerializer` and `MinimalPersonSerializer` in
-// `products/session_replay/backend/api/session_recording_api.py` and `posthog/api/person.py`, keeping the fields the app reads.
+// `products/session_replay/backend/presentation/views/recording_serializers.py` and `posthog/api/person.py`, keeping the fields the app reads.
 // Every call here needs `session_recording:read`, except the events timeline, which is a `query:read` HogQL query.
 
 export interface RecordingPersonApi {

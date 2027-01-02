@@ -1,5 +1,5 @@
-import { decodeHtmlEntitiesInHref } from '../email-tracking.service'
 import { escapeHtml } from './escape-html'
+import { decodeHtmlEntitiesInHref } from './outbound-email-tracking'
 import type { UtmTags } from './utm'
 
 // The previous link scanner, unchanged. Teams outside CDP_EMAIL_UTM_LINK_SCANNER_TEAMS still run it, so the

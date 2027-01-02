@@ -108,6 +108,7 @@ const BreakdownLiveCardInner = <T extends BreakdownItem>({
                                         {label}
                                     </div>
                                     <div className="flex-1 h-2 bg-border-light rounded-full overflow-hidden">
+                                        {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                                         <div
                                             className="h-full rounded-full transition-all duration-300 ease-out"
                                             style={{

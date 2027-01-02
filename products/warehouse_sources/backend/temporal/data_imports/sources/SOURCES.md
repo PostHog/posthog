@@ -590,7 +590,7 @@ the row lists both.
 | motherduck                       | DB protocol                 | duckdb (MotherDuck `md:` connection)                            | ➖                          |
 | motion                           | HTTP                        | requests + `rest_source.RESTClient`                             | ✅                          |
 | moxie                            | HTTP                        | requests + `rest_source.RESTClient`                             | ✅                          |
-| mssql                            | DB protocol                 | pyodbc / pymssql                                                | ➖                          |
+| mssql                            | DB protocol                 | python-tds                                                      | ➖                          |
 | mux                              | HTTP                        | requests                                                        | ✅                          |
 | my_hours                         | HTTP                        | requests                                                        | ✅                          |
 | mysql                            | DB protocol                 | pymysql                                                         | ➖                          |

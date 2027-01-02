@@ -20,12 +20,25 @@ class DovetailEndpointConfig:
     partition_key: str | None = "created_at"
     page_size: int = PAGE_SIZE
     sort_mode: Literal["asc", "desc"] = "asc"
+    sort: str = "created_at:asc"
     primary_key: str | list[str] = "id"
     fanout: DependentEndpointConfig | None = None
     # A fan-out child whose API requires a filter with no "all" value is synced as the union of
     # one pass per value; each entry holds the extra child params for one pass.
     fanout_param_variants: tuple[dict[str, str], ...] = ()
 
+
+_CHANNEL_FANOUT = DependentEndpointConfig(
+    parent_name="Channels",
+    resolve_param="channel_id",
+    resolve_field="id",
+    include_from_parent=["id"],
+    parent_field_renames={"id": "channel_id"},
+    parent_params={"sort": "created_at:asc"},
+    # The channel list carries a `deleted` flag, so a listed channel can already be in the trash;
+    # a 404 on its child routes must not fail the whole fan-out.
+    child_response_actions=[{"status_code": 404, "action": "ignore"}],
+)
 
 DOVETAIL_ENDPOINTS: dict[str, DovetailEndpointConfig] = {
     # Projects, Tags, Contacts, and Users have no server-side date filter (only `page`/`sort`,
@@ -78,6 +91,48 @@ DOVETAIL_ENDPOINTS: dict[str, DovetailEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "doc_id"},
+        ),
+    ),
+    # Channels and folders have no server-side date filter, so these are full refresh only.
+    "Channels": DovetailEndpointConfig(
+        name="Channels",
+        path="/v1/channels",
+    ),
+    "ChannelThemes": DovetailEndpointConfig(
+        name="ChannelThemes",
+        path="/v1/channels/{channel_id}/themes",
+        primary_key=["channel_id", "id"],
+        fanout=_CHANNEL_FANOUT,
+    ),
+    "ChannelData": DovetailEndpointConfig(
+        name="ChannelData",
+        path="/v1/channels/{channel_id}/data",
+        # `filter[source_timestamp]` exists, but `source_timestamp` is when the feedback was
+        # originally made, not when Dovetail received it: imported points arrive with old values,
+        # and one watermark across every channel would also skip a new channel's history. So this
+        # table is full refresh.
+        sort="source_timestamp:asc",
+        partition_key="source_timestamp",
+        primary_key=["channel_id", "id"],
+        fanout=_CHANNEL_FANOUT,
+    ),
+    "Folders": DovetailEndpointConfig(
+        name="Folders",
+        path="/v1/folders",
+    ),
+    "FolderContents": DovetailEndpointConfig(
+        name="FolderContents",
+        path="/v1/folders/{folder_id}/contents",
+        # One folder lists items of several types (project, doc, channel, dashboard, agent,
+        # folder), and ids are only documented as unique per resource type.
+        primary_key=["folder_id", "type", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="Folders",
+            resolve_param="folder_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "folder_id"},
+            parent_params={"sort": "created_at:asc"},
         ),
     ),
     "Fields": DovetailEndpointConfig(

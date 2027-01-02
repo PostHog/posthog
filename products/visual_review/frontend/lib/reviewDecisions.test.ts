@@ -106,8 +106,21 @@ describe('reviewDecisions', () => {
                 disabledReason: null,
             },
         },
-    ])('finalize button: $name', ({ input, rejections, expected }) => {
-        expect(finalizeButtonCopy(input, rejections)).toEqual(expected)
+        {
+            name: 'a stale approval blocks it, nothing left to accept',
+            input: progress({ total: 0 }),
+            rejections: noRejections,
+            staleApprovals: 2,
+            expected: {
+                label: 'Finalize run',
+                note: null,
+                tooltip: null,
+                disabledReason:
+                    'Another merge changed the baseline of 2 accepted snapshots. Update the branch from the default branch and finalize the new run.',
+            },
+        },
+    ])('finalize button: $name', ({ input, rejections, staleApprovals, expected }) => {
+        expect(finalizeButtonCopy(input, rejections, staleApprovals)).toEqual(expected)
     })
 
     const head = { id: 'head', commit_sha: 'def5678abc', status: 'completed', approved: false }

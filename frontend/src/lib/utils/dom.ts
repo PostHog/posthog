@@ -88,6 +88,7 @@ export function downloadFile(file: File): void {
     // Create a link and set the URL using `createObjectURL`
     const link = document.createElement('a')
     link.style.display = 'none'
+    // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
     link.href = URL.createObjectURL(file)
     link.download = file.name
 

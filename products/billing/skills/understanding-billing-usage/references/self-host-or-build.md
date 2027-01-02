@@ -1,5 +1,22 @@
 # Self-hosting or building your own
 
+> **A calculator tool runs this comparison for you.**
+> Call `posthog:billing-self-build-cost-get` when it is available.
+> It runs the cost model below on the organization's actual usage, bill, and price tiers. You can use the tool or run the calculations yourself.
+> It returns the build or self-host cost per line item, the current PostHog cost, the saving from each cost reduction, the break-even headcount, and whether each input came from the user, the organization, or a default.
+> It holds build time and headcount at the middle of their ranges, and gives each cost and headcount at both ends of the engineer cost range, as `min_location_salary` and `max_location_salary`.
+> Pass what the user tells you and leave the rest out.
+> PostHog records the inputs and results of each estimate to improve the model.
+> To build one product and keep the others on PostHog, pass `products_replaced`.
+> To move only part of the events, pass `events_share_replaced`.
+> Ask whether the build needs person processing, and pass `person_processing`.
+> Left out, it follows the bill: identified events cost twice the compute of anonymous ones, and the PostHog side keeps the identified events line.
+> Twice is a planning figure. When the team has its own, pass it as `person_processing_compute_factor`.
+> With `person_processing: false`, both sides leave persons out.
+> The tool does not price the engineering to build person processing.
+> Ask the team for their figures and pass `person_processing_extra_fte` and `person_processing_extra_build_months`, or tell the user the build cost is too low.
+> Use the rest of this page to explain the result, and for anything the tool does not cover.
+
 Read this when the user asks what an event, recording, or feature flag request costs them, what the price covers,
 or what it would take to self-host PostHog or build their own analytics pipeline (often on ClickHouse), session replay, or feature flags to lower their bill.
 
@@ -82,6 +99,8 @@ break-even FTE = (monthly spend the alternative replaces - monthly infrastructur
 - **Spend the alternative replaces** comes from their bill in step 1.
   Count only the products the build or self-host would replace.
   Use what they pay, including any discount, not list prices.
+  If they would move only part of the events, count how much the bill drops, not that share of it.
+  The events that stay keep the free allowance and the most expensive tiers, so moving 60% of events saves less than 60% of the line.
 - **Person profiles are their own decision.**
   Identified events and group analytics appear as separate lines on the bill.
   They pay for person processing: merging anonymous and identified users, and keeping person and group properties up to date.
@@ -89,7 +108,8 @@ break-even FTE = (monthly spend the alternative replaces - monthly infrastructur
   Run the comparison two ways, for self-hosting and for building, and keep them apart:
   - **With person profiles:** count the events, identified events, and group analytics lines.
     For both options, infrastructure costs more, because this processing runs on every event that comes in (see "Infrastructure").
-    For building, use the full build headcount, because the build must merge identities and keep profiles.
+    For building, the build must merge identities and keep profiles, which is the hardest part of an ingestion pipeline to get right.
+    There is no default for the extra headcount and build time, so ask the team, and say the build costs more than the result when they have no figure.
     For self-hosting, the headcount does not change, because PostHog's code already does identity merging.
   - **Without person profiles:** count only the events line.
     Say what they give up: per-user funnels and retention, cohorts, and joining anonymous activity to logged-in users.
@@ -214,8 +234,7 @@ These are rough planning judgements for a senior infrastructure engineer, not sa
 | India, Southeast Asia         | $40,000 - $80,000     |
 
 - If the location is not in the table, use the closest match and say so.
-- If they don't say where the engineers are based, show the result at the US default and at the middle of the lowest-cost row.
-  If the alternative can't win at the lowest-cost row, it can't win at any row.
+- If they don't say where the engineers are based, use the US default, say so, and ask where the engineers are.
 - If they would hire, use the cost where they would hire, not where the current team is.
 - Label the figure as a default and ask them to replace it with their own.
 
@@ -235,9 +254,8 @@ Check current rates on the provider's pricing page before quoting.
   At production volumes those components need separate, replicated machines, so expect costs in the same range as a production build.
 - **These figures assume anonymous events, with no person processing.**
   This applies to self-hosting and building.
-  When the comparison includes person profiles, say that infrastructure costs more than the default.
-  List the extra as a cost the comparison could not put a number on, unless the user gives their own estimate.
-  Do not quote a multiplier.
+  When the comparison includes person profiles, assume an identified event needs twice the compute of an anonymous one.
+  This is a planning figure, not a measurement, so say so, and use the user's own estimate when they have one.
 
 ## Session replay and feature flags
 

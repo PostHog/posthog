@@ -72,6 +72,8 @@ _REFERENCE_ACCESSORS: frozenset[str] = frozenset(
         # Replication links a flag to its copies in other projects. The flag product owns both sides.
         "replicas",
         "replica_state",
+        # An observation window watches an edit of the flag for rollback suggestions. It doesn't own the flag.
+        "observation_windows",
     }
 )
 

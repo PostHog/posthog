@@ -245,6 +245,13 @@ def _seconds_until_retry_after_epoch(value: float) -> float | None:
     return None
 
 
+def _seconds_from_epoch_seconds_or_millis_reset(value: str) -> float | None:
+    try:
+        return _seconds_until_retry_after_epoch(float(value))
+    except ValueError:
+        return None
+
+
 def _seconds_from_rfc3339_reset(value: str) -> float | None:
     try:
         reset_at = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
@@ -286,4 +293,9 @@ _RATE_LIMIT_RESET_HEADERS: tuple[tuple[str, Callable[[str], float | None]], ...]
     # spends its whole attempt budget inside a single window. APIs that put delta-seconds in this
     # header parse to an elapsed instant and fall back to exponential backoff.
     ("X-RateLimit-Reset", _seconds_from_epoch_reset),
+    # Aircall answers 429 with this reset timestamp and no ``Retry-After``. Its limit is per
+    # company and per minute, and a per-call fan-out spends its 5 attempts in about 15 seconds of
+    # exponential backoff, inside one window. The docs do not give the unit, so accept seconds or
+    # milliseconds.
+    ("X-AircallApi-Reset", _seconds_from_epoch_seconds_or_millis_reset),
 )

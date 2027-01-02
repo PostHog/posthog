@@ -6,6 +6,7 @@ import {
     activityLogSummary,
     defaultDescriber,
 } from 'lib/components/ActivityLog/humanizeActivity'
+import { Link } from 'lib/lemon-ui/Link'
 
 interface SkillFilesChange {
     added?: string[]
@@ -85,6 +86,27 @@ export function skillActivityDescriber(logItem: ActivityLogItem, asNotification?
             description: (
                 <>
                     <ActivityLogUserName logItem={logItem} /> archived skill <b>{skillName}</b>
+                </>
+            ),
+        }
+    }
+
+    if (logItem.activity === 'published_to_community') {
+        const pullRequestUrl = changeAfter(logItem, 'community_pull_request')
+        return {
+            summary: activityLogSummary(logItem, 'Published to the community', skillName),
+            description: (
+                <>
+                    <ActivityLogUserName logItem={logItem} /> published skill <b>{skillName}</b> to the community
+                    {pullRequestUrl ? (
+                        <>
+                            {' '}
+                            for review in{' '}
+                            <Link to={pullRequestUrl} target="_blank">
+                                this pull request
+                            </Link>
+                        </>
+                    ) : null}
                 </>
             ),
         }

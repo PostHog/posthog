@@ -22,7 +22,7 @@ from products.mcp_store.backend.agents import get_built_in_agent
 from products.mcp_store.backend.models import MCPGatewayServer, MCPServerInstallation, MCPServiceAccountServerAccess
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.models import SessionRecording
+from products.session_replay.backend.facade.testing import create_recording_row
 
 
 class TestOrganizationOffboarding(APIBaseTest):
@@ -193,7 +193,7 @@ class TestOrganizationOffboarding(APIBaseTest):
     def test_review_and_disable_all_public_resource_kinds(self) -> None:
         insight = Insight.objects.create(team=self.team, created_by=self.departing, name="Weekly trends")
         notebook = Notebook.objects.create(team=self.team, created_by=self.user, title="Analysis")
-        recording = SessionRecording.objects.create(team=self.team, session_id="offboarding-test-recording")
+        create_recording_row(team_id=self.team.pk, session_id="offboarding-test-recording")
         insight_share = SharingConfiguration.objects.create(
             team=self.team, insight=insight, enabled=True, password_required=True
         )
@@ -201,7 +201,7 @@ class TestOrganizationOffboarding(APIBaseTest):
             team=self.team, notebook=notebook, enabled=True, password_required=True, shared_by=self.departing
         )
         recording_share = SharingConfiguration.objects.create(
-            team=self.team, recording=recording, enabled=True, shared_by=self.departing
+            team=self.team, recording_id="offboarding-test-recording", enabled=True, shared_by=self.departing
         )
         grace_share = SharingConfiguration.objects.create(
             team=self.team,
@@ -223,7 +223,7 @@ class TestOrganizationOffboarding(APIBaseTest):
         assert not review["recording"]["password_protected"]
         assert review["insight"]["url"] == f"/project/{self.team.pk}/insights/{insight.short_id}"
         assert review["notebook"]["url"] == f"/project/{self.team.pk}/notebooks/{notebook.short_id}"
-        assert review["recording"]["url"] == f"/project/{self.team.pk}/replay/{recording.session_id}"
+        assert review["recording"]["url"] == f"/project/{self.team.pk}/replay/offboarding-test-recording"
         grace_share.password_required = False
         grace_share.save(update_fields=["password_required"])
         review = {item["kind"]: item for item in self.client.get(self.url + "offboarding_preview/").json()}

@@ -129,6 +129,7 @@ export interface tracingDataLogicValues {
     orderBy: TracingOrderBy // tracingFiltersLogic
     previousWindowMs: OverlayWindow // tracingFiltersLogic
     queryFilterGroup: UniversalFiltersGroup // tracingFiltersLogic
+    sessionId: string | null // tracingFiltersLogic
     sparklineWindowMs: OverlayWindow // tracingFiltersLogic
     timeComparison: TimeComparison | null // tracingFiltersLogic
     utcDateRange: {
@@ -238,6 +239,13 @@ export interface tracingDataLogicActions {
     } // tracingFiltersLogic
     setServiceNames: (serviceNames: string[]) => {
         serviceNames: string[]
+    } // tracingFiltersLogic
+    setSessionId: (
+        sessionId: string | null,
+        skipQuery?: boolean | undefined
+    ) => {
+        sessionId: string | null
+        skipQuery: boolean
     } // tracingFiltersLogic
     setSort: (
         orderBy: TracingOrderBy,
@@ -650,6 +658,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                 'orderBy',
                 'utcDateRange',
                 'queryFilterGroup',
+                'sessionId',
                 'sparklineWindowMs',
                 'currentWindowMs',
                 'previousWindowMs',
@@ -664,6 +673,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
             [
                 'setDateRange',
                 'setServiceNames',
+                'setSessionId',
                 'setFilterGroup',
                 'setSort',
                 'setViewMode',
@@ -931,6 +941,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                         orderDirection: values.filters.orderDirection,
                         serviceNames: values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                         filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                        sessionId: values.sessionId || undefined,
                         prefetchSpans: PREFETCH_SPANS,
                         flatSpans: values.filters.viewMode === 'spans',
                         // The API defaults to root-only trace selection, which drops traces whose root never arrived.
@@ -969,6 +980,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                             prefetchSpans: PREFETCH_SPANS,
                             flatSpans: values.filters.viewMode === 'spans',
                             rootSpans: false,
@@ -1091,6 +1103,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                             compareFilter: {
                                 compare: values.timeComparison !== null,
                                 compare_to: new Date(previousStartMs).toISOString(),
@@ -1150,6 +1163,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                             compareFilter: {
                                 compare,
                                 compare_to: new Date(window.previousStartMs).toISOString(),
@@ -1195,6 +1209,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                         dateRange: values.utcDateRange,
                         serviceNames: values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                         filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                        sessionId: values.sessionId || undefined,
                         rootSpans: values.filters.viewMode === 'traces',
                     }
                     const response = await retryOnFastFailure(() => api.tracing.sparkline(query, controller.signal), {
@@ -1230,6 +1245,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                         },
                         controller.signal
                     )
@@ -1262,6 +1278,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                             // Match the population the list shows: root spans in Traces view,
                             // every matching span in Spans view.
                             rootSpans: values.filters.viewMode === 'traces',
@@ -1289,6 +1306,7 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
                             serviceNames:
                                 values.filters.serviceNames.length > 0 ? values.filters.serviceNames : undefined,
                             filterGroup: values.queryFilterGroup as PropertyGroupFilter,
+                            sessionId: values.sessionId || undefined,
                             // Match the population the list shows (and the sparkline counts):
                             // root spans in Traces view, every matching span in Spans view.
                             rootSpans: values.filters.viewMode === 'traces',
@@ -1469,6 +1487,11 @@ export const tracingDataLogic = kea<tracingDataLogicType>([
         },
         setDateRange: ({ source }) => actions.handleFilterChange('date_range', source ? { source } : undefined),
         setServiceNames: () => actions.handleFilterChange('service_names'),
+        setSessionId: ({ skipQuery }) => {
+            if (!skipQuery) {
+                actions.handleFilterChange('session_id')
+            }
+        },
         // skipQuery: the trace drawer's attribute buttons update the filter chips immediately but
         // queue the actual re-query for when the drawer closes — see refreshDeferredFilters.
         setFilterGroup: ({ skipQuery }) => {

@@ -30,6 +30,23 @@ class CanvasSearchRecord:
 
 
 @dataclass(frozen=True)
+class CanvasSearchHit:
+    """One canvas that matched a global search. `rank` is None when the search had no query."""
+
+    id: UUID
+    name: str | None
+    rank: float | None
+
+
+@dataclass(frozen=True)
+class CanvasSearchResults:
+    """A page of global search hits, best first, and the total. `total_count` is 0 when it was not counted."""
+
+    hits: list[CanvasSearchHit]
+    total_count: int
+
+
+@dataclass(frozen=True)
 class CanvasSummary:
     """The fields another product shows when it names or links to a canvas."""
 

@@ -190,6 +190,43 @@ def _iter_dependencies(
         yield dependencies
 
 
+def _iter_list(
+    session: requests.Session,
+    url: str,
+    params: dict[str, Any],
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    rows = _fetch(session, url, params, headers, logger).json()
+    if rows:
+        yield rows
+
+
+def _iter_automations(
+    session: requests.Session,
+    view_id: str,
+    headers: dict[str, str],
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    # An action's params hold its configuration, such as the URL, headers and payload of a web
+    # request, so they can carry credentials for a third-party service.
+    for automations in _iter_list(session, f"{GRIDLY_BASE_URL}/automations", {"viewId": view_id}, headers, logger):
+        yield [_without_action_params(automation) for automation in automations]
+
+
+def _without_action_params(automation: dict[str, Any]) -> dict[str, Any]:
+    actions = automation.get("actions")
+    if not isinstance(actions, list):
+        return automation
+    return {
+        **automation,
+        "actions": [
+            {key: value for key, value in action.items() if key != "params"} if isinstance(action, dict) else action
+            for action in actions
+        ],
+    }
+
+
 def _iter_automation_executions(
     session: requests.Session,
     view_id: str,
@@ -330,6 +367,12 @@ def get_rows(
         yield from _iter_hierarchy(session, endpoint, headers, logger)
     elif endpoint == "dependencies":
         yield from _iter_dependencies(session, view_id, headers, logger)
+    elif endpoint == "automations":
+        yield from _iter_automations(session, view_id, headers, logger)
+    elif endpoint == "glossaries":
+        yield from _iter_list(session, f"{GRIDLY_BASE_URL}/glossaries", {}, headers, logger)
+    elif endpoint == "translation_memories":
+        yield from _iter_list(session, f"{GRIDLY_BASE_URL}/transmems", {}, headers, logger)
     elif endpoint == "automation_executions":
         yield from _iter_automation_executions(session, view_id, headers, logger, resumable_source_manager)
     elif endpoint == "record_histories":

@@ -4,9 +4,11 @@ import { useActions, useValues } from 'kea'
 import { useEffect, useRef } from 'react'
 import React from 'react'
 
+import { Tooltip as QuillTooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 import { SourceLoadingState } from '@posthog/replay-shared'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { useFloatingContainer } from 'lib/hooks/useFloatingContainerContext'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { cn } from 'lib/utils/css-classes'
 import { humanFriendlyDuration } from 'lib/utils/durations'
@@ -76,7 +78,31 @@ const SeekbarSources = React.memo(function SeekbarSourcesRaw({
     return <div className="PlayerSeekbar__sources">{items}</div>
 })
 
-export function Seekbar(): JSX.Element {
+function UnplayableSpan({
+    quill,
+    reason,
+    style,
+}: {
+    quill: boolean
+    reason: string
+    style: React.CSSProperties
+}): JSX.Element {
+    const floatingContainer = useFloatingContainer()
+    // eslint-disable-next-line react/forbid-dom-props
+    const span = <div className="PlayerSeekbar__unplayable" style={style} />
+    return quill ? (
+        <QuillTooltip>
+            <TooltipTrigger render={span} />
+            <TooltipContent container={floatingContainer ?? undefined}>{reason}</TooltipContent>
+        </QuillTooltip>
+    ) : (
+        <Tooltip title={reason} placement="top">
+            {span}
+        </Tooltip>
+    )
+}
+
+export function Seekbar({ quill = false }: { quill?: boolean }): JSX.Element {
     const {
         sessionRecordingId,
         logicProps,
@@ -115,7 +141,12 @@ export function Seekbar(): JSX.Element {
 
     return (
         <div className="flex flex-col items-end mx-4 mt-2 h-8" data-attr="rrweb-controller">
-            <PlayerSeekbarTicks seekbarItems={seekbarItems} endTimeMs={endTimeMs} seekToTime={seekToTime} />
+            <PlayerSeekbarTicks
+                seekbarItems={seekbarItems}
+                endTimeMs={endTimeMs}
+                seekToTime={seekToTime}
+                quill={quill}
+            />
 
             <div
                 className={cn('PlayerSeekbar', {
@@ -136,43 +167,33 @@ export function Seekbar(): JSX.Element {
                     />
                     <ObservationSeekbarMarks endTimeMs={endTimeMs} onSeek={seekToTime} />
                     {hasLateFullSnapshot && endTimeMs > 0 ? (
-                        <Tooltip
-                            title={`The first ${humanFriendlyDuration(leadingUnplayableMs / 1000, {
+                        <UnplayableSpan
+                            quill={quill}
+                            reason={`The first ${humanFriendlyDuration(leadingUnplayableMs / 1000, {
                                 maxUnits: 2,
                             })} can't be played. The first screen snapshot arrived late.`}
-                            placement="top"
-                        >
-                            <div
-                                className="PlayerSeekbar__unplayable"
-                                // eslint-disable-next-line react/forbid-dom-props
-                                style={{ width: `${Math.min(100, (leadingUnplayableMs / endTimeMs) * 100)}%` }}
-                            />
-                        </Tooltip>
+                            style={{ width: `${Math.min(100, (leadingUnplayableMs / endTimeMs) * 100)}%` }}
+                        />
                     ) : null}
                     {hasUnrenderableWindow && endTimeMs > 0
                         ? unrenderableWindowSpans.map((span) => (
-                              <Tooltip
+                              <UnplayableSpan
                                   key={span.startTimestamp}
-                                  title={`${humanFriendlyDuration((span.endTimestamp - span.startTimestamp) / 1000, {
+                                  quill={quill}
+                                  reason={`${humanFriendlyDuration((span.endTimestamp - span.startTimestamp) / 1000, {
                                       maxUnits: 2,
                                   })} can't be played. A browser window opened without sending a screen snapshot.`}
-                                  placement="top"
-                              >
-                                  <div
-                                      className="PlayerSeekbar__unplayable"
-                                      // eslint-disable-next-line react/forbid-dom-props
-                                      style={{
-                                          left: `${Math.min(
-                                              100,
-                                              ((span.startTimestamp - recordingStartMs) / endTimeMs) * 100
-                                          )}%`,
-                                          width: `${Math.min(
-                                              100,
-                                              ((span.endTimestamp - span.startTimestamp) / endTimeMs) * 100
-                                          )}%`,
-                                      }}
-                                  />
-                              </Tooltip>
+                                  style={{
+                                      left: `${Math.min(
+                                          100,
+                                          ((span.startTimestamp - recordingStartMs) / endTimeMs) * 100
+                                      )}%`,
+                                      width: `${Math.min(
+                                          100,
+                                          ((span.endTimestamp - span.startTimestamp) / endTimeMs) * 100
+                                      )}%`,
+                                  }}
+                              />
                           ))
                         : null}
                     <div

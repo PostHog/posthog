@@ -27,12 +27,12 @@ def _chunked(items: list, size: int) -> typing.Iterator[list]:
 
 
 def _delete_specific_persons_via_personhog(team_id: int, person_ids: list[int], run_id: str | None = None) -> int:
-    """Tombstone specific persons by id via personhog and publish their ClickHouse tombstones.
+    """Tombstone specific persons by id via personhog.
 
     A hard delete would leave live ClickHouse rows above the version 0 a re-created person starts at.
     ``run_id`` is the workflow run, which every retry of the activity shares.
     """
-    from posthog.models.person.bulk_delete import DeletionRun, tombstone_and_publish_persons_by_uuids
+    from posthog.models.person.bulk_delete import DeletionRun, tombstone_persons_by_uuids
     from posthog.personhog_client.caller_tag import personhog_caller_tag
     from posthog.personhog_client.client import get_personhog_client
     from posthog.personhog_client.proto import GetPersonsRequest
@@ -49,9 +49,7 @@ def _delete_specific_persons_via_personhog(team_id: int, person_ids: list[int], 
         if not uuids:
             return 0
 
-        return tombstone_and_publish_persons_by_uuids(
-            team_id, uuids, run=DeletionRun(run_id=run_id) if run_id else None
-        )
+        return tombstone_persons_by_uuids(team_id, uuids, run=DeletionRun(run_id=run_id) if run_id else None)
 
 
 def _require_team_deleted(team_id: int) -> None:
@@ -201,7 +199,7 @@ class DeletePersonsWorkflow(PostHogWorkflow):
     """Workflow to delete persons and their dependent rows from the persons database via personhog.
 
     Whole-team mode clears cohort memberships and hard-deletes in batches, only for a deleted team; by-ids mode
-    tombstones the persons and publishes their ClickHouse tombstones.
+    tombstones the persons.
     """
 
     def __init__(self) -> None:

@@ -878,8 +878,8 @@ export class StateManager {
         })
     }
 
-    async getCachedOrFetchProject(): Promise<CachedProject | undefined> {
-        const projectId = await this.getProjectId()
+    async getCachedOrFetchProject(id?: string): Promise<CachedProject | undefined> {
+        const projectId = id ?? (await this.getProjectId())
         if (!projectId) {
             return undefined
         }

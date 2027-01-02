@@ -7,6 +7,9 @@ to `posthog_aeo_check_brand`. Reads count those rows and never match names again
 
 A name matches as a whole phrase, case ignored: the characters on either side are not word characters,
 or the text ends there. So `Yahoo!` matches in "Yahoo! Mail" and `posthog` matches in "PostHog's".
+A name of one word of letters is the exception: it matches only where the text writes it with a capital,
+unless the brand's name or an alias writes that word in lowercase, as `fal.ai` does. A brand called
+Plain or Massive is far more often the ordinary word in an answer, and prose capitalizes a brand.
 
 A citation link that an engine writes into the text, `[example.com](https://example.com/page)`, is not a
 mention: the URL it links to already counts as cited. A domain or a link written in the prose still is.
@@ -63,7 +66,7 @@ RESOLVE_BATCH_SIZE = 500
 SCAN_BATCH_SIZE = 5000
 # Part of every brand's key, so a release that changes what the matcher finds resolves every brand's
 # history again. Raise it with any change to what `BrandMatcher` matches or to how a mention place counts.
-MATCHER_VERSION = 2
+MATCHER_VERSION = 3
 
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 _WORD = re.compile(r"\w+")
@@ -120,13 +123,24 @@ def place_role(kind: str, status: str) -> PlaceRole:
 @frozen
 class BrandIdentity:
     """The identifiers one brand is found by. `terms` holds each lowercased name with the kind it came
-    from; a name that is also the domain label counts as the name."""
+    from; a name that is also the domain label counts as the name. `capitalized` holds the terms that
+    match only where the text writes them with a capital."""
 
     brand_id: uuid.UUID
     domain: str
     terms: tuple[tuple[str, MentionKind], ...]
     role: PlaceRole
     key: str
+    capitalized: frozenset[str] = frozenset()
+
+
+def capitalized_terms(terms: Iterable[str], *, name: str, aliases: object) -> frozenset[str]:
+    """The terms that match only where the text writes them with a capital: one word of letters that has a
+    case, and that no word of the brand's name or aliases writes in lowercase, as `fal.ai` writes `fal`.
+    A domain label is lowercase by its nature, so it does not say how the brand writes its name."""
+    names = [name, *(alias for alias in aliases if isinstance(alias, str))] if isinstance(aliases, list) else [name]
+    written = {word for written_name in names for word in _WORD.findall(written_name)}
+    return frozenset(term for term in terms if term.isalpha() and term != term.upper() and term not in written)
 
 
 def brand_identity(
@@ -147,17 +161,27 @@ def brand_identity(
         terms=tuple(terms.items()),
         role=role,
         key=identity_key(name=name, aliases=aliases, domain=domain, role=role),
+        capitalized=capitalized_terms(terms, name=name, aliases=aliases),
     )
 
 
 def identity_key(*, name: str, aliases: object, domain: str, role: PlaceRole = PlaceRole.NONE) -> str:
     """A short fingerprint of what a brand is found by and how it counts for the mention place. A rename,
-    a new alias, another domain, ignoring the brand or changing its kind changes it."""
+    a new alias, another domain, ignoring the brand or changing its kind changes it, and so does writing
+    a name in lowercase, which lets it match without a capital."""
     alias_terms = sorted(
         {normalize_name(a) for a in aliases if isinstance(a, str)} if isinstance(aliases, list) else []
     )
-    payload: list[object] = [normalize_name(name), alias_terms, domain.lower(), role.value, MATCHER_VERSION]
     terms = (normalize_name(name), *alias_terms, domain_label(domain) or "")
+    capitalized = sorted(capitalized_terms(filter(is_findable_brand_name, terms), name=name, aliases=aliases))
+    payload: list[object] = [
+        normalize_name(name),
+        alias_terms,
+        domain.lower(),
+        role.value,
+        MATCHER_VERSION,
+        capitalized,
+    ]
     unfindable = sorted({term for term in terms if term and not is_findable_brand_name(term)})
     # Only a brand with a name that is never searched for gets a different key, so a pass resolves its rows
     # again without that name and every other brand keeps the key it was resolved with.
@@ -226,6 +250,7 @@ class _Term:
     lead: int
     brand_id: uuid.UUID
     kind: MentionKind
+    capitalized: bool = False
 
 
 def _is_word(char: str) -> bool:
@@ -257,7 +282,13 @@ class BrandMatcher:
                 if first is None:
                     self._wordless.append(_Term(text=text, lead=0, brand_id=identity.brand_id, kind=kind))
                     continue
-                term = _Term(text=text, lead=first.start(), brand_id=identity.brand_id, kind=kind)
+                term = _Term(
+                    text=text,
+                    lead=first.start(),
+                    brand_id=identity.brand_id,
+                    kind=kind,
+                    capitalized=text in identity.capitalized,
+                )
                 self._by_word.setdefault(first.group(), []).append(term)
 
     @property
@@ -293,13 +324,13 @@ class BrandMatcher:
 
         # Lazily, because a name that many brands share can match thousands of times and `add` keeps
         # only the first `MAX_STORED_MENTIONS` of each brand.
-        for start, term in chain(self._word_terms(folded), self._wordless_terms(folded)):
+        for start, term in chain(self._word_terms(text, folded), self._wordless_terms(folded)):
             add(term.brand_id, Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start))
         for brand_id, mention in links:
             add(brand_id, mention)
         return {brand_id: [at[start] for start in sorted(at)] for brand_id, at in found.items()}
 
-    def _word_terms(self, folded: str) -> Iterator[tuple[int, _Term]]:
+    def _word_terms(self, text: str, folded: str) -> Iterator[tuple[int, _Term]]:
         """Where the text names each term that starts with a word, and the term.
 
         Where two terms overlap, only the one that starts first counts, and the longest of those that start
@@ -310,7 +341,9 @@ class BrandMatcher:
             matches = [
                 (start, term)
                 for term in self._by_word.get(word.group(), ())
-                if (start := word.start() - term.lead) >= covered_until and _whole(folded, term.text, start)
+                if (start := word.start() - term.lead) >= covered_until
+                and _whole(folded, term.text, start)
+                and not (term.capitalized and text[start : start + len(term.text)].islower())
             ]
             if not matches:
                 continue

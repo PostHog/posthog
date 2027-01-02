@@ -883,6 +883,9 @@ export function parseBIEditorState(editorViewValue: unknown, configValue: unknow
         ...(candidate.resultFilters ? { resultFilters: candidate.resultFilters } : {}),
         ...(candidate.topN ? { topN: candidate.topN } : {}),
         ...(candidate.totals ? { totals: candidate.totals } : {}),
+        ...(candidate.pivotInitialState === 'expanded' || candidate.pivotInitialState === 'collapsed'
+            ? { pivotInitialState: candidate.pivotInitialState }
+            : {}),
         ...(candidate.missingDates ? { missingDates: candidate.missingDates } : {}),
         ...(candidate.compareFilter !== undefined ? { compareFilter: candidate.compareFilter } : {}),
         ...(candidate.dateField !== undefined

@@ -32,6 +32,8 @@ class TestResendSource:
             # The real List Emails failure carries the paginator's ?limit=100 suffix, so the scoped
             # key must still match it as a prefix.
             ("emails", "https://api.resend.com/emails?limit=100", "Emails"),
+            ("suppressions", "https://api.resend.com/suppressions?limit=100", "suppressions"),
+            ("usage", "https://api.resend.com/usage", "usage"),
         ]
     )
     def test_scoped_bad_request_is_non_retryable(self, _name: str, url: str, expected_word: str):
@@ -42,6 +44,18 @@ class TestResendSource:
 
         assert len(matched) == 1
         assert matched[0] is not None and expected_word in matched[0]
+
+    @parameterized.expand(
+        [
+            ("templates", "https://api.resend.com/templates?limit=100"),
+            ("segments", "https://api.resend.com/segments?limit=100"),
+        ]
+    )
+    def test_bad_request_from_unmapped_path_stays_retryable(self, _name: str, url: str):
+        errors = self.source.get_non_retryable_errors()
+        raised = f"400 Client Error: Bad Request for url: {url}"
+
+        assert [key for key in errors if key in raised] == []
 
     def test_validate_credentials_api_key_success(self):
         with scripted_network([ScriptedResponse(json={"data": []})]) as network:
@@ -113,7 +127,7 @@ class TestResendSource:
         is_valid, error_message = self.source.validate_credentials(config, self.team_id)
 
         assert is_valid is False
-        assert error_message is not None and "Missing Resend API key" in error_message
+        assert error_message == "Enter your Resend API key, or switch to OAuth and connect your Resend account."
 
     @mock.patch("products.warehouse_sources.sources.resend.source.resolve_resend_oauth_token")
     @mock.patch.object(ResendSource, "get_oauth_integration")

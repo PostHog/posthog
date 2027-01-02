@@ -24,6 +24,7 @@ __all__ = [
     "implementation_access_instruction",
     "implementation_access_repositories",
     "implementation_custom_image_id",
+    "implementation_context_repository",
     "queue_task_handoff_claims",
     "is_pull_request_run_request",
     "is_report_implementation_task",
@@ -117,3 +118,11 @@ def implementation_access_instruction(*, repository: str, access_repositories: l
 
 def implementation_custom_image_id(*, team_id: int) -> str | None:
     return agent_instructions.resolve_custom_image_id(team_id, agent_instructions.SignalAgentRole.IMPLEMENTATION)
+
+
+def implementation_context_repository(*, team_id: int, report_id: str, repository: str) -> str | None:
+    from products.signals.backend.report_generation import (
+        select_repo,  # noqa: PLC0415 -- repo selection loads the task workflow
+    )
+
+    return select_repo.implementation_context_repository(team_id, report_id, repository)

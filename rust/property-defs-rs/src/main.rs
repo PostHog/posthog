@@ -4,7 +4,6 @@ use axum::{response::IntoResponse, routing::get, Router};
 use common_kafka::kafka_consumer::SingleTopicConsumer;
 use lifecycle::{ComponentOptions, Manager};
 use property_defs_rs::{
-    api::v1::{query::Manager as QueryManager, routing::apply_routes},
     app_context::AppContext,
     config::Config,
     measuring_channel::measuring_channel,
@@ -16,7 +15,6 @@ use property_defs_rs::{
 };
 
 use common_metrics::setup_metrics_routes_with_overrides;
-use sqlx::postgres::PgPoolOptions;
 use tokio::net::TcpListener;
 use tracing::level_filters::LevelFilter;
 use tracing::{info, warn};
@@ -94,16 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let consumer = SingleTopicConsumer::new(config.kafka.clone(), config.consumer.clone())?;
 
-    // Dedicated PG conn pool for serving propdefs API queries only. The API is mounted but
-    // receives no production traffic today, so connect lazily: `connect` would open a connection
-    // at startup and hold it idle for a surface nothing calls, and would also make boot depend on
-    // Postgres being reachable. The first request pays the connect cost instead.
-    let api_pool = PgPoolOptions::new()
-        .max_connections(config.max_pg_connections)
-        .connect_lazy(&config.database_url)?;
-    let query_manager = QueryManager::new(api_pool).await?;
-
-    let context = Arc::new(AppContext::new(&config, query_manager).await?);
+    let context = Arc::new(AppContext::new(&config).await?);
 
     info!(
         "Subscribed to topic: {}",
@@ -136,7 +125,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }),
         );
-    let app = apply_routes(app, context.clone());
     let app = setup_metrics_routes_with_overrides(app, &bucket_overrides());
 
     let (tx, rx) = measuring_channel(config.update_batch_size * config.channel_slots_per_worker);

@@ -41,6 +41,7 @@ function DialogPrimitive({
             {open && (
                 <Dialog.Portal>
                     {backdrop && (
+                        // oxlint-disable-next-line react-doctor/no-transition-all
                         <Dialog.Backdrop className="fixed inset-0 min-h-dvh min-w-dvw bg-black opacity-20 transition-all duration-150 data-[ending-style]:opacity-0 data-[starting-style]:opacity-0 dark:opacity-70 z-[var(--z-modal)]" />
                     )}
                     <Dialog.Popup

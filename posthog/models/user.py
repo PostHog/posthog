@@ -14,8 +14,8 @@ from django.utils.translation import gettext_lazy as _
 
 from rest_framework.exceptions import ValidationError
 
-from posthog.cloud_utils import get_cached_instance_license, is_cloud
-from posthog.constants import AvailableFeature, UserType
+from posthog.cloud_utils import get_cached_instance_license, is_cloud, is_hobby
+from posthog.constants import POSTHOG_INTERNAL_EMAIL_SUFFIX, AvailableFeature, UserType
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import (
@@ -98,6 +98,9 @@ class Notifications(TypedDict, total=False):
     pipeline_notifications_disabled: dict[
         str, bool
     ]  # Maps pipeline ID (e.g. "hog_function:<uuid>", "plugin_config:<id>", "batch_export:<uuid>") to disabled status (True = do not email for this pipeline)
+    messaging_failures_disabled: dict[
+        str, bool
+    ]  # Maps team_id (str) to disabled status (True = no messaging failure emails for that project). Absent = on.
 
 
 NOTIFICATION_DEFAULTS: Notifications = {
@@ -154,6 +157,13 @@ ROLE_CHOICES = (
     ("student", "Student"),
     ("other", "Other"),
 )
+
+STAFF_EMAIL_REQUIRED_MESSAGE = "Only users with a posthog.com email address can be staff."
+
+
+def email_allows_staff(email: str) -> bool:
+    # A self-hosted install makes its first user staff whatever the email domain, so the rule skips it.
+    return is_hobby() or email.lower().endswith(POSTHOG_INTERNAL_EMAIL_SUFFIX)
 
 
 _join_current_organization: ContextVar[bool] = ContextVar("user_join_current_organization", default=False)
@@ -216,7 +226,7 @@ class UserManager(BaseUserManager):
             "  • Demo environment:  python manage.py generate_demo_data\n"
             "  • Existing account:  sign up in the web app, then grant staff access:\n"
             '      python manage.py shell -c "from posthog.models import User; '
-            "u = User.objects.get(email='you@example.com'); u.is_staff = True; u.save()\""
+            "u = User.objects.get(email='you@posthog.com'); u.is_staff = True; u.save()\""
         )
 
     def bootstrap(
@@ -440,6 +450,9 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         return bool(self._withheld_is_staff)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        stored_is_staff = self.is_staff if self._withheld_is_staff is None else self._withheld_is_staff
+        if stored_is_staff and not email_allows_staff(self.email):
+            raise ValidationError({"is_staff": STAFF_EMAIL_REQUIRED_MESSAGE})
         if self._withheld_is_staff is None:
             super().save(*args, **kwargs)
             return

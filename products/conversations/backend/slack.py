@@ -958,10 +958,9 @@ def capture_nudge_event(team: Team, event: str, properties: dict[str, Any]) -> N
 
 
 def _is_nudge_classifier_flag_enabled(team: Team) -> bool:
-    # Same shape as the AI-suggestions master flag (temporal/coordinator.py): targeted by
-    # project group, and release conditions can match on the project's `uuid`, so it must be
-    # in group_properties; the backend SDK only sends what's listed here. A flag-service blip
-    # counts as disabled.
+    # Targeted by project group, and release conditions can match on the project's `uuid`, so it
+    # must be in group_properties; the backend SDK only sends what's listed here. A flag-service
+    # blip counts as disabled.
     try:
         return bool(
             posthoganalytics.feature_enabled(

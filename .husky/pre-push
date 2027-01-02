@@ -1,6 +1,21 @@
 #!/bin/sh
 [ -f "$(dirname "$0")/_/husky.sh" ] && . "$(dirname "$0")/_/husky.sh"
 
+# Git passes the pushed refs on stdin. Two steps below read them, so read them once.
+push_refs=$(cat)
+
+# Each line is "<local ref> <local sha> <remote ref> <remote sha>". The local ref is the source as
+# typed, so it can hold spaces (`HEAD@{1 minute ago}`), while the other three fields never do.
+# Splitting from the right keeps every field in its place.
+split_push_line() {
+    remote_sha=${1##* }
+    push_rest=${1% *}
+    remote_ref=${push_rest##* }
+    push_rest=${push_rest% *}
+    local_sha=${push_rest##* }
+    local_ref=${push_rest% *}
+}
+
 protected_branch='master'
 current_branch=$(git branch --show-current)
 
@@ -24,8 +39,10 @@ then
     repo=$(printf '%s' "$2" | sed -E 's#^.*github\.com[:/]##; s#\.git$##')
     if [ -n "$repo" ] && [ "$repo" != "$2" ]
     then
-        while read -r local_ref local_sha remote_ref remote_sha
+        while IFS= read -r push_line
         do
+            [ -n "$push_line" ] || continue
+            split_push_line "$push_line"
             case "$remote_ref" in
                 refs/heads/*) branch="${remote_ref#refs/heads/}" ;;
                 *) continue ;;
@@ -87,7 +104,9 @@ then
                 fi
                 echo "pre-push: unrecognized 'trunk merge status' output for PR #$pr — queue guard skipped for it."
             done
-        done
+        done <<EOF
+$push_refs
+EOF
     fi
 fi
 
@@ -116,5 +135,123 @@ else
     echo "pre-push: ci:preflight SKIPPED — hogli is not on PATH and this checkout has no Python environment."
     echo "pre-push: activate the dev environment (flox activate) and run 'hogli ci:preflight --strict' before relying on CI."
 fi
+
+# Hoglint runs CI's own check on each pushed branch: `compare` judges the pushed commit against its
+# merge base with origin/master, so it also checks what the pre-commit hook leaves to it (findings
+# off the staged lines and owed removal records). A finding stops the push: exit 1, or exit 2, which
+# means the check of the branch is incomplete. When Hoglint does not judge the branch (no hoglint at
+# the version the pushed commit's uv.lock pins, no merge base, exit 3, a crash, or no answer within
+# two minutes), the hook prints one line and the push continues: CI runs the same check, so a fault
+# of the local setup does not stop a push. HOGLINT_PRE_PUSH_DISABLED=1 skips the step, like the
+# switches of the steps above. bin/helpers/hoglint-command.sh says where the hook looks for hoglint
+# and why it runs only the pinned version. hoglint_hook_telemetry.py sends one `hoglint_run` event
+# per branch, from the JSON the same run writes, so the event can be read against the pre-commit
+# hook's. When Hoglint did not judge the branch, the event says why.
+hoglint_timeout=120
+hook_dir="$(cd "$(dirname "$0")" && pwd)"
+if [ -f "$hook_dir/../bin/helpers/worktree-borrow.sh" ]; then
+    . "$hook_dir/../bin/helpers/worktree-borrow.sh"
+    posthog_worktree_borrow
+fi
+. "$hook_dir/../bin/helpers/hoglint-command.sh"
+
+# Print why Hoglint did not judge the branch and send that reason ($1) with the event; the push
+# continues. $2 is the reason in words, and $3 an optional fix.
+hoglint_not_judged() {
+    echo "pre-push: hoglint did not check ${remote_ref#refs/heads/}, because $2. The push continues, and CI runs the full check.${3:+ $3}"
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-push --could-not-run "$1" --pinned "$hoglint_pin" --found "$hoglint_other_version" --ref "$local_ref" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
+}
+
+if [ "${HOGLINT_PRE_PUSH_DISABLED:-}" = "1" ]; then
+    echo "pre-push: hoglint SKIPPED (HOGLINT_PRE_PUSH_DISABLED=1). CI runs the full check."
+    push_refs=''
+fi
+checked_shas=''
+while IFS= read -r push_line
+do
+    [ -n "$push_line" ] || continue
+    split_push_line "$push_line"
+    case "$local_sha" in
+        '' | *[!0-9a-f]*)
+            echo "pre-push: hoglint could not read the pushed ref line '$push_line', so it did not check it. CI runs the full check."
+            continue
+            ;;
+    esac
+    case "$remote_ref" in
+        refs/heads/*) ;;
+        *) continue ;;
+    esac
+    case "$local_sha" in
+        *[!0]*) ;;
+        *) continue ;;
+    esac
+    case " $checked_shas " in
+        *" $local_sha "*) continue ;;
+    esac
+    checked_shas="$checked_shas $local_sha"
+    hoglint_pin="$(posthog_hoglint_pin "$local_sha:uv.lock")"
+    posthog_find_hoglint "$repo_root" "$hoglint_pin"
+    if [ -z "$hoglint_bin" ]; then
+        if [ -z "$hoglint_pin" ]; then
+            hoglint_not_judged no_pin "the hook could not read the hoglint version its uv.lock pins"
+        elif [ -n "$hoglint_other" ]; then
+            hoglint_not_judged version_mismatch "it pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version" "Run 'flox activate' or 'uv sync' to install $hoglint_pin."
+        else
+            hoglint_not_judged not_installed "no hoglint is installed" "Run 'flox activate' or 'uv sync' to install it."
+        fi
+        continue
+    fi
+    # Fully qualified, because git resolves a tag named origin/master before the remote branch.
+    merge_base=$(git merge-base refs/remotes/origin/master "$local_sha" 2>/dev/null || true)
+    if [ -z "$merge_base" ]; then
+        hoglint_not_judged no_merge_base "it has no merge base with origin/master" "Run 'git fetch origin master' to check it next time."
+        continue
+    fi
+    hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
+    hoglint_json="$(mktemp)"
+    hoglint_status=0
+    # POSIX sh has no `timeout`, and macOS ships none, so a watchdog stops the run: TERM at the
+    # deadline, and KILL five seconds later, so a run that hangs while it shuts down cannot hold
+    # the push. The watchdog leaves a file when it fires, which tells a timeout from a crash, and
+    # stops its own sleep when the run ends first. Its output goes to /dev/null, because a harness
+    # that reads the hook's output waits for every process that holds it open. A background job
+    # ignores Ctrl-C, so the trap stops both when the push is interrupted.
+    "$hoglint_bin" compare --base "$merge_base" --head "$local_sha" --json-out "$hoglint_json" </dev/null &
+    hoglint_pid=$!
+    (
+        trap 'kill "$hoglint_sleep" 2>/dev/null; exit 0' TERM
+        sleep "$hoglint_timeout" &
+        hoglint_sleep=$!
+        wait "$hoglint_sleep" || exit 0
+        touch "$hoglint_json.timeout"
+        kill "$hoglint_pid" 2>/dev/null || exit 0
+        sleep 5 &
+        hoglint_sleep=$!
+        wait "$hoglint_sleep" || exit 0
+        kill -9 "$hoglint_pid" 2>/dev/null
+    ) </dev/null >/dev/null 2>&1 &
+    hoglint_watchdog=$!
+    trap 'kill "$hoglint_pid" "$hoglint_watchdog" 2>/dev/null; exit 130' INT TERM
+    wait "$hoglint_pid" || hoglint_status=$?
+    trap - INT TERM
+    kill "$hoglint_watchdog" 2>/dev/null || true
+    if [ -f "$hoglint_json.timeout" ]; then
+        rm -f "$hoglint_json" "$hoglint_json.timeout"
+        hoglint_not_judged timeout "it took longer than $hoglint_timeout seconds"
+        continue
+    fi
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-push --status "$hoglint_status" --base "$merge_base" --head "$local_sha" --ref "$local_ref" --started-ns "$hoglint_started_ns" --telemetry-opt-out "${POSTHOG_TELEMETRY_OPT_OUT:-}" </dev/null || true
+    rm -f "$hoglint_json"
+    case "$hoglint_status" in
+        0) ;;
+        1 | 2)
+            echo "pre-push: hoglint stopped the push of ${remote_ref#refs/heads/} (exit $hoglint_status). Fix what it lists above, commit, and push again."
+            exit 1
+            ;;
+        *) echo "pre-push: hoglint did not check ${remote_ref#refs/heads/} (exit $hoglint_status). The push continues, and CI runs the full check." ;;
+    esac
+done <<EOF
+$push_refs
+EOF
 
 exit 0

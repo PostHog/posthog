@@ -22,8 +22,9 @@ from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
     split_restricted_property_names,
 )
-from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.exports.backend.facade.api import (
     EXPORT_WORKFLOW_TIMEOUT,
     ExportedAsset,
@@ -326,17 +327,14 @@ def _snapshot_key(team: Team, target: UrlTarget, device: SnapshotDevice) -> str:
     return hashlib.sha256(json.dumps(targeting, sort_keys=True).encode()).hexdigest()
 
 
-def _may_view_recording(user_access_control: UserAccessControl, team: Team, session_id: str) -> bool:
-    allowed = session_replay_api.recording_viewer_access(
-        team.id,
-        [session_id],
-        Subject(user_id=user_access_control.user.pk)
-        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
-        else None,
-    ).get(session_id)
+def _may_view_recording(user: User, team: Team, session_id: str) -> bool:
+    subject = Subject(user_id=user.pk)
+    allowed = session_replay_api.recording_viewer_access(team.id, [session_id], subject).get(session_id)
     if allowed is not None:
         return allowed
-    return user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
+    return authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=team.pk), action=Action.VIEW, subject=subject
+    )
 
 
 def _cache() -> BaseCache:
@@ -422,7 +420,6 @@ def get_site_snapshot(
     team: Team, survey: Survey, device: SnapshotDevice, user: User, target: UrlTarget | None = None
 ) -> SiteSnapshot:
     """`target` overrides the survey's saved URL targeting, for an editor with unsaved changes."""
-    user_access_control = UserAccessControl(user, team)
     if not team.session_recording_opt_in:
         return _unavailable(SnapshotUnavailableReason.REPLAY_OFF)
     if not _may_see_page_urls(user, team):
@@ -430,7 +427,7 @@ def get_site_snapshot(
 
     target = target or UrlTarget.of(survey)
     if target.url:
-        snapshot = _pages_snapshot(team, target, (SNAPSHOT_WINDOW,), device, user, user_access_control)
+        snapshot = _pages_snapshot(team, target, (SNAPSHOT_WINDOW,), device, user)
         if snapshot.unavailable_reason not in (
             SnapshotUnavailableReason.NO_RECORDING,
             SnapshotUnavailableReason.RATE_LIMITED,
@@ -439,7 +436,7 @@ def get_site_snapshot(
     # A site's colors rarely differ between its pages, so any page, or an older visit, beats no suggestion. The
     # site-wide snapshot has its own cache key, so URL targets without a visit share one search and one render, and
     # a cached one still serves them after the team's cold budget is spent.
-    return _pages_snapshot(team, EVERY_PAGE, (SNAPSHOT_WINDOW, WIDE_SNAPSHOT_WINDOW), device, user, user_access_control)
+    return _pages_snapshot(team, EVERY_PAGE, (SNAPSHOT_WINDOW, WIDE_SNAPSHOT_WINDOW), device, user)
 
 
 def _pages_snapshot(
@@ -448,7 +445,6 @@ def _pages_snapshot(
     windows: tuple[timedelta, ...],
     device: SnapshotDevice,
     user: User,
-    user_access_control: UserAccessControl,
 ) -> SiteSnapshot:
     key = _snapshot_key(team, target, device)
     cached = ExportedAsset.objects.filter(
@@ -462,7 +458,7 @@ def _pages_snapshot(
     if cached is not None:
         session_id = (cached.export_context or {})["session_recording_id"]
         if (
-            _may_view_recording(user_access_control, team, session_id)
+            _may_view_recording(user, team, session_id)
             and not _may_render_again(cached)
             and not _recording_was_deleted(team, session_id)
         ):
@@ -475,7 +471,7 @@ def _pages_snapshot(
     if not _cache().add(render_claim_key, True, timeout=RENDER_CLAIM_TTL.total_seconds()):
         return SiteSnapshot(status=SnapshotStatus.RENDERING)
     try:
-        return _start_snapshot(team, target, windows, device, user, user_access_control, key, no_snapshot_key)
+        return _start_snapshot(team, target, windows, device, user, key, no_snapshot_key)
     finally:
         _cache().delete(render_claim_key)
 
@@ -492,7 +488,6 @@ def _start_snapshot(
     windows: tuple[timedelta, ...],
     device: SnapshotDevice,
     user: User,
-    user_access_control: UserAccessControl,
     key: str,
     no_snapshot_key: str,
 ) -> SiteSnapshot:
@@ -502,7 +497,7 @@ def _start_snapshot(
     if moment is None:
         _cache().set(no_snapshot_key, True, timeout=NO_SNAPSHOT_TTL.total_seconds())
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)
-    if not _may_view_recording(user_access_control, team, moment.session_id):
+    if not _may_view_recording(user, team, moment.session_id):
         _cache().set(_denied_cache_key(team, user, key), True, timeout=NO_SNAPSHOT_TTL.total_seconds())
         # The same answer as no recording, so a caller probing URL targets cannot learn which recordings exist.
         return _unavailable(SnapshotUnavailableReason.NO_RECORDING)

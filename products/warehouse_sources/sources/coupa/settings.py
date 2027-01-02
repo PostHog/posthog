@@ -105,6 +105,31 @@ COUPA_ENDPOINTS: dict[str, CoupaEndpointConfig] = {
         path="/receiving_transactions",
         scope="core.inventory.receiving.read",
     ),
+    "items": CoupaEndpointConfig(
+        name="items",
+        path="/items",
+        scope="core.item.read",
+    ),
+    "supplier_items": CoupaEndpointConfig(
+        name="supplier_items",
+        path="/supplier_items",
+        scope="core.item.read",
+    ),
+    "purchase_order_changes": CoupaEndpointConfig(
+        name="purchase_order_changes",
+        path="/purchase_order_changes",
+        scope="core.purchase_order.read",
+    ),
+    "coupa_pay_payments": CoupaEndpointConfig(
+        name="coupa_pay_payments",
+        path="/coupa_pay/payments",
+        scope="core.pay.payments.read",
+    ),
+    "coupa_pay_statements": CoupaEndpointConfig(
+        name="coupa_pay_statements",
+        path="/coupa_pay/statements",
+        scope="core.pay.statements.read",
+    ),
 }
 
 ENDPOINTS = tuple(COUPA_ENDPOINTS.keys())

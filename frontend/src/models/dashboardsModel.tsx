@@ -12,6 +12,7 @@ import { DashboardEventSource } from 'lib/utils/eventUsageLogic'
 import { isUserLoggedIn } from 'lib/utils/getAppContext'
 import { permanentlyMount } from 'lib/utils/kea-logic-builders'
 import { idToKey } from 'lib/utils/objects'
+import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
@@ -20,9 +21,17 @@ import { parentPath, reparentPath } from '~/layout/panel-layout/ProjectTree/util
 import { DashboardBasicType, DashboardTile, DashboardType, InsightShortId, InsightModel } from '~/types'
 
 import { dashboardsBulkDeleteCreate, dashboardsList } from 'products/dashboards/frontend/generated/api'
-import type { DashboardBulkDeleteResponseApi } from 'products/dashboards/frontend/generated/api.schemas'
+import type { DashboardApi, DashboardBulkDeleteResponseApi } from 'products/dashboards/frontend/generated/api.schemas'
 
 import type { Node } from '../queries/schema/schema-general'
+
+function warnSkippedInsights(skippedInsights: readonly number[] | undefined, verb: string): void {
+    if (skippedInsights?.length) {
+        lemonToast.warning(
+            `Couldn't ${verb} ${pluralize(skippedInsights.length, 'insight')} you don't have permission to edit.`
+        )
+    }
+}
 
 export function getRemovedDashboardIds({ deleted, skipped }: DashboardBulkDeleteResponseApi): number[] {
     return [...deleted, ...skipped.filter(({ reason }) => reason === 'Dashboard not found').map(({ id }) => id)]
@@ -162,10 +171,10 @@ export interface dashboardsModelActions {
         errorObject?: any
     }
     deleteDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     }
     duplicateDashboard: ({
@@ -323,10 +332,10 @@ export interface dashboardsModelActions {
         errorObject?: any
     }
     restoreDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     }
     setDiveSourceId: (id: InsightShortId | null) => {
@@ -493,10 +502,12 @@ export const dashboardsModel = kea<dashboardsModelType>([
                 }) => {
                     const toastId = lemonToast.loading('Deleting dashboards…', { toastId: uuid() })
                     try {
-                        return await dashboardsBulkDeleteCreate(String(teamLogic.values.currentTeamId), {
+                        const response = await dashboardsBulkDeleteCreate(String(teamLogic.values.currentTeamId), {
                             ids,
                             delete_insights: deleteInsights ?? false,
                         })
+                        warnSkippedInsights(response.skipped_insights, 'delete')
+                        return response
                     } catch (error) {
                         actions.reloadDashboards({ ids, onStillSelected })
                         throw error
@@ -620,7 +631,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
             },
             deleteDashboard: async ({ id, deleteInsights }) => {
                 // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use dashboardsPartialUpdate() from 'products/dashboards/frontend/generated/api' instead.
-                const deleted = await api.update<DashboardType>(
+                const deleted = await api.update<DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>>(
                     `api/projects/${teamLogic.values.currentTeamId}/dashboards/${id}`,
                     {
                         deleted: true,
@@ -632,7 +643,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
             },
             restoreDashboard: async ({ id }) => {
                 // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. Use dashboardsPartialUpdate() from 'products/dashboards/frontend/generated/api' instead.
-                const restored = await api.update<DashboardType>(
+                const restored = await api.update<DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>>(
                     `api/projects/${teamLogic.values.currentTeamId}/dashboards/${id}`,
                     {
                         deleted: false,
@@ -889,6 +900,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
                     Dashboard <b>{dashboard.name}</b> restored
                 </>
             )
+            warnSkippedInsights(dashboard.skipped_insights, 'restore')
             if (values.redirect) {
                 router.actions.push(urls.dashboard(dashboard.id))
             }
@@ -914,6 +926,7 @@ export const dashboardsModel = kea<dashboardsModelType>([
                 }
             )
 
+            warnSkippedInsights(dashboard.skipped_insights, 'delete')
             actions.delayedDeleteDashboard(dashboard.id)
         },
 

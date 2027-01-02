@@ -401,6 +401,7 @@ function TabGroup({ tabs, children }: { tabs: string[]; children: ReactNode }): 
     const quillSurface = useQuillSurface()
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <TabContext.Provider value={{ activeTab, setActiveTab }}>
             {quillSurface ? (
                 <div className="flex flex-col gap-4">

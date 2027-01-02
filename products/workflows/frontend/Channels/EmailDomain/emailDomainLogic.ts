@@ -83,6 +83,7 @@ interface StepsInput {
     phase: EmailDomainPhase
     domain: string | null
     records: EmailDomainStatusRecordApi[]
+    expectedRecords: EmailDomainStatusRecordApi[]
     foundCount: number
     allRecordsFound: boolean
     pollingStopped: boolean
@@ -93,6 +94,7 @@ const verificationStepsOf = ({
     phase,
     domain,
     records,
+    expectedRecords,
     foundCount,
     allRecordsFound,
     pollingStopped,
@@ -119,7 +121,7 @@ const verificationStepsOf = ({
             : 'todo'
     const foundDetail =
         verifying || verified
-            ? `${foundCount} of ${records.length} found`
+            ? `${foundCount} of ${expectedRecords.length} found`
             : records.length
               ? `${records.length} settings to add`
               : 'Nothing to add yet'
@@ -149,6 +151,7 @@ export interface emailDomainLogicValues {
     senderMissing: boolean // emailDomainSenderLogic
     allRecordsFound: boolean // emailDomainStatusLogic
     domainVerified: boolean // emailDomainStatusLogic
+    expectedRecords: EmailDomainStatusRecordApi[] // emailDomainStatusLogic
     foundCount: number // emailDomainStatusLogic
     pollingStopped: boolean // emailDomainStatusLogic
     records: EmailDomainStatusRecordApi[] // emailDomainStatusLogic
@@ -208,6 +211,7 @@ export interface emailDomainLogicMeta {
             phase: EmailDomainPhase,
             domain: string | null,
             records: EmailDomainStatusRecordApi[],
+            expectedRecords: EmailDomainStatusRecordApi[],
             foundCount: number,
             allRecordsFound: boolean,
             pollingStopped: boolean
@@ -243,6 +247,7 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
             emailDomainStatusLogic(props),
             [
                 'allRecordsFound',
+                'expectedRecords',
                 'foundCount',
                 'pollingStopped',
                 'records',
@@ -312,17 +317,36 @@ export const emailDomainLogic = kea<emailDomainLogicType>([
                 }),
         ],
         verificationSteps: [
-            (s) => [s.status, s.phase, s.domain, s.records, s.foundCount, s.allRecordsFound, s.pollingStopped],
+            (s) => [
+                s.status,
+                s.phase,
+                s.domain,
+                s.records,
+                s.expectedRecords,
+                s.foundCount,
+                s.allRecordsFound,
+                s.pollingStopped,
+            ],
             (
                 status: EmailDomainStatusApi | null,
                 phase: EmailDomainPhase,
                 domain: string | null,
                 records: EmailDomainStatusRecordApi[],
+                expectedRecords: EmailDomainStatusRecordApi[],
                 foundCount: number,
                 allRecordsFound: boolean,
                 pollingStopped: boolean
             ): VerificationStep[] =>
-                verificationStepsOf({ status, phase, domain, records, foundCount, allRecordsFound, pollingStopped }),
+                verificationStepsOf({
+                    status,
+                    phase,
+                    domain,
+                    records,
+                    expectedRecords,
+                    foundCount,
+                    allRecordsFound,
+                    pollingStopped,
+                }),
         ],
         // The suggestions are written by an LLM, so they follow the organization's AI data processing approval.
         offersDataSuggestions: [

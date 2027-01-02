@@ -11,7 +11,8 @@ The `autoresearch-*` MCP tools that expose this API to the sandbox agent are dec
 
 - `views/views.py`
   Five viewsets, registered in `../routes.py` under `project_autoresearch_*` basenames and nested pipeline-first.
-  - `AutoresearchPipelineViewSet` — full CRUD plus the lifecycle actions: `train`, `score`, `validate_online`, `archive`, `pause`, `resume`, the pre-create helpers `templates`, `resolve-template`, `validate`, the read-only `online_performance`, which returns realized metrics per model per validated date from the validation runs, and the read-only `limits`, which returns the project's limits from `../limits.py` with its current usage.
+  - `AutoresearchPipelineViewSet` — full CRUD plus the lifecycle actions: `train`, `score`, `validate_online`, `archive`, `pause`, `resume`, the pre-create helpers `templates`, `resolve-template`, `validate`, the read-only `online_performance`, which returns realized metrics per model per validated date from the validation runs, and `limits`, which returns the project's limits from `../limits.py` with its current usage.
+    A `PATCH` on `limits` (the `update_limits` write action) sets or clears the project's own training spend cap, refuses a cap above the staff ceiling and any other limit with a 400, and refuses every sandbox request with a 403, the training agent included.
   - `AutoresearchTrainingRunViewSet` — read plus create, and **the agent's entire write surface**: `iterations`, `materialize-features`, `complete`, `artifacts`, `artifacts/upload`, `artifacts/get`, `artifacts/delete`, plus `history`.
     It also holds `stop`, which a person calls to end a live run through `../training/stop.py`. The training agent's sandbox gets a 403 from `stop`.
   - `AutoresearchModelViewSet`, `AutoresearchRunViewSet` — read-only.

@@ -28,6 +28,7 @@ from posthog.schema import AgentMode, AssistantMessage, HumanMessage, MaxBilling
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import sse_streaming_response
+from posthog.api.utils import ErrorResponseSerializer
 from posthog.event_usage import report_user_action
 from posthog.exceptions import Conflict, QuotaLimitExceeded
 from posthog.exceptions_capture import capture_exception
@@ -721,6 +722,9 @@ class ConversationViewSet(
             200: SandboxMessageResponseSerializer,
             204: OpenApiResponse(description="Warm request that provisioned nothing (pool full / released)."),
             400: OpenApiResponse(description="Conversation or task uses an unsupported runtime."),
+            503: OpenApiResponse(
+                response=ErrorResponseSerializer, description="Run history is temporarily unavailable."
+            ),
         },
         description=(
             "Create-or-resume a sandbox conversation — the single sandbox session opener. With `content`, "
@@ -730,7 +734,7 @@ class ConversationViewSet(
         ),
     )
     @action(detail=True, methods=["POST"], url_path="open")
-    def open(self, request: Request, *args, **kwargs):
+    def open(self, request: Request, *args: object, **kwargs: object) -> Response:
         # Both warming and messaging launch a Run, so gate both on the AI-credit quota.
         if is_team_limited(self.team.api_token, QuotaResource.AI_CREDITS, QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY):
             raise QuotaLimitExceeded(
@@ -821,7 +825,16 @@ class ConversationViewSet(
     ) -> Response:
         user = cast(User, request.user)
         repository = self._auto_route_repository(request, conversation, user)
-        result = SandboxSession(conversation, user).open(request.data, repository=repository)
+        try:
+            result = SandboxSession(conversation, user).open(request.data, repository=repository)
+        except tasks_facade.TaskGitHubApiResumeError as error:
+            return Response(ErrorResponseSerializer({"error": str(error)}).data, status=status.HTTP_400_BAD_REQUEST)
+        except tasks_facade.GitHubApiResumeUnavailable as error:
+            return Response(
+                ErrorResponseSerializer({"error": str(error)}).data,
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={"Retry-After": "1"},
+            )
         if result is None:
             # Warm intent that provisioned nothing (pool full / released) — no run to open. Drop the
             # row if we created it this request so a content-less warm can't leave orphaned conversations.

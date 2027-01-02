@@ -63,7 +63,16 @@ def _post_graphql(
     variables: dict[str, Any],
 ) -> dict[str, Any]:
     @retry(
-        retry=retry_if_exception_type((PgAnalyzeRetryableError, requests.ReadTimeout, requests.ConnectionError)),
+        retry=retry_if_exception_type(
+            (
+                PgAnalyzeRetryableError,
+                requests.ReadTimeout,
+                requests.ConnectionError,
+                # Raised by `session.post` itself (requests reads the body eagerly), past this
+                # retry's other cases, when pganalyze cuts the response off mid-stream.
+                requests.exceptions.ChunkedEncodingError,
+            )
+        ),
         stop=stop_after_attempt(PGANALYZE_MAX_RETRY_ATTEMPTS),
         wait=wait_exponential_jitter(initial=2, max=30),
         reraise=True,

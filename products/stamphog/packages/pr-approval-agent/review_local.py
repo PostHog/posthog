@@ -261,6 +261,7 @@ def _build_pr_data(context: dict, *, checkout: bool = True) -> PRData:
                 {
                     "user": comment.get("author") or "ghost",
                     "body": comment.get("body", ""),
+                    "is_bot": bool(comment.get("author_is_bot")),
                     "path": thread.get("path", ""),
                     "line": thread.get("line"),
                     "in_reply_to_id": None if index == 0 else -1,

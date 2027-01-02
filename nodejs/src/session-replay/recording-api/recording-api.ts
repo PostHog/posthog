@@ -19,7 +19,7 @@ import { ReplayEventsOutput } from '~/ingestion/pipelines/sessionreplay/shared/o
 import { HealthCheckResult, HealthCheckResultError, HealthCheckResultOk, PluginServerService, RedisPool } from '~/types'
 
 import { RecordingApiOp, createRecordingApiAuthMiddleware, createReplayBlocksAuthMiddleware } from './auth'
-import { ClickHouseCredential } from './clickhouse-credential'
+import { recordingApiClickHouseCredential } from './clickhouse-credential'
 import { RecordingApiMetrics } from './metrics'
 import { BlockAdmission, ListedBlock, RecordingDeletedResult, RecordingService } from './recording-service'
 import {
@@ -252,7 +252,7 @@ export class RecordingApi {
             this.decryptor,
             metadataStore,
             this.postgres,
-            { client: this.clickhouseClient, credential: ClickHouseCredential.fromConfig(this.config) }
+            { client: this.clickhouseClient, credential: recordingApiClickHouseCredential(this.config) }
         )
 
         logger.info('[RecordingApi] Started successfully')

@@ -86,8 +86,8 @@ PAGED_READ_INITIAL_ROWS = 500_000
 PAGED_READ_MIN_ROWS = 1_000
 
 # Quoter for user-supplied row-filter column names — the allowlist-validated
-# safety rail the shared predicate renderer expects. Trusted internal
-# identifiers (table/incremental columns) keep using `_quote_identifier`.
+# safety rail the shared predicate renderer expects. Table and incremental
+# column names keep using `_quote_identifier`, which escapes instead.
 _ROW_FILTER_IDENTIFIER_QUOTER = BacktickIdentifierQuoter()
 
 
@@ -95,6 +95,16 @@ class ClickHouseConnectionError(Exception):
     """Raised when we cannot establish or use a ClickHouse connection."""
 
     pass
+
+
+class ClickHouseInvalidArrowStreamError(Exception):
+    pass
+
+
+INVALID_ARROW_STREAM_RESPONSE = (
+    "The host sent ArrowStream data that failed validation, so the sync stopped. "
+    "Check that the host is a ClickHouse server and that no proxy in front of it changes its responses."
+)
 
 
 # clickhouse-connect probes the server with `SELECT version(), timezone()` while
@@ -122,13 +132,12 @@ NOT_A_CLICKHOUSE_HTTP_RESPONSE = (
 def _quote_identifier(identifier: str) -> str:
     """Quote a ClickHouse identifier with backticks.
 
-    ClickHouse allows arbitrary identifiers when wrapped in backticks. We
-    escape backticks inside the name and refuse identifiers containing
-    null bytes — both of which would be unusable in any sane schema.
+    ClickHouse reads backslash escapes inside backticks, so a backslash left unescaped can close
+    the identifier early. `%` becomes `\\x25` because clickhouse-connect %-formats the whole query.
     """
     if "\x00" in identifier:
         raise ValueError(f"identifier contains null byte: {identifier!r}")
-    escaped = identifier.replace("`", "``")
+    escaped = identifier.replace("\\", "\\\\").replace("`", "``").replace("%", "\\x25")
     return f"`{escaped}`"
 
 
@@ -1575,6 +1584,48 @@ def _is_arrow_format_rejected(message: str) -> bool:
 _EMPTY_ARROW_RESPONSE_MESSAGE = "Tried reading schema message, was null or length 0"
 
 
+def _bytes_view_type(data_type: pa.DataType) -> pa.DataType:
+    # ClickHouse strings, also nested ones, can hold bytes that are not UTF-8. A binary view keeps the offset bounds
+    # checks of full validation and drops only the UTF-8 check, so this check rejects only a malformed layout.
+    if pa.types.is_string(data_type):
+        return pa.binary()
+    if pa.types.is_large_string(data_type):
+        return pa.large_binary()
+    if pa.types.is_string_view(data_type):
+        return pa.binary_view()
+    if pa.types.is_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_large_list(data_type):
+        return pa.large_list(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)))
+    if pa.types.is_fixed_size_list(data_type):
+        return pa.list_(data_type.value_field.with_type(_bytes_view_type(data_type.value_type)), data_type.list_size)
+    if pa.types.is_map(data_type):
+        return pa.map_(  # type: ignore[call-overload]  # The stubs omit Field inputs, which preserve nullability.
+            data_type.key_field.with_type(_bytes_view_type(data_type.key_type)),
+            data_type.item_field.with_type(_bytes_view_type(data_type.item_type)),
+            data_type.keys_sorted,
+        )
+    if pa.types.is_struct(data_type):
+        return pa.struct([field.with_type(_bytes_view_type(field.type)) for field in data_type])
+    if pa.types.is_dictionary(data_type):
+        return pa.dictionary(  # type: ignore[call-overload]  # The stubs exclude nested dictionary value types.
+            data_type.index_type, _bytes_view_type(data_type.value_type), data_type.ordered
+        )
+    return data_type
+
+
+def _validate_arrow_batch(batch: pa.RecordBatch) -> None:
+    # pyarrow's IPC reader does not check that offsets stay inside their data buffers, and later steps, such as
+    # the hex encoding of binary id columns, read values through those offsets.
+    try:
+        batch.validate()
+        for column in batch.columns:
+            bytes_type = _bytes_view_type(column.type)
+            (column if bytes_type == column.type else column.view(bytes_type)).validate(full=True)
+    except pa.ArrowException as e:
+        raise ClickHouseInvalidArrowStreamError(INVALID_ARROW_STREAM_RESPONSE) from e
+
+
 # Per-query caps some hosts enforce and a user can't raise. Tinybird caps each result at 500 MiB and
 # each query's memory, and fails the query before it sends any row.
 _QUERY_LIMIT_EXCEEDED_SUBSTRINGS: tuple[str, ...] = ("TOO_MANY_ROWS_OR_BYTES", "MEMORY_LIMIT_EXCEEDED")
@@ -1702,7 +1753,9 @@ def _stream_record_batches(
         return
 
     with arrow_stream as batches:
-        yield from batches
+        for batch in batches:
+            _validate_arrow_batch(batch)
+            yield batch
 
 
 def clickhouse_source(

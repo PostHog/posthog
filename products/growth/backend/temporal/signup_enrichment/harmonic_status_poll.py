@@ -13,6 +13,8 @@ import dataclasses
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
 
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 from posthog.ph_client import get_regional_ph_client, ph_scoped_capture
 from posthog.temporal.common.base import PostHogWorkflow
@@ -177,7 +179,11 @@ async def poll_status_batch_activity(candidates: list[dict[str, typing.Any]]) ->
     try:
         urns = [candidate["enrichment_urn"] for candidate in candidates]
         try:
-            statuses = await HarmonicEnrichmentProvider().enrichment_statuses_for(urns)
+            statuses = await HarmonicEnrichmentProvider(priority=Priority.BATCH).enrichment_statuses_for(urns)
+        except HarmonicEgressBudgetExhausted:
+            # Our own limiter shed the call to make room for signup enrichment. The activity retry
+            # asks again, and a batch that stays shed keeps its URNs for the next daily run.
+            raise
         except Exception as e:
             capture_exception(e, {"batch_size": len(candidates)})
             raise

@@ -98,9 +98,18 @@ def _fan_out_responder(repositories: dict[str | None, dict], children: dict[tupl
         variables = body["variables"]
         if "query RepositoryIds" in body["query"]:
             return _page(repositories[variables["after"]])
-        return _page(children[(variables["id"], variables["after"])])
+        return _page(children[(variables["id"], variables.get("after"))])
 
     return respond
+
+
+def _git_refs_page(names: list[str], total_count: int | None = None) -> dict:
+    nodes = [{"id": f"ref-{name}", "name": name, "type": "GIT_BRANCH", "target": {"oid": "abc"}} for name in names]
+    return {
+        "data": {
+            "node": {"gitRefs": {"nodes": nodes, "totalCount": len(nodes) if total_count is None else total_count}}
+        }
+    }
 
 
 def _event(event_id: str, timestamp: str) -> dict:
@@ -236,6 +245,60 @@ class TestGetRows:
         assert result.raised is None
         assert [row["oid"] for row in result.rows] == ["d5"]
         assert [request.json()["variables"].get("id") for request in result.requests] == [None, "repo-d"]
+
+    def test_git_refs_read_each_repository_in_one_capped_request_and_warn_on_truncation(self):
+        logger = mock.MagicMock()
+        respond = _fan_out_responder(
+            repositories={
+                None: _repositories_page(["repo-a", "repo-b"], "repos-1"),
+                "repos-1": _repositories_page(["repo-c"]),
+            },
+            children={
+                ("repo-a", None): _git_refs_page(["refs/heads/main", "refs/tags/v1"], total_count=12_000),
+                ("repo-b", None): {"data": {"node": None}},
+                ("repo-c", None): _git_refs_page(["refs/heads/main"]),
+            },
+        )
+
+        result = _run("git_refs", respond, logger=logger)
+
+        assert result.raised is None
+        assert [request.json()["variables"] for request in result.requests if "gitRefs" in request.json()["query"]] == [
+            {"first": 10_000, "id": "repo-a"},
+            {"first": 10_000, "id": "repo-b"},
+            {"first": 10_000, "id": "repo-c"},
+        ]
+        assert result.response is not None
+        primary_keys = result.response.primary_keys or []
+        assert [{key: row[key] for key in primary_keys} for row in result.rows] == [
+            {"repositoryId": "repo-a", "name": "refs/heads/main"},
+            {"repositoryId": "repo-a", "name": "refs/tags/v1"},
+            {"repositoryId": "repo-c", "name": "refs/heads/main"},
+        ]
+        assert result.saved_states == [
+            SourcegraphResumeConfig(repositories_cursor=None, repository_id="repo-b"),
+            SourcegraphResumeConfig(repositories_cursor="repos-1"),
+        ]
+        assert logger.warning.call_count == 1
+        assert "github.com/acme/repo-a" in logger.warning.call_args.args[0]
+
+    @parameterized.expand(
+        [
+            (
+                "with_project_root",
+                {"id": "i1", "projectRoot": {"path": "", "repository": {"id": "repo-a", "name": "github.com/acme/a"}}},
+                "repo-a",
+                "github.com/acme/a",
+            ),
+            ("without_project_root", {"id": "i2", "projectRoot": None}, None, None),
+        ]
+    )
+    def test_precise_index_rows_carry_their_repository(self, _name, node, repository_id, repository_name):
+        result = _run("precise_indexes", [_page(_connection_page("preciseIndexes", [node]))])
+
+        assert result.raised is None
+        assert result.rows[0]["repositoryId"] == repository_id
+        assert result.rows[0]["repositoryName"] == repository_name
 
     @parameterized.expand(
         [
@@ -408,18 +471,27 @@ class TestValidateCredentials:
         assert body["query"] == SOURCEGRAPH_ENDPOINTS["users"].query
         assert body["variables"] == {"first": 1, "after": None}
 
-    def test_scoped_probe_of_a_per_repository_endpoint_runs_its_query_on_one_repository(self):
+    @parameterized.expand(
+        [
+            ("commits", _commits_page(["a1"]), {"first": 1, "after": None, "afterDate": None, "id": "repo-a"}),
+            # gitRefs takes no cursor, so the probe must not send `after`.
+            ("git_refs", _git_refs_page(["refs/heads/main"]), {"first": 1, "id": "repo-a"}),
+        ]
+    )
+    def test_scoped_probe_of_a_per_repository_endpoint_runs_its_query_on_one_repository(
+        self, endpoint, child_page, expected_child_variables
+    ):
         respond = _fan_out_responder(
             repositories={None: _repositories_page(["repo-a"])},
-            children={("repo-a", None): _commits_page(["a1"])},
+            children={("repo-a", None): child_page},
         )
 
         with scripted_network(respond) as network:
-            assert validate_credentials("sourcegraph.example.com", "sgp_token", schema_name="commits") == (True, None)
+            assert validate_credentials("sourcegraph.example.com", "sgp_token", schema_name=endpoint) == (True, None)
 
         assert [request.json()["variables"] for request in network.requests_log] == [
             {"first": 1, "after": None},
-            {"first": 1, "after": None, "afterDate": None, "id": "repo-a"},
+            expected_child_variables,
         ]
 
     def test_401_maps_to_invalid_token(self):

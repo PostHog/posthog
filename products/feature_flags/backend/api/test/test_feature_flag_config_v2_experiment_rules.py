@@ -42,7 +42,11 @@ def reserved_key_detail(key: str) -> str:
 def keyed_split(first_key: str, return_type: str = "boolean", **extra: Any) -> dict:
     off, on = {"boolean": (False, True), "string": ("off", "on")}[return_type]
     variants = [{"key": first_key, "weight": 50, "value": off}, {"key": "test", "weight": 50, "value": on}]
-    return config(experiment(variants=variants, **extra), return_type=return_type, default_value=None)
+    return config(
+        experiment(variants=variants, **extra),
+        return_type=return_type,
+        default_value=False if return_type == "boolean" else None,
+    )
 
 
 class TestExperimentRules(AdmittedV2TestCase):
@@ -194,7 +198,6 @@ class TestExperimentRules(AdmittedV2TestCase):
                 config(
                     *keyed_split("control")["rules"],
                     *keyed_split("null", rule_id=None, seed=None)["rules"],
-                    default_value=None,
                 ),
                 "filters__rules__1__variants__0__key",
             ),

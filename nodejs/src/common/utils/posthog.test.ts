@@ -1,10 +1,10 @@
 import { Server, createServer } from 'http'
 import { AddressInfo } from 'net'
 import { gunzipSync } from 'node:zlib'
-import { CaptureError } from 'posthog-node'
+import { CaptureError, PostHog } from 'posthog-node'
 
 import { parseJSON } from '~/common/utils/json-parse'
-import { countCaptureLosses } from '~/common/utils/posthog'
+import { countCaptureLosses, evaluateFeatureFlags } from '~/common/utils/posthog'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { Team } from '~/types'
 
@@ -124,6 +124,101 @@ describe('PostHog client', () => {
                     events: [event],
                 }))
             )
+        })
+    })
+
+    describe('evaluating feature flags', () => {
+        let server: Server
+        let client: PostHog
+        let status = 200
+        const requests: { path?: string; body: Record<string, unknown> }[] = []
+        const capturedEvents: string[] = []
+
+        beforeAll(async () => {
+            server = createServer((req, res) => {
+                const chunks: Buffer[] = []
+                req.on('data', (chunk: Buffer) => chunks.push(chunk))
+                req.on('end', () => {
+                    requests.push({ path: req.url, body: parseJSON(Buffer.concat(chunks).toString('utf8')) })
+                    res.writeHead(status, { 'Content-Type': 'application/json' })
+                    res.end(
+                        JSON.stringify({
+                            flags: {
+                                on: {
+                                    key: 'on',
+                                    enabled: true,
+                                    variant: null,
+                                    metadata: { payload: '{"kinds":["*"]}' },
+                                },
+                                off: {
+                                    key: 'off',
+                                    enabled: false,
+                                    variant: null,
+                                    metadata: { payload: '{"kinds":["*"]}' },
+                                },
+                            },
+                            errorsWhileComputingFlags: false,
+                        })
+                    )
+                })
+            })
+            await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+            client = new PostHog(TOKEN, {
+                host: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+                fetchRetryCount: 0,
+                beforeSend: (event) => {
+                    capturedEvents.push(event.event)
+                    return null
+                },
+            })
+        })
+
+        afterAll(async () => {
+            await client.shutdown()
+            server.close()
+        })
+
+        beforeEach(() => {
+            requests.length = 0
+            capturedEvents.length = 0
+            status = 200
+        })
+
+        it('evaluates the flags in one request and sends no flag events', async () => {
+            const result = await evaluateFeatureFlags(
+                'team-uuid',
+                ['on', 'off', 'unknown'],
+                { groups: { organization: 'org' }, personProperties: { region: 'EU' } },
+                client
+            )
+
+            expect(result).toEqual({
+                on: { enabled: true, payload: { kinds: ['*'] } },
+                off: { enabled: false, payload: { kinds: ['*'] } },
+                unknown: undefined,
+            })
+            expect(requests).toEqual([
+                {
+                    path: expect.stringMatching(/^\/flags/),
+                    body: expect.objectContaining({
+                        distinct_id: 'team-uuid',
+                        groups: { organization: 'org' },
+                        person_properties: { region: 'EU' },
+                        flag_keys_to_evaluate: ['on', 'off', 'unknown'],
+                        geoip_disable: true,
+                    }),
+                },
+            ])
+            await client.flush()
+            expect(capturedEvents).toEqual([])
+        })
+
+        it('gives no flags when the request fails', async () => {
+            status = 500
+
+            const result = await evaluateFeatureFlags('team-uuid', ['on'], {}, client)
+
+            expect(result).toEqual({ on: undefined })
         })
     })
 })

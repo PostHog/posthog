@@ -4,14 +4,14 @@ import { pluralize } from 'lib/utils/strings'
 
 import type { DataVisualizationNode } from '~/queries/schema/schema-general'
 
+import { ContentAutopilotLabelledRateBar } from './ContentAutopilotLabelledRateBar'
 import { ContentAutopilotPromptQueryTile } from './ContentAutopilotPromptQueryTile'
 import type { PromptSentimentCounts, PromptSentimentSummary } from './promptReport'
-import { formatShare } from './shares'
 
 const LABELS: { key: keyof PromptSentimentCounts; label: string }[] = [
-    { key: 'positive', label: 'positive' },
-    { key: 'neutral', label: 'neutral' },
-    { key: 'negative', label: 'negative' },
+    { key: 'positive', label: 'Positive' },
+    { key: 'neutral', label: 'Neutral' },
+    { key: 'negative', label: 'Negative' },
 ]
 
 export const ContentAutopilotPromptSentiment = ({
@@ -33,16 +33,19 @@ export const ContentAutopilotPromptSentiment = ({
     return (
         <div className="flex flex-col gap-3">
             <Text size="xs" className="m-0">
-                {pluralize(summary.scored, 'scored answer')} in the last 30 days:{' '}
-                {LABELS.map(({ key, label }, index) => (
-                    <span key={key}>
-                        {index > 0 ? ', ' : ''}
-                        <span className="font-semibold tabular-nums">{summary[key]}</span> {label} (
-                        {formatShare(summary[key] / summary.scored)})
-                    </span>
-                ))}
+                {pluralize(summary.scored, 'scored answer')} in the last 30 days
                 {summary.unscored > 0 ? `. ${pluralize(summary.unscored, 'answer')} not scored yet.` : '.'}
             </Text>
+            <div className="flex flex-col gap-1">
+                {LABELS.map(({ key, label }) => (
+                    <ContentAutopilotLabelledRateBar
+                        key={key}
+                        label={label}
+                        rate={summary[key] / summary.scored}
+                        tooltip={`${summary[key]} of ${pluralize(summary.scored, 'scored answer')}`}
+                    />
+                ))}
+            </div>
             <ContentAutopilotPromptQueryTile
                 title="Scored answers per engine"
                 query={query}

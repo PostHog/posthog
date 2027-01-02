@@ -153,6 +153,22 @@ class TestGetRows:
                 ["https://api.lob.com/v1/uploads"],
                 2,
             ),
+            (
+                "unpaged_list_sends_no_limit_and_follows_next_url",
+                "informed_delivery_campaigns",
+                [
+                    {
+                        "data": [{"id": "infd_1"}],
+                        "next_url": "https://api.lob.com/v1/informed_delivery_campaigns?after=c2",
+                    },
+                    {"data": [{"id": "infd_2"}], "next_url": None},
+                ],
+                [
+                    "https://api.lob.com/v1/informed_delivery_campaigns",
+                    "https://api.lob.com/v1/informed_delivery_campaigns?after=c2",
+                ],
+                2,
+            ),
         ]
     )
     def test_pagination_modes(
@@ -212,6 +228,24 @@ class TestFanOutRows:
                 [("vrsn_1", "tmpl_a"), ("vrsn_2", "tmpl_a")],
                 LobResumeConfig(parent_url=f"{LOB}/templates?limit=100", parent_id="tmpl_a"),
             ),
+            (
+                "buckslip_orders_page_by_offset_and_stamp_buckslip_id",
+                "buckslip_orders",
+                [
+                    {"data": [{"id": "bck_a"}, {"id": "bck_b"}]},
+                    {"data": [{"id": f"bo_{i}"} for i in range(100)]},
+                    {"data": [{"id": "bo_last"}]},
+                    {"data": [{"id": "bo_b1"}]},
+                ],
+                [
+                    f"{LOB}/buckslips?limit=100",
+                    f"{LOB}/buckslips/bck_a/orders?limit=100",
+                    f"{LOB}/buckslips/bck_a/orders?limit=100&offset=100",
+                    f"{LOB}/buckslips/bck_b/orders?limit=100",
+                ],
+                [*((f"bo_{i}", "bck_a") for i in range(100)), ("bo_last", "bck_a"), ("bo_b1", "bck_b")],
+                LobResumeConfig(parent_url=f"{LOB}/buckslips?limit=100", parent_id="bck_b"),
+            ),
         ]
     )
     def test_walk(
@@ -227,7 +261,9 @@ class TestFanOutRows:
 
         assert result.raised is None
         assert result.urls == expected_urls
-        parent_field = "card_id" if endpoint == "card_orders" else "template_id"
+        parent_field = {"card_orders": "card_id", "template_versions": "template_id", "buckslip_orders": "buckslip_id"}[
+            endpoint
+        ]
         assert [(row["id"], row[parent_field]) for row in result.rows] == expected_rows
         assert result.final_state == expected_final_state
 

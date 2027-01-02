@@ -3,17 +3,15 @@ from collections.abc import Sequence
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
-from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import clone_expr
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team
 
 from products.actions.backend.facade.api import action_filter_conditions
+from products.replay_vision.backend.queries.execution import BRIEFING_WINDOW_DAYS, run_query
 
-# The same window the visited pages list uses, so a briefing can compare an action against a page.
-_ACTION_WINDOW_DAYS = 7
 # Actions are counted in one query, so the whole measurement shares this budget.
 _ACTION_QUERY_MAX_EXECUTION_SECONDS = 5
 
@@ -27,7 +25,7 @@ def recent_action_sessions(
     *,
     team: Team,
     action_ids: Sequence[int],
-    window_days: int = _ACTION_WINDOW_DAYS,
+    window_days: int = BRIEFING_WINDOW_DAYS,
     ch_user: ClickHouseUser = ClickHouseUser.APP,
 ) -> dict[int, int]:
     """How many sessions each action fired in over a recent window, keyed by action id.
@@ -74,11 +72,12 @@ def recent_action_sessions(
         ),
     )
 
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
-    response = execute_hogql_query(
-        query=query,
+    rows = run_query(
+        query,
         team=team,
         query_type="ReplayVisionActionVolumeQuery",
+        # DEFAULT, so a draft through an API key lands on the offline cluster and an app draft on the online one.
+        workload=Workload.DEFAULT,
         # "throw", not "break": a partial aggregate reads as a live action that went quiet, which is
         # the exact distinction this query exists to make.
         settings=HogQLGlobalSettings(
@@ -86,7 +85,6 @@ def recent_action_sessions(
         ),
         ch_user=ch_user,
     )
-    rows = response.results or []
     if not rows:
         return dict.fromkeys(measured, 0)
     return {action_id: int(count) for action_id, count in zip(measured, rows[0])}

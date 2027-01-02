@@ -34,7 +34,15 @@ export function QuillIdentityVerificationSecret({
         >
             <Card size="sm" className="max-w-200">
                 <CardContent className="flex flex-col gap-2">
-                    {showSkeleton ? (
+                    {!canManageSecret ? (
+                        <Item tone="info" size="sm">
+                            <ItemContent>
+                                <ItemDescription>
+                                    Only project admins can view or rotate the identity verification secret.
+                                </ItemDescription>
+                            </ItemContent>
+                        </Item>
+                    ) : showSkeleton ? (
                         <Skeleton className="h-10" />
                     ) : loadFailed ? (
                         <Item tone="destructive" size="sm">
@@ -59,11 +67,6 @@ export function QuillIdentityVerificationSecret({
                                         data-attr="conversations-rotate-signing-secret"
                                         onClick={onRotate}
                                         loading={loading}
-                                        disabledReason={
-                                            !canManageSecret
-                                                ? 'You do not have permission to rotate this secret'
-                                                : undefined
-                                        }
                                         aria-label={secret ? 'Rotate secret' : 'Generate secret'}
                                         tooltip={secret ? 'Rotate secret' : 'Generate secret'}
                                     >
@@ -95,11 +98,6 @@ export function QuillIdentityVerificationSecret({
                                         <Button
                                             variant="outline"
                                             onClick={onExpirePrevious}
-                                            disabledReason={
-                                                !canManageSecret
-                                                    ? 'You do not have permission to expire the previous secret'
-                                                    : undefined
-                                            }
                                             data-attr="conversations-expire-previous-signing-secret"
                                         >
                                             Expire now

@@ -83,6 +83,7 @@ from products.signals.backend.models import (
 from products.signals.backend.pull_requests import apply_report_completion, link_pull_request
 from products.signals.backend.repo_corrections import SCOUT_REPOSITORY_REASON
 from products.signals.backend.report_assignments import InvalidPullRequestUrl, PullRequestDetails, _pull_request_details
+from products.signals.backend.report_brief import MAX_REPORT_BRIEF_LENGTH, normalize_report_brief
 from products.signals.backend.report_charts import ReportChart, chart_batch_error
 from products.signals.backend.report_generation.resolve_reviewers import ReviewerPayloadIndex, bounded_reviewer_reason
 from products.signals.backend.report_generation.reviewer_telemetry import capture_suggested_reviewers_resolved
@@ -204,6 +205,7 @@ def create_scout_report(
     summary: str,
     signals: Sequence[ScoutReportSignal],
     attribution: ArtefactAttribution,
+    brief: str | None = None,
     status: SignalReport.Status = SignalReport.Status.READY,
     safety: SafetyJudgment | None = None,
     actionability: ActionabilityAssessment | None = None,
@@ -253,6 +255,9 @@ def create_scout_report(
     Unlike the autostart inputs they're written whatever the judged status, so a suppressed report
     keeps the exhibits behind it for whoever reviews the suppression.
 
+    `brief`, when supplied, is the report's one-line lead (see `report_brief.py`). A blank brief is
+    stored as null, the same as one the caller left out.
+
     `suggested_prompts`, when supplied, become the prompts (questions or next-step actions) the
     inbox offers above the report's "Ask AI" box. Written on the same terms as `charts`, and for
     the same reason.
@@ -287,6 +292,7 @@ def create_scout_report(
     `signal_count`/`total_weight`; it just stays invisible with no indexed evidence.
     """
     validate_scout_report(title, summary, signals)
+    stored_brief = _validated_brief(brief) or None
     if batch_error := chart_batch_error(charts):
         raise InvalidScoutReportError(batch_error)
     if batch_error := metric_batch_error(metrics):
@@ -321,6 +327,7 @@ def create_scout_report(
                 status=status,
                 title=title,
                 summary=summary,
+                brief=stored_brief,
                 scout_idempotency_key=idempotency_key,
                 user_authored=created_by_id is not None,
                 created_by_id=created_by_id,
@@ -1410,6 +1417,66 @@ def set_report_suggested_prompts(
         extra={"team_id": team_id, "report_id": report_id, "count": len(payload)},
     )
     return True
+
+
+def _validated_brief(brief: str | None) -> str | None:
+    """The brief as it is stored, or None when the caller sent none. Blank normalizes to an empty string.
+
+    The report tools leave out a brief past the bound before this runs (`repair_report_brief`), so the
+    refusal here guards a direct caller of the service."""
+    if brief is None:
+        return None
+    normalized = normalize_report_brief(brief)
+    if len(normalized) > MAX_REPORT_BRIEF_LENGTH:
+        raise InvalidScoutReportError(f"brief exceeds {MAX_REPORT_BRIEF_LENGTH} chars ({len(normalized)})")
+    return normalized
+
+
+def set_scout_report_brief(
+    *,
+    team_id: int,
+    report_id: str,
+    brief: str,
+    attribution: ArtefactAttribution | None = None,
+    author: str | None = None,
+) -> bool:
+    """Replace an existing report's brief (the `edit_report` brief path). An empty string clears it.
+
+    Team-scoped fail-closed like `set_report_suggested_prompts`. Returns whether the stored brief
+    changed, so a re-send of the stored brief is not an edit. Written with `update()`, so the save
+    receivers do not run: the brief is not part of the report's embedded document.
+    """
+    _validate_report_id(report_id)
+    stored_brief = _validated_brief(brief) or None
+    with transaction.atomic():
+        existing = (
+            SignalReport.objects.select_for_update().filter(team_id=team_id, id=report_id).values("brief").first()
+        )
+        if existing is None:
+            raise InvalidScoutReportError(f"report {report_id} not found for team {team_id}")
+        if existing["brief"] == stored_brief:
+            return False
+        SignalReport.objects.filter(team_id=team_id, id=report_id).update(brief=stored_brief, updated_at=timezone.now())
+        if attribution is not None:
+            SignalReportArtefact.add_log(
+                team_id=team_id,
+                report_id=report_id,
+                content=NoteArtefact(
+                    note="Updated the report brief." if stored_brief else "Cleared the report brief.", author=author
+                ),
+                attribution=attribution,
+            )
+    logger.info(
+        "signals_scout.edit_report: brief set",
+        extra={"team_id": team_id, "report_id": report_id, "cleared": stored_brief is None},
+    )
+    return True
+
+
+def get_scout_report_brief(*, team_id: int, report_id: str) -> str | None:
+    """Team-scoped brief lookup, for the edit result. None when the report has no brief or does not
+    exist for the team."""
+    return SignalReport.objects.filter(team_id=team_id, id=report_id).values_list("brief", flat=True).first()
 
 
 def _reviewer_note_label(entry: SuggestedReviewerEntry) -> str:

@@ -31,7 +31,7 @@ from posthog.utils import get_instance_region
 
 logger = structlog.get_logger(__name__)
 
-GITHUB_KEYS_URI = "https://api.github.com/meta/public_keys/secret_scanning"
+GITHUB_KEYS_PATH = "/meta/public_keys/secret_scanning"
 TWENTY_FOUR_HOURS = 60 * 60 * 24
 
 # GitHub sends swapped type names - these constants clarify the mismatch
@@ -95,7 +95,7 @@ def verify_github_signature(payload: str, kid: str, sig: str) -> None:
             # Unauthenticated endpoint, so there is no installation whose budget this draws from.
             resp = github_request(
                 "GET",
-                GITHUB_KEYS_URI,
+                GITHUB_KEYS_PATH,
                 source="secret_scanning",
                 installation_id=None,
                 timeout=10,

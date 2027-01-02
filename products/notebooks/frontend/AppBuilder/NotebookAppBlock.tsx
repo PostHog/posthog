@@ -205,6 +205,7 @@ export function NotebookAppBlock({
                 <div className="NotebookAppBuilder__cell-output">
                     {renderOutput?.(cell) ?? (
                         <ComponentPanelContext.Provider
+                            // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                             value={{
                                 componentPanels: { filters: false, results: true },
                                 showEditPanel: false,

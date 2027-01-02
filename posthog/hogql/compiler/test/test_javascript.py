@@ -1,5 +1,3 @@
-from posthog.test.base import BaseTest
-
 from django.test import SimpleTestCase
 
 from posthog.hogql import ast
@@ -32,7 +30,7 @@ class TestSanitizeIdentifier(SimpleTestCase):
         self.assertEqual(_sanitize_identifier(123), '["123"]')
 
 
-class TestJavaScript(BaseTest):
+class TestJavaScript(SimpleTestCase):
     def test_javascript_create_basic_expressions(self):
         self.assertEqual(to_js_expr("1 + 2"), "(1 + 2)")
         self.assertEqual(to_js_expr("1 and 2"), "!!(1 && 2)")

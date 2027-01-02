@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from django.core.cache import cache
 from django.db import connection
@@ -66,6 +66,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_destina
     DestinationConnectLinkQuerySerializer,
     ExternalDataDestinationViewSet,
 )
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import WAREHOUSE_SOURCES_PAUSED_FLAG
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 DESTINATION_VIEWS = "products.warehouse_sources.backend.presentation.views.external_data_destination"
@@ -85,7 +86,7 @@ def _destination_test(step_count: int) -> DestinationTest:
 
 
 def _step_results(*statuses: str):
-    def run_step(team_id: int, *, destination_type: str, config, integration_id: int | None, step: int):
+    def run_step(*, destination_type: str, config, step: int):
         status = statuses[step] if step < len(statuses) else "Passed"
         message = None if status == "Passed" else f"Step {step} said no"
         return DestinationTestStep(
@@ -110,9 +111,11 @@ class DestinationAPITestBase(APIBaseTest):
         )
         self.check_motherduck = motherduck_check_patcher.start()
         self.addCleanup(motherduck_check_patcher.stop)
+        # The patch replaces the module-wide function, so it must leave the source-type pause off.
         flag_patcher = patch(
             "products.warehouse_sources.backend.temporal.data_imports.destinations.enablement.posthoganalytics.feature_enabled",
             return_value=True,
+            side_effect=lambda flag, *_, **__: False if flag == WAREHOUSE_SOURCES_PAUSED_FLAG else DEFAULT,
         )
         self.type_flag = flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
@@ -120,7 +123,10 @@ class DestinationAPITestBase(APIBaseTest):
         describe_patcher = patch(f"{facade}.describe_destination_test", return_value=_destination_test(1))
         self.describe_test = describe_patcher.start()
         self.addCleanup(describe_patcher.stop)
-        run_patcher = patch(f"{facade}.run_destination_test_step", side_effect=_step_results("Passed"))
+        resolve_patcher = patch(f"{facade}.resolve_destination_test_config", return_value={"resolved": True})
+        self.resolve_test_config = resolve_patcher.start()
+        self.addCleanup(resolve_patcher.stop)
+        run_patcher = patch(f"{facade}.execute_destination_test_step", side_effect=_step_results("Passed"))
         self.run_test_step = run_patcher.start()
         self.addCleanup(run_patcher.stop)
         table_patcher = patch(
@@ -347,14 +353,11 @@ class TestExternalDataDestinationAPI(DestinationAPITestBase):
 
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         self.describe_test.assert_called_once_with(expected_test)
+        self.resolve_test_config.assert_called_once_with(
+            self.team.pk, destination_type=expected_test, config=expected_config, integration_id=integration.pk
+        )
         assert [call.kwargs for call in self.run_test_step.call_args_list] == [
-            {
-                "destination_type": expected_test,
-                "config": expected_config,
-                "integration_id": integration.pk,
-                "step": step,
-            }
-            for step in range(2)
+            {"destination_type": expected_test, "config": {"resolved": True}, "step": step} for step in range(2)
         ]
         self.check_connection.assert_not_called()
 

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.core.management import call_command
 
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.user import User
 
@@ -231,6 +232,25 @@ class TestArchive(_BackfillTestCase):
         fetch = OrganizationEnrichmentFetch.objects.get(organization=record.organization, is_recheck=True)
         assert fetch.provider == "harmonic"
         assert fetch.payload == {"companyFound": False, "enrichmentUrn": "urn:harmonic:enrichment:miss"}
+
+    def test_a_shed_call_is_counted_and_not_reported_as_an_error(self):
+        record = self._org(email="a@acme.com", data={})
+        provider_cls = _mock_provider([HarmonicEgressBudgetExhausted("degrading")])
+        out = StringIO()
+
+        with (
+            patch(f"{_COMMAND_MODULE}.HarmonicEnrichmentProvider", provider_cls),
+            patch(f"{_COMMAND_MODULE}.get_client", return_value=MagicMock()),
+            patch(f"{_COMMAND_MODULE}.capture_exception") as capture_mock,
+        ):
+            call_command("backfill_harmonic_ownership", sleep=0, stdout=out)
+
+        assert "shed 1" in out.getvalue()
+        assert "fetch_failures 0" in out.getvalue()
+        capture_mock.assert_not_called()
+        assert not OrganizationEnrichmentFetch.objects.filter(
+            organization=record.organization, is_recheck=True
+        ).exists()
 
     def test_a_fetch_failure_archives_nothing(self):
         record = self._org(email="a@acme.com", data={})

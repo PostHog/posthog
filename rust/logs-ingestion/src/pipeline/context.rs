@@ -5,7 +5,7 @@ use ingestion_framework_node_port::{Headers, KafkaMessage, OutputMessage};
 use metrics::counter;
 
 use crate::internal_logs::InternalLogsVerifier;
-use crate::metric_rules::{MetricRuleSource, MetricSeriesAdmission};
+use crate::metric_rules::{MetricRuleSource, MetricRulesEmission, MetricSeriesAdmission};
 use crate::normalize::LogsSettings;
 use crate::property_filter::coerce::{js_parse_int, js_trim};
 use crate::rate_limiter::{Clock, LogsRateLimiter};
@@ -146,6 +146,7 @@ pub struct LogsPipelineContext {
     pub sampling_service: Arc<LogsSamplingService>,
     pub internal_logs_verifier: InternalLogsVerifier,
     pub metric_series_admission: Mutex<MetricSeriesAdmission>,
+    pub metric_rules_emission: Arc<MetricRulesEmission>,
 }
 
 impl LogsPipelineContext {

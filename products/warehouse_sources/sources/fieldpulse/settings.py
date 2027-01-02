@@ -20,6 +20,8 @@ ENDPOINTS = {
     "timesheets": "timesheets",
     "teams": "teams",
     "items": "items",
+    "purchase_orders": "purchase-orders",
+    "comments": "comments",
 }
 INCREMENTAL_ENDPOINTS = ("customers", "jobs", "estimates", "invoices", "payments", "projects")
 INCREMENTAL_FIELDS = {name: [incremental_field("updated_at")] for name in INCREMENTAL_ENDPOINTS}

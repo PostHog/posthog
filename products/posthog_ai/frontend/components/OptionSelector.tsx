@@ -225,6 +225,7 @@ export function OptionSelector({
                 )}
             </div>
             {(allowCustom || footerOpen) && (
+                // oxlint-disable-next-line react-doctor/no-tailwind-layout-transition
                 <CollapsiblePrimitiveContent className="transition-[height,opacity] duration-150 ease-out opacity-100 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0 motion-reduce:transition-none">
                     <div
                         className={cn('flex items-center justify-between gap-2 pt-3.5', {

@@ -25,6 +25,8 @@ from posthog.hogql.database.models import (
 from posthog.hogql.database.s3_table import DataWarehouseTable, S3Table
 from posthog.hogql.database.schema.events import EVENTS_TABLE_TYPES, EventsTable
 from posthog.hogql.database.schema.flag_evaluations import FlagEvaluationsTable, flag_evaluations_coverage_start
+from posthog.hogql.database.schema.groups import RawGroupsTable
+from posthog.hogql.database.schema.persons import RawPersonsTable
 from posthog.hogql.database.schema.util.where_clause_extractor import (
     extract_uuid_constants,
     get_events_session_id_table_type,
@@ -876,7 +878,30 @@ class ClickHousePrinter(BasePrinter):
     def visit_property_access(self, node: ast.PropertyAccess) -> str:
         first_key = node.keys[0] if node.keys else None
         with self._without_json_drop_keys(self._unmasked_key_read_type(node.expr, first_key)):
+            if self._is_lazy_string_json(node.expr.type):
+                return self._unescaped_json_read(self.visit(node.expr), self._json_property_args(node.keys))
             return super().visit_property_access(node)
+
+    def _is_lazy_string_json(self, field_type: ast.Type | None) -> bool:
+        r"""True when the read lands on a `persons` / `groups` raw JSON blob.
+
+        Those blobs are stored as `String`, so the read goes through the print-time `JSONExtractRaw` + quote-trim
+        shape, which strips the surrounding quotes but leaves JSON escapes (`\"`, `\\`, `\n`, `\u00e9`) in the
+        value. The native JSON document tables decode them, so a property read here has to decode them too, or
+        `properties.key` and `JSONExtractString(properties, 'key')` disagree on any value that contains an escape.
+        """
+        if not isinstance(field_type, ast.FieldType):
+            return False
+        if not isinstance(field_type.resolve_database_field(self.context), StringJSONDatabaseField):
+            return False
+        table_type = field_type.table_type
+        while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType, ast.VirtualTableType)):
+            table_type = table_type.table_type
+        return isinstance(table_type, ast.TableType) and isinstance(table_type.table, (RawPersonsTable, RawGroupsTable))
+
+    def _unescaped_json_read(self, field_sql: str, args: list[str]) -> str:
+        raw = f"JSONExtractRaw({field_sql}, {', '.join(args)})"
+        return f"JSONExtractString(nullIf(nullIf({raw}, ''), 'null'))"
 
     def _unmasked_key_read_type(self, document: ast.Expr, first_key: object) -> ast.FieldType | None:
         """The blob that a read of `first_key` may print without JSONDropKeysPool, or None to keep the mask.
@@ -1385,7 +1410,9 @@ class ClickHousePrinter(BasePrinter):
         if not table_type.table.primary_key:
             return None
 
-        return build_access_control_guard(table_type.table, node_type, self.context)
+        # `FROM t AS x(a, b)` can give the access-control id column's name to another column. Resolve the guard
+        # against the original columns, as the team guard does.
+        return build_access_control_guard(table_type.table, _table_filter_type(node_type), self.context)
 
     def _events_retention_floor(
         self,
@@ -1667,6 +1694,9 @@ class ClickHousePrinter(BasePrinter):
         # correctly, rather than re-resolving against the original struct column.
         if type.joined_subquery is not None and type.joined_subquery_field_name is not None:
             return super().visit_property_type(type)
+
+        if self._is_lazy_string_json(type.field_type):
+            return self._unescaped_json_read(self.visit(type.field_type), self._json_property_args(type.chain))
 
         # Struct columns (e.g. Parquet structs from the data warehouse) are backed by a ClickHouse
         # Tuple, not a JSON string. Emit chained tupleElement() calls instead of JSONExtractRaw(),

@@ -35,10 +35,11 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
-from products.metrics.backend.dashboard_import.promql_text import Token, tokenize
+from products.metrics.backend.dashboard_import.promql_text import Token, _significant, tokenize
 from products.metrics.backend.facade.contracts import MAX_PROMQL_LENGTH
 from products.metrics.backend.facade.enums import AttributeScope, PrecomputedMetricKind
 from products.metrics.backend.metric_query_runner import (
+    _INTERVAL_LADDER,
     _QUERY_SETTINGS,
     _align_to_interval,
     _interval_step,
@@ -64,6 +65,7 @@ from products.metrics.backend.precompute.store import (
     read_entries,
 )
 from products.metrics.backend.promql import fill_range_variables
+from products.metrics.backend.query_interval import _DURATION_INTERVALS
 
 HOUR = dt.timedelta(hours=1)
 DELTA_HISTOGRAM_BUCKET = dt.timedelta(hours=6)
@@ -192,6 +194,52 @@ def parse_duration(text: str) -> dt.timedelta | None:
         int(amount) * (_DURATION_UNITS[unit] // _MILLISECOND) for amount, unit in _DURATION.findall(text)
     )
     return dt.timedelta(milliseconds=milliseconds) if milliseconds <= _MAX_WINDOW // _MILLISECOND else None
+
+
+def step_skips_samples_hint(
+    expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None
+) -> str | None:
+    tokens = _significant(tokenize(expr))
+    ranges: list[tuple[dt.timedelta, str]] = []
+    opened: int | None = None
+    # One pass, and no hint on nested or unmatched brackets (such as escaped MetricsQL names), so a
+    # bracket-heavy expression costs linear time after its query has left the concurrency slot.
+    for index, token in enumerate(tokens):
+        if token.kind != "punct" or token.text not in ("[", "]"):
+            continue
+        if token.text == "[":
+            if opened is not None:
+                return None
+            opened = index
+            continue
+        if opened is None:
+            return None
+        inner = "".join(t.text for t in tokens[opened + 1 : index])
+        opened = None
+        # A subquery sets its own step, so the query step says nothing about the ranges inside it.
+        if ":" in inner:
+            return None
+        after = [t.text for t in tokens[index + 1 : index + 5]]
+        # An @ modifier pins the range to one time, so a finer step reads no new samples.
+        if after[:1] == ["@"] or (after[:1] == ["offset"] and "@" in after[2:4]):
+            continue
+        if (duration := parse_duration(inner)) is not None:
+            ranges.append((duration, inner))
+    if opened is not None or not ranges:
+        return None
+    smallest, range_text = min(ranges)
+    resolved = _resolve_interval(date_from, date_to, interval)
+    if smallest >= _interval_step(resolved):
+        return None
+    step_text = next(text for text, name in _DURATION_INTERVALS.items() if name == resolved)
+    fitting = [name for name, width, _ in _INTERVAL_LADDER if width <= smallest]
+    # The window can be too wide for a finer interval, which then coarsens back to this step.
+    finer = fitting[-1] if fitting and _resolve_interval(date_from, date_to, fitting[-1]) == fitting[-1] else None
+    fix = f"Set interval to {finer}, or widen" if finer else "Widen"
+    return (
+        f"The step is {step_text}, wider than the [{range_text}] range in the expression, so the samples between "
+        f"ranges are skipped. {fix} the range to [{step_text}] or more."
+    )
 
 
 def _labels(parser: _Parser) -> tuple[str, ...]:
@@ -341,7 +389,6 @@ def _histogram_quantile(parser: _Parser) -> PromQLLeafQuery:
 
 def parse_promql(text: str) -> PromQLLeafQuery | str:
     """The planned shape of a query, or why it runs raw."""
-    # The tokenizer is quadratic on some malformed strings, so bound the text before it runs.
     if len(text) > MAX_PROMQL_LENGTH:
         return "the PromQL query is too long to precompute"
     parser = _Parser(text)

@@ -66,6 +66,35 @@ class TestPagination:
         assert result.rows == [{"id": "1"}, {"id": "2"}]
         assert result.saved_states == [ChartHopResumeConfig(from_token="1", start_date=None)]
 
+    @parameterized.expand(
+        [
+            ("comp_reviews", "comp_reviews", "from"),
+            ("stock_grants", "stock_grants", "from"),
+            # The goal list names its cursor param ``fromId``; ``from`` is ignored there.
+            ("goals", "goals", "fromId"),
+        ]
+    )
+    def test_next_token_resent_under_the_endpoint_cursor_param(
+        self, _name: str, endpoint: str, cursor_param: str
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [_response([{"id": "a"}], next_token="a"), _response([{"id": "b"}], next_token="b"), _response([])],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["a", "b"]
+        assert result.params(cursor_param) == [None, "a", "b"]
+        other_param = "from" if cursor_param == "fromId" else "fromId"
+        assert result.params(other_param) == [None, None, None]
+
+    def test_goals_resume_from_saved_cursor_under_from_id(self) -> None:
+        result = _driver().run("goals", [_response([{"id": "9"}])], resume_state=ChartHopResumeConfig(from_token="8"))
+
+        assert result.raised is None
+        assert result.requests[0].param("fromId") == "8"
+        assert result.requests[0].param("from") is None
+
     def test_resumes_from_saved_cursor_and_start_date(self) -> None:
         result = _driver().run(
             "changes",
@@ -123,6 +152,10 @@ class TestPagination:
             # compensation-history does accept a startDate filter, but only serves descending
             # rows, so it stays full refresh — a watermark must never reach the request.
             ("compensation_history", "compensation_history"),
+            # stockgrant's fromDate filters on the grant date, not on when the grant was entered.
+            ("stock_grants", "stock_grants"),
+            ("comp_reviews", "comp_reviews"),
+            ("goals", "goals"),
         ]
     )
     def test_full_refresh_endpoint_never_sends_date_filter(self, _name: str, endpoint: str) -> None:
@@ -155,6 +188,9 @@ class TestPagination:
             ("time_off_policies", "time_off_policies", "/v1/org/org-1/timeoff/policy"),
             ("comp_bands", "comp_bands", "/v1/org/org-1/band"),
             ("compensation_history", "compensation_history", "/v1/org/org-1/change/compensation-history"),
+            ("comp_reviews", "comp_reviews", "/v1/org/org-1/comp-review"),
+            ("stock_grants", "stock_grants", "/v1/org/org-1/stockgrant"),
+            ("goals", "goals", "/v1/org/org-1/goal"),
         ]
     )
     def test_endpoints_without_a_v2_path_stay_on_v1_under_the_v2_pin(

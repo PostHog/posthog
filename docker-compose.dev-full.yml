@@ -14,7 +14,7 @@ services:
             file: docker-compose.base.yml
             service: proxy
         ports:
-            - 8010:8000
+            - '127.0.0.1:8010:8000'
         depends_on:
             - replay-capture
             - capture
@@ -78,16 +78,28 @@ services:
         depends_on:
             - zookeeper
 
+    objectstorage-guard:
+        extends:
+            file: docker-compose.base.yml
+            service: objectstorage-guard
+        # Loopback only: the dev keys are public, so any client that reaches the port can
+        # read and write the store. Containers use objectstorage:19000.
+        ports:
+            - '127.0.0.1:19000:19000'
+
     objectstorage:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
-        ports:
-            - '19000:19000'
+        depends_on:
+            - objectstorage-guard
+        environment:
+            OBJECT_STORAGE_READY_FILE: /objectstorage-status/ready
         # Named volume from the SeaweedFS swap; the old MinIO volume is left in place
         # because SeaweedFS cannot read its on-disk format.
         volumes:
             - objectstorage-data:/data
+            - objectstorage-status:/objectstorage-status
 
     maildev:
         extends:
@@ -316,3 +328,4 @@ volumes:
     postgres-15-data:
     redpanda-data:
     objectstorage-data:
+    objectstorage-status:

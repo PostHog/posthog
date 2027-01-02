@@ -77,6 +77,33 @@ class TestShortioSource:
         assert result.committed_states
         assert result.completed_state is None
 
+    def test_tags_paginate_each_domain(self) -> None:
+        result = _driver().run(
+            "tags",
+            [
+                ScriptedResponse(json=[{"id": 1}, {"id": 2}]),
+                ScriptedResponse(json={"tags": [{"name": "campaign", "count": 4}], "nextPageToken": "page-2"}),
+                ScriptedResponse(json={"tags": [{"name": "launch", "count": 1}], "nextPageToken": None}),
+                ScriptedResponse(json={"tags": [{"name": "campaign", "count": 2}], "nextPageToken": None}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [request.path for request in result.requests] == [
+            "/api/domains",
+            "/tags/1",
+            "/tags/1",
+            "/tags/2",
+        ]
+        assert result.params("pageToken") == [None, None, "page-2", None]
+        assert result.params("limit") == [None, "300", "300", "300"]
+        # The same tag name on two domains must stay two rows.
+        assert result.rows == [
+            {"domain_id": 1, "name": "campaign", "count": 4},
+            {"domain_id": 1, "name": "launch", "count": 1},
+            {"domain_id": 2, "name": "campaign", "count": 2},
+        ]
+
     def test_links_resume_child_page(self) -> None:
         result = _driver().run(
             "links",

@@ -23,6 +23,7 @@ from posthog.schema import DateRange, MetricsDashboardVariable, MetricsDashboard
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.database.schema.metrics import HOGQL_MAX_BYTES_TO_READ_FOR_METRICS_USER_QUERIES
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
@@ -31,6 +32,7 @@ from posthog.clickhouse.client.connection import Workload
 from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.utils.parallel import run_in_parallel_threads
 from posthog.models import Team, User
+from posthog.models.instance_setting import get_instance_setting
 from posthog.scopes.catalog import APIScopeObject
 
 from products.error_tracking.backend.facade.api import list_latest_spike_events
@@ -127,6 +129,7 @@ from products.metrics.backend.precompute.promql_plan import (
     plan_promql,
     read_promql_entries,
     read_raw_tail_entries,
+    step_skips_samples_hint,
 )
 from products.metrics.backend.precompute.store import TooManySeriesError, TooManyStoredPointsError, merge_entries
 from products.metrics.backend.prometheus_usage import report_prometheus_api_usage as _report_prometheus_api_usage
@@ -775,6 +778,11 @@ def run_promql_query(
     ]
 
 
+def promql_step_hint(*, expr: str, date_from: dt.datetime, date_to: dt.datetime, interval: str | None) -> str | None:
+    """Explain the samples a PromQL range query skips when its step is wider than a range in the expression."""
+    return step_skips_samples_hint(expr, date_from, date_to, interval)
+
+
 # An instant builder query reads 5-minute buckets unless told otherwise: every series scraped at least once
 # every 5 minutes has a sample in each one, as with PromQL's 5-minute lookback.
 DEFAULT_INSTANT_INTERVAL = "minute_5"
@@ -878,38 +886,44 @@ def list_metric_names(
     searches are not. Behind the derived series flag, the derived metrics the
     team can query follow the ingested names, within `limit`.
     """
-    if names:
-        derived_names = [name for name in names if _is_derived_metric_name(name)]
-        ingested_names = [name for name in names if not _is_derived_metric_name(name)]
-        ingested = (
-            MetricNamesQueryRunner(team=team, services=services, names=ingested_names, limit=len(ingested_names)).run()
-            if ingested_names
-            else []
+    # Without the scope, each HogQL query below builds the team's whole catalog again.
+    with sharing_databases(
+        SharedDatabases(enabled=lambda: bool(get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED")))
+    ):
+        if names:
+            derived_names = [name for name in names if _is_derived_metric_name(name)]
+            ingested_names = [name for name in names if not _is_derived_metric_name(name)]
+            ingested = (
+                MetricNamesQueryRunner(
+                    team=team, services=services, names=ingested_names, limit=len(ingested_names)
+                ).run()
+                if ingested_names
+                else []
+            )
+            if not derived_names or not derived_metrics_enabled(team):
+                return ingested
+            available = {metric.name for metric in list_derived_metric_names(team)}
+            return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
+        ingested = cached_metric_names(
+            team=team,
+            search=search,
+            limit=limit,
+            services=services,
+            match=match,
+            include_sparklines=include_sparklines,
+            include_first_seen=include_first_seen,
+            include_series_stats=include_series_stats,
         )
-        if not derived_names or not derived_metrics_enabled(team):
+        if fold_histograms:
+            ingested = fold_classic_histograms(ingested)
+        if not derived_metrics_enabled(team):
             return ingested
-        available = {metric.name for metric in list_derived_metric_names(team)}
-        return [*ingested, *(_derived_name_row(get_derived_metric(n)) for n in derived_names if n in available)]
-    ingested = cached_metric_names(
-        team=team,
-        search=search,
-        limit=limit,
-        services=services,
-        match=match,
-        include_sparklines=include_sparklines,
-        include_first_seen=include_first_seen,
-        include_series_stats=include_series_stats,
-    )
-    if fold_histograms:
-        ingested = fold_classic_histograms(ingested)
-    if not derived_metrics_enabled(team):
-        return ingested
-    derived = [
-        _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
-        for metric in list_derived_metric_names(team)
-        if name_matches(metric.name, search, match)
-    ]
-    return [*ingested, *derived][:limit]
+        derived = [
+            _derived_name_row(metric, include_first_seen=include_first_seen, include_series_stats=include_series_stats)
+            for metric in list_derived_metric_names(team)
+            if name_matches(metric.name, search, match)
+        ]
+        return [*ingested, *derived][:limit]
 
 
 def _derived_name_row(

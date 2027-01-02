@@ -91,6 +91,7 @@ function hasTransparency(context: CanvasRenderingContext2D, width: number, heigh
 
 // An image element reports its size once loaded, before the browser decodes its pixels.
 async function readPixelCount(image: File): Promise<number> {
+    // oxlint-disable-next-line react-doctor/no-create-object-url-without-revoke
     const url = URL.createObjectURL(image)
     try {
         return await new Promise<number>((resolve, reject) => {

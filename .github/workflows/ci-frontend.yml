@@ -113,6 +113,8 @@ jobs:
             replay_shared: >-
                 ${{ (steps.filter.outputs.replay_shared || 'true') == 'true' }}
             complexity_files: ${{ steps.filter.outputs.complexity_files }}
+            react_doctor_files: ${{ steps.filter.outputs.react_doctor_files }}
+            react_doctor_config: ${{ steps.filter.outputs.react_doctor_config }}
             # Consumed as a file list by the markdown lint step, which narrows a pull request's
             # scan to the files it changes instead of all 2018 in the repository.
             markdown_files: ${{ steps.filter.outputs.markdown_files }}
@@ -239,6 +241,12 @@ jobs:
                           - 'ee/**/*.tsx'
                           - 'products/**/*.ts'
                           - 'products/**/*.tsx'
+                      # Consumed as a file list (react_doctor_files) by the React Doctor check.
+                      # Deleted files are left out because oxlint fails on a path that is gone.
+                      react_doctor:
+                          - added|modified|renamed: ['frontend/src/**/*.{ts,tsx}', 'products/*/frontend/**/*.{ts,tsx}']
+                      react_doctor_config:
+                          - '.oxlintrc.react-doctor.json'
                       frontend:
                         - *markdown_format_inputs
                         - *yaml_format_inputs
@@ -273,6 +281,7 @@ jobs:
                         - .github/workflows/ci-frontend.yml
                         # various JS config files
                         - .oxlintrc.json
+                        - .oxlintrc.react-doctor.json
                         - .oxfmtrc*
                         - babel.config.js
                         - package.json
@@ -320,6 +329,7 @@ jobs:
                         - 'docs/**/*.tsx'
                         - .github/workflows/ci-frontend.yml
                         - .oxlintrc.json
+                        - .oxlintrc.react-doctor.json
                         - .oxfmtrc*
                         - babel.config.js
                         - package.json
@@ -646,6 +656,28 @@ jobs:
                             echo "Linting every markdown file"
                             pnpm exec markdownlint-cli2 --config "$config" "**/*.{md,mdx}"
                         fi
+
+            # React Doctor runs in its own oxlint call because, as a JS plugin, it makes oxlint much
+            # slower per file. The repository-wide oxlint step above stays without it.
+            # Every rule it enables reads one file and passes on the whole tree, so checking the
+            # files a pull request changes is enough, unless the rule list itself changes.
+            # Test and story files are excluded in the config, so a list holding only those is
+            # not an error.
+            - name: Check changed frontend files with React Doctor
+              if: github.event_name == 'pull_request' && (needs.changes.outputs.react_doctor_files != '' || needs.changes.outputs.react_doctor_config == 'true')
+              env:
+                  CHANGED_FILES: ${{ needs.changes.outputs.react_doctor_files }}
+                  CONFIG_CHANGED: ${{ needs.changes.outputs.react_doctor_config }}
+              run: |
+                  config=.oxlintrc.react-doctor.json
+                  if [ "$CONFIG_CHANGED" = "true" ]; then
+                      git ls-files -z -- ':(glob)frontend/src/**/*.ts' ':(glob)frontend/src/**/*.tsx' \
+                          ':(glob)products/*/frontend/**/*.ts' ':(glob)products/*/frontend/**/*.tsx' \
+                          | xargs -0 -r pnpm exec oxlint -c "$config" --no-error-on-unmatched-pattern
+                  else
+                      # xargs re-parses paths-filter's escape format, keeping escaped paths whole.
+                      printf '%s' "$CHANGED_FILES" | xargs -r pnpm exec oxlint -c "$config" --no-error-on-unmatched-pattern
+                  fi
 
             # Oxlint has no cyclomatic complexity rule. Warn-only while the backlog
             # settles: findings annotate the diff and land in the shared CI report

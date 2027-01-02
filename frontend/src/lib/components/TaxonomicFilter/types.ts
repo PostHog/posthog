@@ -472,6 +472,7 @@ export interface ListStorage {
     // Wall-clock duration of the remote fetch that produced this page, in ms.
     // Only set for server-backed loads; absent for local/empty storage.
     loadDurationMs?: number
+    cacheHit?: boolean
 }
 
 export interface LoaderOptions {

@@ -7,6 +7,9 @@ questions. `in_scope` must clear `UNTAGGED_QUESTION_MIN_PROBABILITY` and `answer
 instructions change what the first question picks up, so `CHANNEL_CONTEXT_CASES` pair a
 message with instructions. The other cases have none.
 
+The activity labels each tagged person as `<@U…|name>` before the call, so the cases that tag
+someone use that form. A message that tags another app never reaches the model.
+
 Nobody asked PostHog anything, so `no_unasked_answer` is the number to watch: a wrong answer
 interrupts a conversation in public. A missed question costs the author one @PostHog.
 
@@ -120,6 +123,12 @@ ANSWERABLE_CASES = [
         prompt="has churn gone up since we shortened the free trial?",
         expected=_answerable(True),
     ),
+    # A teammate is tagged, but PostHog holds the answer.
+    BaseEvalCase(
+        name="data_question_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> how many people signed up last week?",
+        expected=_answerable(True),
+    ),
     BaseEvalCase(
         name="question_in_czech",
         prompt="kolik lidí se včera zaregistrovalo?",
@@ -212,6 +221,16 @@ LEAVE_ALONE_CASES = [
     BaseEvalCase(
         name="question_for_a_named_person",
         prompt="Sam, what did you think of the demo yesterday?",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="request_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> can you review my PR when you have a minute?",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="opinion_question_to_a_tagged_teammate",
+        prompt="<@U0EXAMPLE01|sam> what did you think of the demo yesterday?",
         expected=_answerable(False),
     ),
     BaseEvalCase(

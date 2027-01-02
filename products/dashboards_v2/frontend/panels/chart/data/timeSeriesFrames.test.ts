@@ -1,5 +1,11 @@
 import type { DataFrame } from '../../../query/queryTypes'
-import { MAX_REMEMBERED_COLORS, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
+import {
+    MAX_REMEMBERED_COLORS,
+    runningTotals,
+    stableSeriesColors,
+    timeSeriesFromFrames,
+    yAxisFor,
+} from './timeSeriesFrames'
 
 const frame = (
     name: string,
@@ -208,5 +214,18 @@ describe('yAxisFor', () => {
 
         expect(bytes.tickFormatter?.(2048)).toBe('2 KiB')
         expect(ratio.tickFormatter?.(0.5)).toBe('50%')
+    })
+})
+
+describe('runningTotals', () => {
+    it('adds up in time order when the rows come newest first', () => {
+        const frame: DataFrame = {
+            fields: [
+                { name: 'time', type: 'time', values: ['2026-11-02', '2026-11-01'] },
+                { name: 'value', type: 'number', values: [20, 10] },
+            ],
+        }
+
+        expect(runningTotals([frame])[0].fields[1].values).toEqual([30, 10])
     })
 })

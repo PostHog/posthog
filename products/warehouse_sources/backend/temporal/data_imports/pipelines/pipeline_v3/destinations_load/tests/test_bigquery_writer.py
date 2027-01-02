@@ -294,6 +294,44 @@ class TestConfigValidation:
         with pytest.raises(DestinationConfigurationError, match="Enable billing"):
             await writer.prepare_run(_ctx())
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message",
+        [
+            # As the query poll raises it, with the request line in front.
+            "403 GET https://bigquery.googleapis.com/bigquery/v2/projects/proj/queries/job-1?maxResults=0: "
+            "Custom quota exceeded: Your usage exceeded the custom quota for QueryUsagePerUserPerDay, which is "
+            "set by your administrator.",
+            "403 Custom quota exceeded: Your usage exceeded the custom quota for QueryUsagePerDay, which is set "
+            "by your administrator.",
+        ],
+        ids=["query_poll", "bare"],
+    )
+    async def test_an_exhausted_custom_query_quota_is_a_configuration_error(self, message: str) -> None:
+        client = FakeBigQueryClient()
+        client.create_dataset = MagicMock(side_effect=Forbidden(message))  # type: ignore[method-assign]
+        writer = LocalBigQueryWriter(_ctx(), client)
+
+        with pytest.raises(DestinationConfigurationError, match="custom daily BigQuery query quota"):
+            await writer.prepare_run(_ctx())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "403 Quota exceeded: Your table exceeded quota for table update operations.; reason: quotaExceeded",
+            "403 Exceeded rate limits: too many api requests per user per method.; reason: rateLimitExceeded",
+        ],
+        ids=["table_operations_quota", "rate_limit"],
+    )
+    async def test_a_quota_or_rate_limit_that_recovers_on_its_own_stays_retryable(self, message: str) -> None:
+        client = FakeBigQueryClient()
+        client.create_dataset = MagicMock(side_effect=Forbidden(message))  # type: ignore[method-assign]
+        writer = LocalBigQueryWriter(_ctx(), client)
+
+        with pytest.raises(Forbidden):
+            await writer.prepare_run(_ctx())
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(

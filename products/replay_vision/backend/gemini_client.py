@@ -12,11 +12,15 @@ from pydantic import BaseModel, ValidationError
 
 from posthog.llm.gateway_client import GatewayNotConfiguredError, ai_gateway_headers, build_gemini_client
 
+from products.replay_vision.backend.models.replay_scanner import ScannerModel
+
 AI_PRODUCT = "replay_vision"
 
 # The models Replay Vision's own helper calls use; the model that watches a recording is the scanner's own choice.
-FAST_TEXT_MODEL = "gemini-3.5-flash-lite"
-REASONING_TEXT_MODEL = "gemini-3.8-flash"
+FAST_TEXT_MODEL = ScannerModel.GEMINI_3_5_FLASH_LITE.value
+REASONING_TEXT_MODEL = ScannerModel.GEMINI_3_8_FLASH.value
+# The self-hosted decision model behind the PII check and search reranking; it bills no credits.
+DECISION_MODEL = "posthog/hogference/jeeves-0.1"
 
 OutputFailure = Literal["output_truncated", "empty_response", "invalid_response"]
 

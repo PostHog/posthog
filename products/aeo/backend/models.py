@@ -175,7 +175,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
     )
 
     engine = models.CharField(
-        max_length=64, help_text="Answer engine: claude-web-search, openai-web-search, exa-answer."
+        max_length=64,
+        help_text=(
+            "Answer engine: claude-web-search or openai-web-search. "
+            "Older rows may hold exa-answer or perplexity-web-search."
+        ),
     )
     model = models.CharField(max_length=128, help_text="Engine model that answered.")
     # db_default so existing rows read as web-search checks without a table rewrite.
@@ -264,17 +268,23 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
         max_length=16,
         null=True,
         blank=True,
-        help_text="Sentiment of the sentences that name the brand: positive, neutral or negative. Null until scored, and when the answer never names the brand.",
+        help_text="Sentiment of the sentences about the brand: positive, neutral or negative. An answer that both praises and criticizes the brand is positive. Null until scored, and when the answer never names the brand.",
     )
     brand_sentiment_score = models.FloatField(
         null=True,
         blank=True,
-        help_text="Classifier confidence (0-1) in `brand_sentiment`, averaged over the brand sentences.",
+        help_text="Model confidence (0-1) behind `brand_sentiment`: the strongest positive or negative sentence, or the mean neutral probability.",
     )
     brand_sentiment_sentences = models.JSONField(
         null=True,
         blank=True,
         help_text="The scored sentences behind `brand_sentiment`: a list of {start, end, label, score}, where start and end are offsets into `answer_text` in Unicode code points. Null until scored, and on checks scored before the sentences were stored.",
+    )
+    brand_sentiment_labeler = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="The labeler version that wrote `brand_sentiment`. The sentiment run scores a check again when it differs from the current one. Null on checks scored before versions were stored.",
     )
 
     cost_usd = models.FloatField(null=True, blank=True, help_text="Engine-reported cost, where the engine reports one.")
@@ -636,12 +646,18 @@ class AEOCheckBrand(TeamScopedRootMixin, UUIDModel):
         max_length=16,
         null=True,
         blank=True,
-        help_text="Sentiment of the answer's sentences that name this brand: positive, neutral or negative, or 'unscorable' when no sentence holds its stored mentions. Null until scored, for brands the answer only cites, and for the own brand, whose sentiment is on the check.",
+        help_text="Sentiment of the answer's sentences that name this brand: positive, neutral or negative (an answer that both praises and criticizes it is positive), or 'unscorable' when no sentence holds its stored mentions. Null until scored, for brands the answer only cites, and for the own brand, whose sentiment is on the check.",
     )
     sentiment_score = models.FloatField(
         null=True,
         blank=True,
-        help_text="Classifier confidence (0-1) in `sentiment`, averaged over the brand's sentences.",
+        help_text="Model confidence (0-1) behind `sentiment`: the strongest positive or negative sentence, or the mean neutral probability.",
+    )
+    sentiment_labeler = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="The labeler version that wrote `sentiment`. The sentiment run scores a row again when it differs from the current one. Null on rows scored before versions were stored.",
     )
 
     class Meta:

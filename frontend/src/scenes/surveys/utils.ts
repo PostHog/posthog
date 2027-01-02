@@ -499,11 +499,13 @@ export function createAnswerFilterHogQLExpression(
 
         // split the string '$survey_response_' and take the last part, as that's the question id
         const questionId = filter.key.split(`${SurveyEventProperties.SURVEY_RESPONSE}_`).at(-1)
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const question = survey.questions.find((question) => question.id === questionId)
         if (!questionId || !question) {
             continue
         }
 
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const questionIndex = survey.questions.findIndex((question) => question.id === questionId)
 
         // Create the condition for this filter

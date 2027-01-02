@@ -745,6 +745,8 @@ A Button or menu item that only needs a text tooltip takes the `tooltip` prop, a
 </Tooltip>
 ```
 
+When the trigger sits inside an element in the browser's top layer, such as a fullscreen element or an open popover, pass that element as `container` on `TooltipContent`. A tooltip rendered at the page root is hidden behind it.
+
 To keep a tooltip beside the pointer as it moves along a long target, such as a resize handle, pass `trackCursorAxis` on `Tooltip`. Such a tooltip takes no hover and no clicks by default: it sits under the pointer, so a press or a release would otherwise land on it. Pass `disableHoverablePopup={false}` only if it must stay open while hovered.
 
 For a row of icon buttons, share one tooltip across them so it slides from trigger to trigger instead of closing and reopening. Create a handle with `createTooltipHandle`, pass it and a `payload` to each `TooltipTrigger`, and render one `Tooltip` with the same handle that reads the payload:

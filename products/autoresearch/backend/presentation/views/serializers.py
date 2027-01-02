@@ -2384,7 +2384,8 @@ def _limit_source_field(limit: str) -> serializers.ChoiceField:
         choices=LIMIT_SOURCE_CHOICES,
         help_text=(
             f"Where {limit} comes from. project: an override for this project. default: the fleet-wide default. "
-            "code: the built-in default, because no override is set or no override was readable."
+            "code: the built-in default, because no override is set or no override was readable. "
+            "project_setting: the training spend cap this project chose, below the staff ceiling."
         ),
     )
 
@@ -2422,6 +2423,12 @@ class ProjectLimitsSerializer(DataclassSerializer):
             "training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off."
         )
     )
+    training_spend_ceiling_usd_per_month = serializers.IntegerField(
+        help_text=(
+            "The most the project can set max_training_spend_usd_per_month to, in whole US dollars. "
+            "Only staff can change it."
+        )
+    )
     training_spend_usd = serializers.FloatField(
         help_text=(
             "Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar "
@@ -2446,6 +2453,7 @@ class ProjectLimitsSerializer(DataclassSerializer):
             "max_live_pipelines",
             "live_pipelines",
             "max_training_spend_usd_per_month",
+            "training_spend_ceiling_usd_per_month",
             "training_spend_usd",
             "training_spend_resets_at",
             "max_training_runs_per_day_source",
@@ -2453,6 +2461,28 @@ class ProjectLimitsSerializer(DataclassSerializer):
             "max_live_pipelines_source",
             "max_training_spend_usd_per_month_source",
         ]
+
+
+class ProjectLimitsUpdateSerializer(serializers.Serializer):
+    max_training_spend_usd_per_month = serializers.IntegerField(
+        min_value=0,
+        allow_null=True,
+        help_text=(
+            "The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: "
+            "at the budget a new training run is refused, a run in progress finishes, and scoring continues. "
+            "Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. "
+            "Null clears the project's budget, so the ceiling applies."
+        ),
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        # The other limits are staff-only, so naming one is refused rather than silently ignored.
+        staff_only = sorted(set(self.initial_data) - set(self.fields))
+        if staff_only:
+            raise serializers.ValidationError(
+                dict.fromkeys(staff_only, "Only staff can change this limit. Contact support to change it.")
+            )
+        return attrs
 
 
 # ── Agent-recorded training serializers ────────────────────────────────────

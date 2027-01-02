@@ -752,6 +752,7 @@ export function NotebookComponentShell({
                 ) : null}
                 <NotebookComponentToolbarExtrasContext.Provider value={setToolbarExtras}>
                     <ComponentPanelContext.Provider
+                        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                         value={{ ...componentPanelState, jupyterOutputPrompt: outputPrompts }}
                     >
                         {showInput ? (

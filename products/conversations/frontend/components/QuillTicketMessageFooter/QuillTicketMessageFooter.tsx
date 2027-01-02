@@ -8,6 +8,7 @@ import { aiCitationClickProps } from '../Chat/aiCitationClickProps'
 import { aiDraftAction } from '../Chat/aiDraftAction'
 import { citationDisplay } from '../Chat/citationDisplay'
 import type { MessageProps } from '../Chat/Message'
+import { QuillAiKnowledgeHint } from '../QuillAiKnowledgeHint/QuillAiKnowledgeHint'
 
 type QuillTicketMessageFooterProps = Omit<MessageProps, 'isCustomer' | 'onEdit' | 'onDelete'>
 
@@ -60,6 +61,7 @@ export function QuillTicketMessageFooter({
                     })}
                 </ol>
             )}
+            <QuillAiKnowledgeHint message={message} />
             {(onViewFullEmail || (draftAction && onApplyAiDraft)) && (
                 <div className="flex flex-wrap items-center gap-1 pt-1">
                     {onViewFullEmail && (

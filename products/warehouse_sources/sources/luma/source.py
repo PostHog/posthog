@@ -139,7 +139,7 @@ You can create an API key under **Settings → Developer** in [Luma](https://lum
                 continue
             status, _ = check_access(config.api_key, endpoint_config.path)
             permissions[endpoint] = (
-                "Requires a Luma organization API key. Calendar API keys can't list organization calendars."
+                "Requires a Luma organization API key. Calendar API keys can't read organization-wide tables."
                 if status in (400, 401, 403)
                 else None
             )

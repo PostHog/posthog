@@ -18,6 +18,7 @@ from posthog.api.github_callback.types import (
     team_id_from_next_url,
 )
 from posthog.dataclasses import frozen
+from posthog.integrations import IntegrationManager
 from posthog.models import Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.user_permissions import UserPermissions
@@ -88,6 +89,13 @@ def build_oauth_discover_authorize_url(
     )
     return github_oauth_authorize_url(
         urlencode({"token": token, "source": "user_integration"}), choose_account=choose_account
+    )
+
+
+def installation_linked_in_accessible_project(user: User, installation_id: str, organization_id: UUID | str) -> bool:
+    return IntegrationManager.github.oauth.exists(
+        team_ids=user.teams.filter(organization_id=organization_id).values_list("id", flat=True),
+        external_id=str(installation_id),
     )
 
 

@@ -159,6 +159,23 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "platform": "Operating system and processor architecture of the image.",
         },
     },
+    "policies": {
+        "description": "An org-level policy, such as a Snyk Code consistent ignore, that hides or changes how matching findings are reported in an organization.",
+        "docs_url": "https://apidocs.snyk.io/#get-/orgs/-org_id-/policies",
+        "columns": {
+            "id": "Unique identifier (UUID) of the policy.",
+            "type": "JSON:API resource type (policy).",
+            "organization_id": "Identifier of the organization the policy belongs to.",
+            "name": "Name of the policy.",
+            "action_type": "Kind of action the policy applies (ignore).",
+            "action": "Details of the action, such as the ignore type, reason and expiry.",
+            "conditions_group": "Conditions a finding must match for the policy to apply, joined by a logical operator.",
+            "review": "Review state of the policy (pending, approved, rejected, or not-required).",
+            "created_by": "User or service account that created the policy.",
+            "created_at": "When the policy was created.",
+            "updated_at": "When the policy was last updated.",
+        },
+    },
     "org_audit_logs": {
         "description": "Audit log of user and API activity in an organization, such as project, integration, policy, and membership changes. Snyk keeps audit logs for 90 days.",
         "docs_url": "https://apidocs.snyk.io/#get-/orgs/-org_id-/audit_logs/search",

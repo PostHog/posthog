@@ -14,15 +14,20 @@ from posthog.models import User
 
 from products.skills.backend.api.metrics import skills_track_latency
 
+from ..activity_logging import log_skill_activity, skill_activity_item_id, skill_change
 from ..models.community_skills import CommunitySkillKind
 from ..models.skills import SCOUT_SKILL_CATEGORY
 from .community_publish_services import (
+    COMMUNITY_PUBLISH_EVENT,
     CommunitySkillPublishError,
     CommunitySkillPublishNotConfiguredError,
     CommunitySkillPublishValidationError,
+    community_publish_first_party,
+    community_skill_name_taken_message,
     publish_skill_to_community,
     publishable_tags,
 )
+from .community_skill_services import community_skill_slug_has_catalog_row
 from .skill_analytics import record_skill_event, skill_analytics_props
 from .skill_serializers import (
     CommunitySkillPublishResultSerializer,
@@ -78,6 +83,13 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 status=status.HTTP_409_CONFLICT,
             )
 
+        # The catalog records no publisher to compare against, so every slug with a row is refused.
+        if community_skill_slug_has_catalog_row(skill.name):
+            return Response(
+                {"detail": community_skill_name_taken_message(skill.name)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         files = [{"path": f.path, "content": f.content, "content_type": f.content_type} for f in skill.files.all()]
         supplied_tags = payload.validated_data.get("tags")
         # An explicit empty list means "publish with no tags", so fall back to the skill's own tags
@@ -93,6 +105,10 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
         kind = (
             CommunitySkillKind.SCOUT.value if skill.category == SCOUT_SKILL_CATEGORY else CommunitySkillKind.SKILL.value
         )
+        first_party = community_publish_first_party(self.team.organization_id)
+        # Resolved before the GitHub calls, so a rename while they run can't drop the activity row or
+        # attach it to another skill that took the old name.
+        activity_item_id = skill_activity_item_id(self.team, skill.name)
 
         try:
             result = publish_skill_to_community(
@@ -112,6 +128,7 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
                 metadata=skill.metadata,
                 kind=kind,
                 scout_config=payload.validated_data.get("scout_config"),
+                first_party=first_party,
             )
         except CommunitySkillPublishNotConfiguredError:
             # The fail-safe is otherwise silent, so an instance that meant to have publishing on
@@ -142,12 +159,33 @@ class SkillCommunityPublishMixin(SkillAccessMixin):
             )
             return Response({"detail": str(err)}, status=status.HTTP_502_BAD_GATEWAY)
 
-        props = {**skill_analytics_props(skill), "community_pr_number": result["pr_number"]}
+        user = cast(User, request.user)
+        # Written before the analytics event, so a failure while reporting it can't leave a public
+        # pull request with no record inside the product.
+        log_skill_activity(
+            team=self.team,
+            user=user,
+            skill_name=skill.name,
+            item_id=activity_item_id,
+            activity="published_to_community",
+            changes=[
+                skill_change("community_pull_request", after=result["pr_url"]),
+                skill_change("community_branch", after=result["branch"]),
+            ],
+        )
+        # The pull request links staff to this event by skill name and branch, so both must be on it.
+        props = {
+            **skill_analytics_props(skill),
+            "community_pr_number": result["pr_number"],
+            "community_branch": result["branch"],
+            "first_party": first_party is True,
+        }
         record_skill_event(
             log_event="llma_skill_published_to_community",
-            action="llma skill published to community",
-            user=cast(User, request.user),
+            action=COMMUNITY_PUBLISH_EVENT,
+            user=user,
             team=self.team,
+            organization=self.team.organization,
             request=request,
             props=props,
         )

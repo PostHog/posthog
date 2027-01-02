@@ -3,6 +3,8 @@ import { loaders } from 'kea-loaders'
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
+import type { DashboardApi } from '@posthog/products-dashboards/frontend/generated/api.schemas'
+
 import api from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -237,17 +239,17 @@ export interface analyticsListLogicActions {
         value: true
     } // analyticsTagsLogic
     deleteDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     restoreDashboardSuccess: (
-        dashboard: DashboardType,
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>,
         payload?: any
     ) => {
-        dashboard: DashboardType
+        dashboard: DashboardType & Partial<Pick<DashboardApi, 'skipped_insights'>>
         payload?: any
     } // dashboardsModel
     deleteSavedItem: (savedItem: FileSystemEntry) => {

@@ -25,15 +25,20 @@ import { UserBasicType } from '~/types'
 import { BrowserNotificationsSection } from '../../scenes/settings/BrowserNotificationsSection'
 import type { WorkflowTemplateGroup } from '../../scenes/settings/supportWorkflowTemplates'
 import { QuillSettingsSubsection } from '../QuillSettingsSubsection/QuillSettingsSubsection'
+import { QuillSettingsSwitchRow } from '../QuillSettingsSwitchRow/QuillSettingsSwitchRow'
 
 export function QuillNotificationsSection({
     workflowTemplateGroups,
     notificationRecipients,
     onNotificationRecipientsChange,
+    soundEnabled,
+    onSoundEnabledChange,
 }: {
     workflowTemplateGroups: WorkflowTemplateGroup[]
     notificationRecipients: number[]
     onNotificationRecipientsChange: (recipients: UserBasicType[]) => void
+    soundEnabled: boolean
+    onSoundEnabledChange: (soundEnabled: boolean) => void
 }): JSX.Element {
     return (
         <div className="flex flex-col gap-6">
@@ -54,6 +59,14 @@ export function QuillNotificationsSection({
                     </Field>
                     <Separator />
                     <BrowserNotificationsSection />
+                    <Separator />
+                    <QuillSettingsSwitchRow
+                        label="Notification sound"
+                        description="Play a sound in this browser when new support messages arrive. This setting applies only to you."
+                        checked={soundEnabled}
+                        onCheckedChange={onSoundEnabledChange}
+                        dataAttr="support-settings-notification-sound"
+                    />
                 </CardContent>
             </Card>
 

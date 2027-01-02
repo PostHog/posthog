@@ -22,6 +22,7 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
     const { notebook, localContent, notebookLoading, canEditNotebook, isTemplate } = useValues(source)
     const { currentTeamId } = useValues(teamLogic)
     const dismissGroup = `notebook-app:${shortId}`
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [pendingSourceRefresh, setPendingSourceRefresh] = useState<string | null>(null)
     useAttachedContext([
         { type: 'notebook', key: shortId, label: notebook?.title || 'Notebook', dismissGroup },

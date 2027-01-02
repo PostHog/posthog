@@ -21,8 +21,8 @@ GATEWAY_MODEL_LISTING_FETCHES = Counter(
     labelnames=["outcome"],
 )
 
-_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:v2"
-_LAST_GOOD_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:last_good"
+_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:v3"
+_LAST_GOOD_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:v3:last_good"
 _REFRESH_CLAIM_KEY_PREFIX = "tasks:llm_gateway_models:refreshing"
 _CACHE_TTL_SECONDS = 30 * 60
 _NEGATIVE_CACHE_TTL_SECONDS = 30
@@ -41,6 +41,7 @@ class GatewayModel:
     family: str = ""
     release_date: str = ""
     reasoning_efforts: tuple[str, ...] | None = None
+    api_shapes: tuple[str, ...] = ()
     input_per_mtok: float | None = None
     output_per_mtok: float | None = None
 
@@ -50,12 +51,18 @@ def _text(row: Any, field: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _texts(values: Any) -> tuple[str, ...]:
+    return tuple(value for value in values if isinstance(value, str)) if isinstance(values, list) else ()
+
+
+_NOT_DESCRIBED: Any = object()
+
+
 def _reasoning_efforts(row: Any) -> tuple[str, ...] | None:
-    reasoning = getattr(row, "reasoning", None)
-    efforts = reasoning.get("efforts") if isinstance(reasoning, dict) else None
-    if not isinstance(efforts, list):
+    reasoning = getattr(row, "reasoning", _NOT_DESCRIBED)
+    if reasoning is _NOT_DESCRIBED:
         return None
-    return tuple(effort for effort in efforts if isinstance(effort, str))
+    return _texts(reasoning.get("efforts")) if isinstance(reasoning, dict) else ()
 
 
 def _per_mtok(row: Any, field: str) -> float | None:
@@ -79,6 +86,7 @@ def _gateway_model(row: Any) -> GatewayModel:
         family=_text(row, "family"),
         release_date=_text(row, "release_date"),
         reasoning_efforts=_reasoning_efforts(row),
+        api_shapes=_texts(getattr(row, "api_shapes", None)),
         input_per_mtok=_per_mtok(row, "prompt"),
         output_per_mtok=_per_mtok(row, "completion"),
     )
@@ -106,6 +114,15 @@ def _cached(cache_key: str) -> tuple[GatewayModel, ...] | None:
         return None
 
 
+def cached_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
+    cached = _cached(f"{_CACHE_KEY_PREFIX}:{product}")
+    return cached if cached is not None else _last_good(product)
+
+
+def known_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
+    return cached_gateway_models(product) or list_gateway_models(product)
+
+
 def _fetch(product: Product) -> tuple[GatewayModel, ...]:
     from posthog.llm.gateway_client import build_openai_client  # noqa: PLC0415 — keeps the LLM SDKs off startup paths
 
@@ -116,6 +133,12 @@ def _fetch(product: Product) -> tuple[GatewayModel, ...]:
     except Exception:
         page = models.list()
     return tuple(_gateway_model(row) for row in page.data if getattr(row, "allowed", None) is not False)
+
+
+def _can_fetch() -> bool:
+    from posthog.llm.gateway_client import openai_gateway_configured  # noqa: PLC0415
+
+    return openai_gateway_configured()
 
 
 def _claims_refresh(product: Product) -> bool:
@@ -132,6 +155,8 @@ def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
         return cached
 
     last_good = _last_good(product)
+    if not _can_fetch():
+        return last_good
     if last_good and not _claims_refresh(product):
         return last_good
 

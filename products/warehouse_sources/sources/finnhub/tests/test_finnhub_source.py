@@ -44,6 +44,21 @@ class TestGetSchemas:
         schemas = {s.name: s for s in FinnhubSource().get_schemas(_config(), team_id=1)}
         assert schemas[endpoint].should_sync_default is expected_default
 
+    @parameterized.expand(
+        [
+            ("upgrade_downgrade", True, False),
+            ("stock_splits", True, False),
+            ("dividends", True, True),
+            ("quote", False, False),
+        ]
+    )
+    def test_append_follows_the_endpoint_flag(
+        self, endpoint: str, expected_incremental: bool, expected_append: bool
+    ) -> None:
+        schemas = {s.name: s for s in FinnhubSource().get_schemas(_config(), team_id=1)}
+        assert schemas[endpoint].supports_incremental is expected_incremental
+        assert schemas[endpoint].supports_append is expected_append
+
 
 class TestSourceForPipeline:
     def test_plumbs_schema_into_source_response(self) -> None:

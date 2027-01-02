@@ -18,8 +18,6 @@ import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from
 import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 
-import { lemonToast } from '@posthog/lemon-ui'
-
 import api from 'lib/api'
 import { dayjs } from 'lib/dayjs'
 import { groupsAccessLogic } from 'lib/introductions/groupsAccessLogic'
@@ -56,6 +54,7 @@ import { isSlackMessageTriggerConfig } from '../../registry/triggers/slackTrigge
 import { HogflowTestResult } from '../../steps/types'
 import { createExampleEvent, createExampleEventForTrigger } from '../../testEventFactory'
 import type { HogFlow } from '../../types'
+import { reportTestRunFailure } from './testRunFailure'
 
 // Time range constants for event search
 const STANDARD_SEARCH_DAYS = 7
@@ -1503,6 +1502,7 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
             errors: (data: HogflowTestInvocation) => {
                 const errors: Record<string, string> = {}
                 try {
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     JSON.parse(JSON.stringify(data.globals))
                 } catch {
                     errors.globals = 'Invalid JSON'
@@ -1543,8 +1543,10 @@ export const hogFlowEditorTestLogic = kea<hogFlowEditorTestLogicType>([
 
                     return values.testInvocation
                 } catch (error: any) {
-                    console.error('Workflow test error:', error)
-                    lemonToast.error('Error testing workflow')
+                    reportTestRunFailure(
+                        error,
+                        values.workflow.actions?.find((action) => action.id === values.selectedNodeId)?.type ?? null
+                    )
                     throw error
                 }
             },

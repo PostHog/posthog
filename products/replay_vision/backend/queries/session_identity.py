@@ -13,11 +13,12 @@ import structlog
 from posthog.hogql import ast
 from posthog.hogql.escape_sql import escape_hogql_identifier
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import ClickHouseUser
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team
+
+from products.replay_vision.backend.queries.execution import run_query
 
 logger = structlog.get_logger(__name__)
 
@@ -100,7 +101,6 @@ def fetch_session_person_properties(
     """
     if not distinct_id:
         return {}
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     query = parse_select(
         SESSION_PERSON_IDENTITY_QUERY,
         placeholders={
@@ -110,10 +110,16 @@ def fetch_session_person_properties(
             "end": ast.Constant(value=end + IDENTITY_TIMESTAMP_SLACK),
         },
     )
-    response = execute_hogql_query(query=query, team=team, ch_user=ClickHouseUser.REPLAY_VISION)
-    if not response.results:
+    rows = run_query(
+        query,
+        team=team,
+        query_type="ReplayVisionSessionPersonQuery",
+        workload=Workload.OFFLINE,
+        ch_user=ClickHouseUser.REPLAY_VISION,
+    )
+    if not rows:
         return {}
-    return person_properties_from_row(response.results[0])
+    return person_properties_from_row(rows[0])
 
 
 def person_properties_from_row(row: Sequence[Any]) -> dict[str, Any]:

@@ -65,9 +65,12 @@ def add_otel_trace_context(
     return event_dict
 
 
+LOGGED_EXTRA_FIELDS = ("team_id", "dag_id", "duration_seconds")
+
 # To enable standard library logs to be formatted via structlog, we add this
 # `foreign_pre_chain` to both formatters.
 foreign_pre_chain: list[structlog.types.Processor] = [
+    structlog.stdlib.ExtraAdder(allow=LOGGED_EXTRA_FIELDS),
     structlog.contextvars.merge_contextvars,
     structlog.processors.TimeStamper(fmt="iso"),
     structlog.stdlib.add_logger_name,
@@ -160,6 +163,9 @@ LOGGING: dict[str, Any] = {
             "handlers": ["null"],
         },  # blackhole Django autoreload logs (this is only needed in DEV)
         "kafka.conn": {"level": "WARN"},  # kafka-python logs are noisy
+        # python-tds logs the start of every query at INFO, and a query of the MSSQL warehouse source
+        # can hold a customer's row filter values.
+        "pytds": {"level": "WARNING"},
         "posthog.caching.warming": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.tasks.alerts": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.tasks.split_person": {"level": "INFO", "handlers": ["console"], "propagate": False},

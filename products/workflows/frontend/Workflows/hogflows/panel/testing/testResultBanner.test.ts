@@ -96,6 +96,12 @@ describe('testResultBanner', () => {
             "Couldn't send. The PostHog test sender can't send from this step. Delete the step and add it again.",
         ],
         [
+            'a send the email service did not confirm',
+            { status: 'failed', reason: 'ses_outcome_unknown' },
+            'warning',
+            "Couldn't confirm the send. The email service didn't say whether it sent the email. Check the recipient's inbox before you send the test again.",
+        ],
+        [
             'a failed send with an unknown reason',
             { status: 'failed', reason: 'something_new' },
             'error',

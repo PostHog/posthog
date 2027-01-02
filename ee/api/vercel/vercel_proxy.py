@@ -30,7 +30,6 @@ ALLOWED_VERCEL_PATH_PREFIXES = (
     "/billing/invoices/",  # GET /billing/invoices/{invoiceId}
 )
 
-VERCEL_API_BASE_URL = "https://api.vercel.com"
 REQUEST_TIMEOUT_SECONDS = 30
 
 
@@ -71,8 +70,6 @@ def proxy_endpoint_label(path: str) -> str:
 
 
 def forward_to_vercel(config_id: str, access_token: str, path: str, method: str, body: dict) -> requests.Response:
-    url = f"{VERCEL_API_BASE_URL}/v1/installations/{config_id}{path}"
-
     headers = {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
@@ -80,7 +77,7 @@ def forward_to_vercel(config_id: str, access_token: str, path: str, method: str,
 
     return vercel_request(
         method,
-        url,
+        f"/v1/installations/{config_id}{path}",
         source="billing_proxy",
         installation_id=config_id,
         endpoint=proxy_endpoint_label(path),

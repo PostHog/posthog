@@ -79,7 +79,7 @@ function LinkedScannersCard({
                         </span>
                         <span className="flex shrink-0 items-center gap-3">
                             <span className="text-xs text-muted">
-                                {pluralize(scanner.observationsThisMonth, 'observation')} this month
+                                {pluralize(scanner.observationsThisPeriod, 'observation')} this period
                             </span>
                             {scanner.scannerType === 'experiment' && (
                                 <LemonButton

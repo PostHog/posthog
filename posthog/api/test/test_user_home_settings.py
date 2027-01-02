@@ -5,8 +5,11 @@ from posthog.test.base import APIBaseTest
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.models import Organization, UserHomeSettings
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, OrganizationMembership, Team, UserHomeSettings
 from posthog.test.id_jag import id_jag_access_token
+
+from products.access_control.backend.facade.testing import create_access_control
 
 
 class TestUserHomeSettingsAPI(APIBaseTest):
@@ -40,7 +43,58 @@ class TestUserHomeSettingsAPI(APIBaseTest):
             {
                 "tabs": [],
                 "homepage": None,
+                "primary_dashboard": None,
+                "primary_dashboard_is_personal": False,
             },
+        )
+
+    @parameterized.expand(
+        [
+            ("a dashboard in this project", "own", None, status.HTTP_200_OK, True),
+            ("no dashboard", None, None, status.HTTP_200_OK, True),
+            ("a dashboard in another project", "other", None, status.HTTP_400_BAD_REQUEST, False),
+            ("a dashboard in a project the user is denied", "own", "deny", status.HTTP_400_BAD_REQUEST, False),
+            ("a dashboard deleted after the pick", "own", "delete", status.HTTP_200_OK, False),
+        ]
+    )
+    def test_choosing_a_primary_dashboard_changes_only_the_users_today_page(
+        self, _name: str, pick: str | None, then: str | None, expected_status: int, pick_kept: bool
+    ) -> None:
+        def create_dashboard(team: Team, name: str) -> int:
+            response = self.client.post(f"/api/projects/{team.id}/dashboards/", {"name": name}, format="json")
+            return response.json()["id"]
+
+        project_dashboard_id = create_dashboard(self.team, "Project")
+        self.team.primary_dashboard_id = project_dashboard_id
+        self.team.save()
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        dashboard_id = {
+            "own": create_dashboard(self.team, "Mine"),
+            "other": create_dashboard(other_team, "Elsewhere"),
+            None: None,
+        }[pick]
+        if then == "deny":
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            self.organization_membership.level = OrganizationMembership.Level.MEMBER
+            self.organization_membership.save()
+            create_access_control(
+                team_id=self.team.id, resource="project", resource_id=str(self.team.id), access_level="none"
+            )
+
+        response = self.client.patch("/api/user_home_settings/@me/", {"primary_dashboard": dashboard_id}, format="json")
+        if then == "delete":
+            self.client.patch(f"/api/projects/{self.team.id}/dashboards/{dashboard_id}/", {"deleted": True})
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+        self.team.refresh_from_db()
+        self.assertEqual(self.team.primary_dashboard_id, project_dashboard_id)
+        retrieved = self.client.get("/api/user_home_settings/@me/").json()
+        self.assertEqual(
+            (retrieved["primary_dashboard"], retrieved["primary_dashboard_is_personal"]),
+            (dashboard_id, True) if pick_kept else (None, False),
         )
 
     def test_update_tabs_and_homepage(self):
@@ -86,6 +140,8 @@ class TestUserHomeSettingsAPI(APIBaseTest):
             {
                 "tabs": [expected_tab],
                 "homepage": expected_homepage,
+                "primary_dashboard": None,
+                "primary_dashboard_is_personal": False,
             },
         )
 

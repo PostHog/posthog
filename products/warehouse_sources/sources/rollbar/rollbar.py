@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.rollbar.settings import ROLLBAR_ENDPOINT
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    lift_nested,
     make_tracked_session,
     retry_with_deadline,
 )
@@ -73,6 +74,18 @@ def _extract_count_rows(body: Any) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda row: row["timestamp"])
 
 
+def _extract_ranked_items(body: Any) -> list[dict[str, Any]]:
+    """Turn the `{item, counts}` entries of the top active items report into item rows with a 1-based `rank`."""
+    result = body.get("result") if isinstance(body, dict) else None
+    rows: list[dict[str, Any]] = []
+    # `rank` is the position in the API response, so a skipped malformed entry leaves a gap in the ranks.
+    for rank, entry in enumerate(result if isinstance(result, list) else [], start=1):
+        if not isinstance(entry, dict) or not isinstance(entry.get("item"), dict) or entry["item"].get("id") is None:
+            continue
+        rows.append({**lift_nested(entry, "item"), "rank": rank})
+    return rows
+
+
 def _build_url(path: str, params: dict[str, Any]) -> str:
     if not params:
         return f"{ROLLBAR_BASE_URL}{path}"
@@ -132,8 +145,9 @@ def get_rows(
 
         return response.json()
 
-    if config.pagination == "time_series":
-        rows = _extract_count_rows(fetch(_build_url(config.path, config.params)))
+    if config.pagination in ("time_series", "ranked_report"):
+        body = fetch(_build_url(config.path, config.params))
+        rows = _extract_count_rows(body) if config.pagination == "time_series" else _extract_ranked_items(body)
         if rows:
             yield rows
         return

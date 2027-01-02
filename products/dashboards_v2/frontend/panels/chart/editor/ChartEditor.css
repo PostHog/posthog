@@ -10,3 +10,10 @@
     line-height: var(--text-xs--line-height);
     color: var(--muted-foreground);
 }
+
+.ChartEditor__groups {
+    margin-top: 0.5rem;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+}

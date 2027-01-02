@@ -243,6 +243,13 @@ describe('SandboxEmailActionHandler', () => {
             { status: 'failed', reason: 'send_rate_limited' },
             'Too many emails are being sent right now. Send the test again in a moment.',
         ],
+        [
+            'a real test SES may have sent asks the editor to check the inbox before sending again',
+            { isTest: true },
+            { send: () => Promise.resolve({ status: 'failed', reason: 'ses_outcome_unknown' }) },
+            { status: 'failed', reason: 'ses_outcome_unknown' },
+            "The email service didn't confirm whether it sent the email, so the PostHog test sender didn't retry it. Check the recipient's inbox before you run the step again.",
+        ],
     ])('runs a test inline: %s', async (_name, hogExecutorOptions, testClient, execResult, error) => {
         const mailbox = new FakeMailbox()
 

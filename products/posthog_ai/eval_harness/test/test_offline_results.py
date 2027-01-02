@@ -211,6 +211,117 @@ def test_prepare_omits_raw_logs_and_oversized_fields_without_mutating_results() 
     assert case.output == original_output
 
 
+def test_prepare_omits_the_raw_logs_and_tool_output() -> None:
+    case = _case()
+    original_output = {
+        "raw_log": "local trace",
+        "turn_logs": ["turn one", "turn two"],
+        "messages": [{"role": "assistant", "content": "tool output"}],
+        "stdout": "tool output",
+        "stderr": "warning",
+        "answer": "There are 3 events",
+    }
+    case.output = original_output.copy()
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["output"] == {
+        "messages": [{"role": "assistant", "content": "tool output"}],
+        "answer": "There are 3 events",
+    }
+    assert set(payload["metadata"]["omitted_fields"]) == {
+        "output.raw_log",
+        "output.turn_logs",
+        "output.messages.tool_data",
+        "output.stdout",
+        "output.stderr",
+    }
+    assert case.output == original_output
+
+
+def test_prepare_uploads_the_transcript_without_tool_inputs_or_results() -> None:
+    case = _case()
+    messages = [
+        {"role": "user", "content": "Count example events"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Checking the schema first."},
+                {"type": "tool_use", "id": "t1", "name": "read-data-schema", "input": {"query": "events"}},
+                {"type": "tool_use", "id": "t2", "name": "curl -H 'Authorization: Bearer x' /api", "input": {}},
+                {"type": "thinking", "thinking": "private reasoning"},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "API_KEY=secret"},
+                {"type": "tool_result", "tool_use_id": "t2", "content": "denied", "is_error": True},
+            ],
+        },
+    ]
+    case.output = {"messages": messages, "answer": "There are 3 events"}
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["output"]["messages"] == [
+        {"role": "user", "content": "Count example events"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Checking the schema first."},
+                {"type": "tool_use", "id": "t1", "name": "read-data-schema"},
+                {"type": "tool_use", "id": "t2", "name": "(command)"},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "t1"},
+                {"type": "tool_result", "tool_use_id": "t2", "is_error": True},
+            ],
+        },
+    ]
+    assert case.output["messages"] == messages
+
+
+def test_prepare_keeps_shell_commands_out_of_the_tool_chain_summary() -> None:
+    case = _case()
+    case.metadata = {
+        "tool_chain": {
+            "tool_count": 4,
+            "distinct_tools": [
+                "/Users/riley@example.com/app/flags.ts",
+                "curl -H 'Authorization: x' /api",
+                "posthog/exec",
+                "query-trends",
+            ],
+        }
+    }
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["metadata"]["case"]["tool_chain"] == {
+        "tool_count": 4,
+        "distinct_tools": ["(command)", "posthog/exec", "query-trends"],
+    }
+    assert "metadata.case.tool_chain.distinct_tools.commands" in payload["metadata"]["omitted_fields"]
+
+
+def test_prepare_omits_tool_output_from_the_case_artifacts() -> None:
+    case = _case()
+    original_artifacts = {"exit_code": 0, "stdout": "tool output", "git_diff": "diff --git a/x b/x", "pr_url": None}
+    case.metadata = {"trial_id": "t-1", "artifacts": original_artifacts.copy()}
+
+    payload = _items(_prepare(_publisher(), [case]))[0].to_dict()["payload"]
+
+    assert payload["metadata"]["case"] == {"trial_id": "t-1", "artifacts": {"exit_code": 0, "pr_url": None}}
+    assert {"metadata.case.artifacts.stdout", "metadata.case.artifacts.git_diff"} <= set(
+        payload["metadata"]["omitted_fields"]
+    )
+    assert case.metadata["artifacts"] == original_artifacts
+
+
 @parameterized.expand(
     [
         ("null_output_key", {"invalid\x00key": "value"}, {}, "output"),

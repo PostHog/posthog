@@ -12,7 +12,7 @@ from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
-from products.replay_vision.backend.highlight_rank import ANCHOR_VERSION
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -243,6 +243,23 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         self.assertEqual(body["scanner_result"]["signals_count"], 0)
         self.assertEqual(body["scanner_result"]["model_output"]["verdict"], "yes")
         self.assertEqual(body["scanner_result"]["model_output"]["confidence"], 0.9)
+
+    @parameterized.expand(
+        [
+            ("failure", ObservationStatus.FAILED, "provider_transient:The model timed out.", "provider_transient"),
+            ("ineligible", ObservationStatus.INELIGIBLE, "too_short:Under a second.", "too_short"),
+            ("unknown_kind", ObservationStatus.FAILED, "mystery:Something else.", None),
+            ("no_kind", ObservationStatus.FAILED, "oops", None),
+            ("succeeded", ObservationStatus.SUCCEEDED, "", None),
+        ]
+    )
+    def test_error_kind_is_parsed_from_error_reason(
+        self, _name: str, status: str, error_reason: str, expected: str | None
+    ) -> None:
+        self._create_observation(session_id="s", status=status, error_reason=error_reason, completed_at=timezone.now())
+        resp = self.client.get(self.observations_url(str(self.scanner.id)))
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["results"][0]["error_kind"], expected)
 
     @parameterized.expand(
         [
@@ -733,10 +750,11 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
                     "signals_count": 0,
                 },
             )
-        resp = self.client.get(f"{self.observations_url(str(classifier.id))}?tags=onboarding,surprise")
-        self.assertEqual(resp.status_code, 200)
-        sessions = sorted(r["session_id"] for r in resp.json()["results"])
-        self.assertEqual(sessions, ["sess-0", "sess-2"])
+        for query in ("onboarding,surprise", "Onboarding,SURPRISE"):
+            resp = self.client.get(f"{self.observations_url(str(classifier.id))}?tags={query}")
+            self.assertEqual(resp.status_code, 200)
+            sessions = sorted(r["session_id"] for r in resp.json()["results"])
+            self.assertEqual(sessions, ["sess-0", "sess-2"])
 
     def test_stats_scorer_summary_and_histogram(self) -> None:
         scorer = self._create_scanner(

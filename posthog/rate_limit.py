@@ -941,6 +941,26 @@ class MetricSearchSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "1200/hour"
 
 
+# Each read of the suggested metrics list builds the reader's table access for every environment of the project. The
+# project-global pair skips session-authenticated requests, so this per-person bucket caps browser callers too.
+class MetricSuggestionListBurstRateThrottle(_UserBucketRateThrottle):
+    scope = "metric_suggestion_list_burst"
+    rate = "30/minute"
+    bucket_per_api_key = False
+
+
+class MetricSuggestionListSustainedRateThrottle(_UserBucketRateThrottle):
+    scope = "metric_suggestion_list_sustained"
+    rate = "300/hour"
+    bucket_per_api_key = False
+
+
+class MetricSuggestionRefreshRateThrottle(_UserBucketRateThrottle):
+    scope = "metric_suggestion_refresh"
+    rate = "20/hour"
+    bucket_per_api_key = False
+
+
 # A metric write that changes its name, description or unit schedules an embedding call, so writes get
 # the same kind of team bucket. Setting up a catalog creates a few dozen metrics at a time.
 class MetricWriteBurstRateThrottle(_TeamBucketRateThrottle):
@@ -1076,6 +1096,18 @@ class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# AEO movers aggregate the prompts and pages of the window and of the window before it, and each distinct window
+# is a new read. A filter change on the Overview tab is one request, so it gets the rankings' rates.
+class AEOMoversBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_burst"
+    rate = "60/minute"
+
+
+class AEOMoversSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_movers_sustained"
     rate = "600/hour"
 
 

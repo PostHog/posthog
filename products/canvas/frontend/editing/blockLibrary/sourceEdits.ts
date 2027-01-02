@@ -337,6 +337,7 @@ export function setJsxAttributes(files: SourceFiles, range: SourceRange, values:
     const edits: Array<{ start: number; end: number; text: string }> = []
     const appended: string[] = []
     for (const [name, value] of Object.entries(values)) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const existing = tag.attributes.find((attribute) => attribute.name === name)
         if (value === undefined) {
             if (!existing) {

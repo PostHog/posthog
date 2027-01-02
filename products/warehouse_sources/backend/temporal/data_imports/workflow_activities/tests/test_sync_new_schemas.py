@@ -340,6 +340,19 @@ def test_discovery_uses_source_pinned_api_version():
     assert source_mock.get_schemas.call_args.kwargs["api_version"] == "v-old"
 
 
+@pytest.mark.parametrize("paused, discovers", [(False, True), (True, False)])
+def test_discovery_skips_a_paused_source_type(paused, discovers):
+    source_mock = mock.MagicMock()
+    source_mock.parse_config.return_value = {}
+    source_mock.get_schemas.return_value = []
+
+    with mock.patch("posthoganalytics.feature_enabled", return_value=paused):
+        mocks = _run_activity(source_mock)
+
+    assert source_mock.get_schemas.called is discovers
+    assert mocks["sync_old_schemas_with_new_schemas"].called is discovers
+
+
 @pytest.mark.parametrize("self_managed_migration, discovers", [(False, True), (True, False)])
 def test_discovery_skips_a_source_rooted_at_a_whole_bucket(self_managed_migration, discovers):
     source_mock = mock.MagicMock()

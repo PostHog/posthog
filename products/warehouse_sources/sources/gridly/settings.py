@@ -82,6 +82,23 @@ GRIDLY_ENDPOINTS: dict[str, GridlyEndpointConfig] = {
         should_sync_default=False,
         description="Run history of every automation of the configured Gridly view, with the owning automationId. Full refresh only.",
     ),
+    "automations": GridlyEndpointConfig(
+        name="automations",
+        should_sync_default=False,
+        description="Automations of the configured Gridly view, with their triggers and actions. Action params are left out because they can hold web request credentials. Full refresh only.",
+    ),
+    # Company-wide lookups, each one unpaginated request. Off by default because a key scoped to a
+    # single view may not be able to list them.
+    "glossaries": GridlyEndpointConfig(
+        name="glossaries",
+        should_sync_default=False,
+        description="Glossaries in the Gridly company, with their languages and the projects they apply to. Full refresh only.",
+    ),
+    "translation_memories": GridlyEndpointConfig(
+        name="translation_memories",
+        should_sync_default=False,
+        description="Translation memories in the Gridly company, with their settings and the projects they apply to. Full refresh only.",
+    ),
     # One request per record on every sync, and Gridly serves this API on the Enterprise plan only,
     # so it is off by default.
     "record_histories": GridlyEndpointConfig(

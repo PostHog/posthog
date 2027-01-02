@@ -13,7 +13,7 @@ import structlog
 from structlog.contextvars import bound_contextvars, get_contextvars
 
 from posthog.dataclasses import frozen
-from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
+from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError, github_api_path
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models.github_integration_base import GitHubIntegrationError
@@ -138,6 +138,13 @@ def _github_status(reason: str) -> str:
     raise GitHubLinkUnavailableError("GitHub returned an unsupported closure reason. Check the issue and try again.")
 
 
+def _repository_api_path(repository_url: str) -> str | None:
+    try:
+        return github_api_path(repository_url.lower())
+    except ValueError:
+        return None
+
+
 def _parse_issue_payload(payload: dict[str, object], repository: str, issue_number: int) -> GitHubIssueState:
     html_url = payload.get("html_url")
     repository_url = payload.get("repository_url")
@@ -152,7 +159,7 @@ def _parse_issue_payload(payload: dict[str, object], repository: str, issue_numb
         or type(payload.get("number")) is not int
         or payload["number"] != issue_number
         or coordinates != (repository, issue_number)
-        or repository_url.lower() != f"https://api.github.com/repos/{repository}"
+        or _repository_api_path(repository_url) != f"/repos/{repository}"
     ):
         raise GitHubLinkUnavailableError("GitHub returned a different issue. Check the URL and try again.")
     state = payload.get("state")

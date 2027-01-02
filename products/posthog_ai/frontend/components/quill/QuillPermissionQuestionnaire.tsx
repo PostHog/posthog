@@ -61,6 +61,7 @@ export function QuillPermissionQuestionnaire({
     responding,
     onRespond,
 }: QuillPermissionQuestionnaireProps): JSX.Element {
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [answer, setAnswer] = useState<PermissionAnswer | null>(null)
     const feedbackOptions = options.filter(isFeedbackOption)
     const soleFeedbackOption = feedbackOptions.length === 1

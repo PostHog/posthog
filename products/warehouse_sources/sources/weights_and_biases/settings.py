@@ -114,6 +114,31 @@ WANDB_ENDPOINTS: dict[str, WeightsAndBiasesEndpointConfig] = {
             "Incremental syncs re-read the samples of the runs active since the last sync"
         ),
     ),
+    "project_usage": WeightsAndBiasesEndpointConfig(
+        description="Compute hours and storage bytes per project, for cost allocation across teams",
+    ),
+    "run_queues": WeightsAndBiasesEndpointConfig(
+        description="The W&B Launch run queues of the entity",
+    ),
+    "run_queue_items": WeightsAndBiasesEndpointConfig(
+        # Queue item ids are only documented as ids within their queue.
+        primary_keys=["queueId", "id"],
+        description=(
+            "One row per job pushed to a W&B Launch run queue, with its state, priority and the run it started"
+        ),
+    ),
+    "launch_agents": WeightsAndBiasesEndpointConfig(
+        description="The W&B Launch agents that poll the entity's run queues, with their status and last heartbeat",
+    ),
+    "automations": WeightsAndBiasesEndpointConfig(
+        description="The automations of the entity: the event each one watches, its scope and the action it runs",
+    ),
+    "automation_executions": WeightsAndBiasesEndpointConfig(
+        description=(
+            "One row per automation execution, with the event, the action and the status. "
+            "Self-managed servers need W&B Server v0.75.0 or later"
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(WANDB_ENDPOINTS.keys())

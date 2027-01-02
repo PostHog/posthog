@@ -19,8 +19,7 @@ from posthog.ingress.vercel.provider import MILLISECONDS_PER_SECOND, VERCEL_DELI
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_integration import OrganizationIntegration
 
-from ee.api.vercel.test.base import VERCEL_TEST_ACCESS_TOKEN, VercelTestBase
-from ee.vercel.client import VERCEL_OAUTH_TOKEN_URL
+from ee.api.vercel.test.base import VERCEL_OAUTH_TOKEN_URL, VERCEL_TEST_ACCESS_TOKEN, VercelTestBase
 
 SECRET = "test_webhook_secret"
 STALE_MARGIN_SECONDS = 60

@@ -318,6 +318,12 @@ class TestBingAdsSource:
         with pytest.raises(IntegrationAccountListingError, match="reconnect"):
             self.source.get_oauth_accounts(integration_id=1, team_id=self.team_id)
 
+    def test_hourly_tables_start_unselected(self):
+        schemas = self.source.get_schemas(self.valid_config, self.team_id)
+
+        unselected = {schema.name for schema in schemas if not schema.should_sync_default}
+        assert unselected == {"campaign_performance_report_hourly", "keyword_performance_report_hourly"}
+
     def test_get_resumable_source_manager(self):
         """Test that get_resumable_source_manager returns a manager that round-trips BingAdsResumeConfig."""
         original = BingAdsResumeConfig(next_start_date="2025-02-01", end_date="2025-06-30")

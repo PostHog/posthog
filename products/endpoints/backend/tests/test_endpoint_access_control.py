@@ -73,6 +73,11 @@ class TestEndpointAccessControl(ClickhouseTestMixin, APIBaseTest):
             role=None,
         )
 
+    def _create_endpoint_default(self, access_level):
+        return AccessControl.objects.create(
+            team=self.team, resource="endpoint", resource_id=str(self.endpoint.id), access_level=access_level
+        )
+
     def _list_url(self) -> str:
         return f"/api/environments/{self.team.pk}/endpoints/"
 
@@ -124,13 +129,26 @@ class TestEndpointAccessControl(ClickhouseTestMixin, APIBaseTest):
         self.client.force_login(self.viewer_user)
         self.assertEqual(self.client.get(self._detail_url()).status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_run_blocked_by_object_level_denial(self):
+    @parameterized.expand([("member_rule",), ("endpoint_default",)])
+    def test_run_blocked_by_object_level_denial(self, rule_subject):
         # run (execution) is gated by object-level access only: an explicit per-endpoint "none"
         # blocks execution before the query runs.
-        self._create_access_control(self.viewer_user, resource_id=str(self.endpoint.id), access_level="none")
+        if rule_subject == "member_rule":
+            self._create_access_control(self.viewer_user, resource_id=str(self.endpoint.id), access_level="none")
+        else:
+            self._create_endpoint_default(access_level="none")
         self.client.force_login(self.viewer_user)
         response = self.client.get(self._detail_url() + "run/")
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    @parameterized.expand([("granted_member",), ("creator",)])
+    def test_run_allowed_through_endpoint_default_none(self, caller):
+        self._create_endpoint_default(access_level="none")
+        if caller == "granted_member":
+            self._create_access_control(self.viewer_user, resource_id=str(self.endpoint.id), access_level="viewer")
+        self.client.force_login({"granted_member": self.viewer_user, "creator": self.user}[caller])
+        response = self.client.get(self._detail_url() + "run/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, getattr(response, "data", None))
 
     def test_run_not_blocked_by_resource_level_default(self):
         # A restrictive resource-level default must NOT block execution — run is the public-facing

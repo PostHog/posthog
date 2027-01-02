@@ -47,6 +47,11 @@ CALENDAR_FORWARD_DAYS = 90
 # bounds it anyway: an API that ignores `page` would otherwise re-serve page one for ever.
 SYMBOL_LIST_MAX_PAGES = 500
 
+# The snapshot API sends quotes by default and trades only when asked, so both are requested
+# explicitly. Leaving out `symbols` returns every symbol in the market.
+SNAPSHOT_PARAMS = {"quotes": "true", "trades": "true"}
+SNAPSHOT_SECTIONS = (("lastQuotes", "quote"), ("lastTrades", "trade"))
+
 REQUEST_TIMEOUT_SECONDS = 60
 
 # Each symbol costs one request per point-in-time sync and one 50k-row fetch per aggregate sync, so the
@@ -286,19 +291,49 @@ def _iter_aggregate_rows(
         if len(results) >= AGG_LIMIT:
             logger.warning(f"Finage: aggregates for {symbol} hit the {AGG_LIMIT}-row limit; older bars truncated")
 
-        response_symbol = data.get("symbol", symbol)
-        rows = []
-        for bar in results:
-            # `t` is the primary/partition key. A missing key raises KeyError; a present-but-unparseable
-            # value converts to None, which `datetime` partitioning would silently bucket into the fallback
-            # 1970-01 partition. Reject both so corrupt upstream data fails fast instead of misbucketing.
-            date = _ms_to_date(bar["t"])
-            if date is None:
-                raise ValueError(
-                    f"Finage aggregates for {response_symbol} returned a bar with an invalid timestamp: {bar['t']!r}"
-                )
-            rows.append({**bar, "symbol": response_symbol, "date": date})
-        yield rows
+        yield _bar_rows(results, data.get("symbol", symbol), "aggregates")
+
+
+def _bar_rows(results: list[dict[str, Any]], symbol: str, label: str) -> list[dict[str, Any]]:
+    """Return OHLCV bars with `symbol` and a `date` derived from the bar timestamp `t`."""
+    rows = []
+    for bar in results:
+        # `t` is the primary/partition key. A missing key raises KeyError; a present-but-unparseable
+        # value converts to None, which `datetime` partitioning would silently bucket into the fallback
+        # 1970-01 partition. Reject both so corrupt upstream data fails fast instead of misbucketing.
+        date = _ms_to_date(bar["t"])
+        if date is None:
+            raise ValueError(f"Finage {label} for {symbol} returned a bar with an invalid timestamp: {bar['t']!r}")
+        rows.append({**bar, "symbol": symbol, "date": date})
+    return rows
+
+
+def _iter_previous_close_rows(
+    session: requests.Session,
+    api_key: str,
+    symbols: list[str],
+    config: FinageEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield the previous trading day's bar per symbol.
+
+    The bar is keyed by the symbol we asked for, like the fundamentals tables, so a response cannot
+    relabel one company's close under another company's key.
+    """
+    for symbol in symbols:
+        path = config.path.format(symbol=symbol)
+        try:
+            data = _fetch_json(session, path, api_key, logger)
+        except requests.HTTPError as exc:
+            _handle_symbol_http_error(exc, logger, f"{config.name} request for {symbol}")
+            continue
+
+        results = data.get("results") if isinstance(data, dict) else None
+        if not results:
+            logger.warning(f"Finage: {config.name} returned no data for {symbol}, skipping")
+            continue
+
+        yield _bar_rows(results, symbol, config.name)
 
 
 def _records(data: JsonBody, what: str, logger: FilteringBoundLogger) -> list[dict[str, Any]]:
@@ -491,7 +526,7 @@ def _iter_calendar_rows(
     start_date: str,
     logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
-    """Yield market-wide dividend or split events one date window at a time.
+    """Yield market-wide calendar events (dividends, splits, earnings, IPOs) one date window at a time.
 
     These endpoints list every listed company, not the configured symbols, so each row carries its own
     symbol. A window that fails is logged and skipped so one bad request doesn't lose the rest of the
@@ -506,10 +541,48 @@ def _iter_calendar_rows(
             continue
 
         records = _records(data, what, logger)
-        if not records:
-            continue
+        rows = [_keyed_row(record, config, pinned_symbol=None, what=what) for record in records]
+        if config.filter_to_window:
+            rows = [row for row in rows if window.start <= row["date"] <= window.end]
+        if rows:
+            yield rows
 
-        yield [_keyed_row(record, config, pinned_symbol=None, what=what) for record in records]
+
+def _iter_snapshot_rows(
+    session: requests.Session,
+    api_key: str,
+    config: FinageEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield the latest quote and the latest trade of every symbol in one market.
+
+    The quote and the trade of a symbol carry different fields and timestamps, so each is its own
+    row, told apart by `type`. The response names the symbol in `s`, which is copied to `symbol`.
+    """
+    try:
+        data = _fetch_json(session, config.path, api_key, logger, params=SNAPSHOT_PARAMS)
+    except requests.HTTPError as exc:
+        _handle_symbol_http_error(exc, logger, f"{config.name} request")
+        return
+
+    if not isinstance(data, dict):
+        logger.warning(f"Finage: {config.name} returned no snapshot, skipping")
+        return
+
+    for section, row_type in SNAPSHOT_SECTIONS:
+        records = data.get(section) or []
+        if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+            raise ValueError(f"Finage {config.name} returned a {section} entry that is not a record")
+
+        rows = []
+        for record in records:
+            symbol = record.get("s")
+            symbol = symbol.strip() if isinstance(symbol, str) else ""
+            if not symbol:
+                raise ValueError(f"Finage {config.name} returned a {section} entry with no symbol")
+            rows.append({**record, "symbol": symbol, "type": row_type})
+        if rows:
+            yield rows
 
 
 def get_rows(
@@ -551,6 +624,10 @@ def get_rows(
             yield from _iter_symbol_list_rows(session, api_key, config, logger)
         case FinageEndpointKind.POINT_IN_TIME:
             yield from _iter_point_in_time_rows(session, api_key, endpoint_symbols, config, logger)
+        case FinageEndpointKind.PREVIOUS_CLOSE:
+            yield from _iter_previous_close_rows(session, api_key, endpoint_symbols, config, logger)
+        case FinageEndpointKind.SNAPSHOT:
+            yield from _iter_snapshot_rows(session, api_key, config, logger)
 
 
 def finage_source(

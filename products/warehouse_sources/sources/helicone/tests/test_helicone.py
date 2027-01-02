@@ -16,11 +16,14 @@ from products.warehouse_sources.sources.helicone.helicone import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.helicone.settings import (
+    DASHBOARD_SCORES_ENDPOINT,
     EVAL_SCORES_ENDPOINT,
+    MODEL_REGISTRY_MODELS_ENDPOINT,
     PROMPTS_ENDPOINT,
     PROPERTIES_ENDPOINT,
     REQUESTS_ENDPOINT,
     SESSIONS_ENDPOINT,
+    USER_METRICS_ENDPOINT,
     USERS_ENDPOINT,
 )
 from products.warehouse_sources.sources.helicone.source import HeliconeSource
@@ -245,6 +248,107 @@ class TestEvalScoresRows:
         assert result.items == [[{"score": "accuracy"}, {"score": "helpfulness"}]]
         assert result.requests[0].url == "https://api.helicone.ai/v1/evals/scores"
         assert result.requests[0].method == "GET"
+
+
+class TestUserMetricsRows:
+    def test_pages_by_user_id_until_short_page_and_stages_offset_before_yield(self) -> None:
+        with mock.patch("products.warehouse_sources.sources.helicone.helicone.USER_METRICS_PAGE_SIZE", 2):
+            result = _driver().run(
+                USER_METRICS_ENDPOINT,
+                [
+                    ScriptedResponse(
+                        json={
+                            "data": {"users": [{"user_id": "u1"}, {"user_id": "u2"}], "count": 3, "hasUsers": True},
+                            "error": None,
+                        }
+                    ),
+                    ScriptedResponse(json={"data": {"users": [{"user_id": "u3"}], "count": 3, "hasUsers": True}}),
+                ],
+            )
+
+        assert result.raised is None
+        assert [row["user_id"] for row in result.rows] == ["u1", "u2", "u3"]
+
+        bodies = [request.json() for request in result.requests]
+        assert [body["offset"] for body in bodies] == [0, 2]
+        assert all(body["limit"] == 2 for body in bodies)
+        # The default last_active sort reshuffles while users make requests; offset paging needs a stable key.
+        assert all(body["sort"] == {"user_id": "asc"} for body in bodies)
+        assert all(body["filter"] == "all" and "timeFilter" not in body for body in bodies)
+        assert [state.offset for state in result.saved_states] == [2, 3]
+
+    def test_resume_restores_offset(self) -> None:
+        result = _driver().run(
+            USER_METRICS_ENDPOINT,
+            [ScriptedResponse(json={"data": {"users": [], "count": 0, "hasUsers": False}, "error": None})],
+            resume_state=HeliconeResumeConfig(offset=3000),
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert result.requests[0].json()["offset"] == 3000
+
+    def test_error_result_raises(self) -> None:
+        result = _driver().run(
+            USER_METRICS_ENDPOINT, [ScriptedResponse(json={"data": None, "error": "Limit cannot be greater than 1000"})]
+        )
+
+        assert isinstance(result.raised, Exception)
+        assert "Limit cannot be greater than 1000" in str(result.raised)
+
+
+class TestModelRegistryModelsRows:
+    def test_gets_public_registry_without_api_key_and_yields_models(self) -> None:
+        models = [{"id": "claude-opus-4-1", "endpoints": [{"provider": "anthropic"}]}, {"id": "gpt-4o"}]
+        result = _driver().run(
+            MODEL_REGISTRY_MODELS_ENDPOINT,
+            [ScriptedResponse(json={"data": {"models": models, "total": 2, "filters": {}}, "error": None})],
+        )
+
+        assert result.raised is None
+        assert result.items == [models]
+        request = result.requests[0]
+        assert request.method == "GET"
+        assert request.url == "https://api.helicone.ai/v1/public/model-registry/models"
+        assert "authorization" not in request.headers
+
+
+class TestDashboardScoresRows:
+    @time_machine.travel("2026-06-04 12:00:00", tick=False)
+    def test_requests_daily_history_and_drops_gap_fill_rows(self) -> None:
+        result = _driver().run(
+            DASHBOARD_SCORES_ENDPOINT,
+            [
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {"created_at_trunc": "2026-06-01T00:00:00.000Z", "score_key": "", "score_sum": 0},
+                            {"created_at_trunc": "2026-06-02T00:00:00.000Z", "score_key": "accuracy", "score_sum": 0.8},
+                            {"created_at_trunc": "2026-06-02T00:00:00.000Z", "score_key": "tone", "score_sum": 1},
+                        ],
+                        "error": None,
+                    }
+                )
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["score_key"], row["score_sum"]) for row in result.rows] == [("accuracy", 0.8), ("tone", 1)]
+        assert result.requests[0].json() == {
+            "timeFilter": {"start": "2023-01-01T00:00:00.000Z", "end": "2026-06-04T12:00:00.000Z"},
+            "userFilter": "all",
+            "dbIncrement": "day",
+            "timeZoneDifference": 0,
+        }
+
+    def test_only_gap_fill_rows_yields_nothing(self) -> None:
+        result = _driver().run(
+            DASHBOARD_SCORES_ENDPOINT,
+            [ScriptedResponse(json={"data": [{"created_at_trunc": "2026-06-01T00:00:00.000Z", "score_key": ""}]})],
+        )
+
+        assert result.raised is None
+        assert result.items == []
 
 
 class TestHeliconeSourceResponse:

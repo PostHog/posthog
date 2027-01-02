@@ -2,6 +2,13 @@ from uuid import UUID
 
 from products.tasks.backend.facade.contracts import AgentEgressGitGrantDTO, AgentEgressRegistrationDTO
 from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github import GitHubGrantUnavailable as GitHubGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github_read import (
+    GitHubReadError as GitHubReadError,
+    GitHubReadRequest as GitHubReadRequest,
+    GitHubReadResult as GitHubReadResult,
+    execute_github_read as execute_github_read,
+)
 
 
 def get_git_read_grant(

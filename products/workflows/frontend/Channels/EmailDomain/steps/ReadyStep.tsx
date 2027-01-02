@@ -41,7 +41,7 @@ export function ReadyStep({
     const { domain, integrationId } = useValues(emailDomainSenderLogic)
     const { origin } = useValues(emailDomainLogic)
     const NextStep = NEXT_STEP[origin]
-    const { records, foundCount, allRecordsFound } = useValues(emailDomainStatusLogic)
+    const { records, expectedRecords, foundCount, allRecordsFound } = useValues(emailDomainStatusLogic)
     const { hostName } = useValues(emailDomainAutoConfigureLogic)
     const host = hostName ?? 'your DNS host'
     return (
@@ -56,8 +56,8 @@ export function ReadyStep({
                     }
                     lead={
                         allRecordsFound
-                            ? `All ${records.length} settings are in place. Inboxes now know these emails really come from you.`
-                            : `The email provider verified this domain. ${foundCount} of ${records.length} settings are in place, so add the rest at ${host}.`
+                            ? `All ${expectedRecords.length} settings are in place. Inboxes now know these emails really come from you.`
+                            : `The email provider verified this domain. ${foundCount} of ${expectedRecords.length} settings are in place, so add the rest at ${host}.`
                     }
                 />
             </div>
@@ -85,15 +85,15 @@ export function ReadyStep({
                                 )}
                                 <span>
                                     {allRecordsFound
-                                        ? `${records.length} settings in place at ${host}`
-                                        : `${foundCount} of ${records.length} settings in place at ${host}`}
+                                        ? `${expectedRecords.length} settings in place at ${host}`
+                                        : `${foundCount} of ${expectedRecords.length} settings in place at ${host}`}
                                 </span>
                             </span>
                         ),
                         content: (
                             <DnsRecordRows
                                 records={records}
-                                missing={records.filter((record) => record.status === 'pending')}
+                                missing={expectedRecords.filter((record) => record.status === 'pending')}
                                 showStatus
                             />
                         ),

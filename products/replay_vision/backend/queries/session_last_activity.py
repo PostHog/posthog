@@ -2,10 +2,12 @@ import datetime as dt
 
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_select
-from posthog.hogql.query import execute_hogql_query
 
-from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
+from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.clickhouse.workload import Workload
 from posthog.models import Team
+
+from products.replay_vision.backend.queries.execution import run_query
 
 # Bounds the partition scan; a request waits for its sessions to end for far less than this.
 _LOOKBACK = dt.timedelta(days=2)
@@ -16,7 +18,6 @@ _CHUNK_SIZE = 1000
 
 def fetch_session_last_activity(*, team: Team, session_ids: list[str], now: dt.datetime) -> dict[str, dt.datetime]:
     """The last recorded moment of each session, keyed by session id. A session not recorded yet is absent."""
-    tag_queries(team_id=team.id, product=Product.REPLAY_VISION, feature=Feature.QUERY)
     last_activity: dict[str, dt.datetime] = {}
     for start in range(0, len(session_ids), _CHUNK_SIZE):
         chunk = session_ids[start : start + _CHUNK_SIZE]
@@ -31,6 +32,13 @@ def fetch_session_last_activity(*, team: Team, session_ids: list[str], now: dt.d
                 "limit": ast.Constant(value=len(chunk)),
             },
         )
-        response = execute_hogql_query(query=query, team=team, query_type="ReplayVisionSessionLastActivityQuery")
-        last_activity.update({str(row[0]): row[1] for row in response.results or []})
+        rows = run_query(
+            query,
+            team=team,
+            query_type="ReplayVisionSessionLastActivityQuery",
+            # The waiting-request reconciler runs in the background; no person waits on this read.
+            workload=Workload.OFFLINE,
+            ch_user=ClickHouseUser.REPLAY_VISION,
+        )
+        last_activity.update({str(row[0]): row[1] for row in rows})
     return last_activity

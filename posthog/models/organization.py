@@ -890,11 +890,27 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
         return str(self.Level(self.level))
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        if self.level > OrganizationMembership.Level.MEMBER and self.user.is_service_account:
+        if self.user.is_service_account:
+            self._validate_service_account_membership()
+        super().save(*args, **kwargs)
+
+    def _validate_service_account_membership(self) -> None:
+        if self.level > OrganizationMembership.Level.MEMBER:
             raise exceptions.ValidationError(
                 {"level": "Service accounts can only have the member level."}, code="service_account_level"
             )
-        super().save(*args, **kwargs)
+        if not self._state.adding:
+            return
+        in_another_organization = (
+            OrganizationMembership.objects.filter(user_id=self.user_id)
+            .exclude(organization_id=self.organization_id)
+            .exists()
+        )
+        if in_another_organization:
+            raise exceptions.ValidationError(
+                {"organization": "Service accounts can only belong to one organization."},
+                code="service_account_organization",
+            )
 
     @property
     def effective_level(self) -> Level:

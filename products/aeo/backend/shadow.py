@@ -21,9 +21,9 @@ from posthog.llm.gateway_client import build_anthropic_client, team_distinct_id
 from posthog.temporal.ai_observability.team_capture import capture_ai_internal_for_team, get_team_api_token
 
 from products.aeo.backend import jev
+from products.aeo.backend.cache_aliases import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.llm import answer_items
 from products.aeo.backend.models import AEOBrand
-from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
 logger = structlog.get_logger(__name__)

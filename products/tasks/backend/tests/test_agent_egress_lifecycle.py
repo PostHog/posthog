@@ -4,6 +4,7 @@ import json
 import base64
 import hashlib
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
 from inspect import unwrap
@@ -37,6 +38,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
     AgentEgressRunConfig,
 )
 from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_github import AgentEgressGitHubGrants, GitHubReadOperation
 from products.tasks.backend.logic.services.agent_egress_lifecycle import (
     STATE_KEY,
     AgentEgressLifecycle,
@@ -59,6 +61,7 @@ from products.tasks.backend.temporal.process_task.activities.agent_egress import
     _prepare,
     _probe,
     await_agent_egress_git,
+    await_agent_egress_github_api,
     cleanup_agent_egress,
     renew_agent_egress,
 )
@@ -126,7 +129,9 @@ class FakeProbe:
         self.destroy()
 
 
-@override_settings(DEBUG=True, SANDBOX_PROVIDER="MODAL_DOCKER", AGENT_EGRESS_REGION="test-us")
+@override_settings(
+    DEBUG=True, SANDBOX_PROVIDER="MODAL_DOCKER", AGENT_EGRESS_REGION="test-us", ENCRYPTION_SALT_KEYS=["x" * 32]
+)
 class TestAgentEgressLifecycle(TestCase):
     team: ClassVar[Team]
     other_team: ClassVar[Team]
@@ -155,6 +160,7 @@ class TestAgentEgressLifecycle(TestCase):
         )
 
     def setUp(self) -> None:
+        self.enterContext(override_settings(GITHUB_APP_CLIENT_ID=f"synthetic-app-{uuid4()}"))
         travel = time_machine.travel("2026-11-17T12:00:00Z", tick=False)
         self.clock = travel.start()
         self.addCleanup(travel.stop)
@@ -302,7 +308,16 @@ class TestAgentEgressLifecycle(TestCase):
         self.config = AgentEgressRunConfig.for_run(team_id=self.team.id, run_id=self.task_run.id, sandbox_id=sandbox.id)
         return sandbox
 
-    @parameterized.expand([("disabled", False), ("enabled", True), ("registry_read", True), ("grant_write", True)])
+    @parameterized.expand(
+        [
+            ("disabled", False),
+            ("enabled", True),
+            ("registry_read", True),
+            ("grant_write", True),
+            ("api_mint", True),
+            ("api_narrow", True),
+        ]
+    )
     def test_enrollment_publishes_git_only_when_opted_in(self, outcome: str, enabled: bool) -> None:
         Integration.objects.create(
             team=self.team,
@@ -311,9 +326,25 @@ class TestAgentEgressLifecycle(TestCase):
             config={"installation_id": 123, "account": {"name": "example", "type": "Organization"}},
         )
         TaskRun.update_state_atomic(
-            self.task_run.id, updates={"github_read_access": True, "repositories": ["example/repo"]}
+            self.task_run.id,
+            updates={
+                "github_read_access": True,
+                "repositories": ["example/repo"],
+                "agent_egress_git_reads": enabled,
+            },
         )
-        sandbox = self.enroll_run(publish_git_read_grant=enabled)
+        api_access = {
+            "repositories": [
+                {
+                    "repository": "example/api-only",
+                    "repository_id": 3,
+                    "operations": ["pull_request_get", "pull_request_list"],
+                }
+            ]
+        }
+        TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access=api_access)
+        sandbox = self.enroll_run(publish_git_read_grant=enabled, route_git_reads=enabled)
+        self.sandbox_expires_at = timezone.now().timestamp() + 600
         input = AgentEgressExecutionInput(
             probe=AgentEgressProbeInput(
                 config_path="",
@@ -321,6 +352,7 @@ class TestAgentEgressLifecycle(TestCase):
                 run_id=str(self.task_run.id),
                 sandbox_id=sandbox.id,
                 enrollment=True,
+                sandbox_expires_at=self.sandbox_expires_at,
             ),
             execution_id=str(self.execution_id),
             provisioning_deadline=timezone.now().timestamp() + 180,
@@ -329,6 +361,8 @@ class TestAgentEgressLifecycle(TestCase):
         response.json.return_value = {
             "token": "synthetic-enrollment-token",
             "expires_at": (timezone.now() + timedelta(minutes=40)).isoformat(),
+            "repositories": [{"id": 3, "full_name": "example/api-only"}],
+            "permissions": {"pull_requests": "read", "metadata": "read"},
         }
         with (
             patch.object(GitHubIntegrationBase, "client_request", return_value=response) as client,
@@ -337,6 +371,9 @@ class TestAgentEgressLifecycle(TestCase):
             info.return_value.workflow_run_id = "workflow-a"
             prepared = unwrap(_prepare)(input)
             self.assertEqual(prepared.publish_git_read_grant, enabled)
+            self.assertTrue(prepared.publish_github_api_read_grant)
+            with self.assertRaisesRegex(ApplicationError, "not ready|unavailable"):
+                unwrap(await_agent_egress_github_api)(input.probe)
             self.assertIsNone(
                 AgentEgressGitGrants(region="test-us").lookup(
                     team_id=self.team.id,
@@ -365,9 +402,87 @@ class TestAgentEgressLifecycle(TestCase):
                 self.assertIsNone(self.registration().git_read_grant)
                 self.controller().renew()
                 self.assertEqual(self.controller().probe(), {204: self.config.requests_per_round})
+            if outcome in ("api_mint", "api_narrow"):
+                if outcome == "api_mint":
+                    client.side_effect = [response, TimeoutError("synthetic-private-upstream-response")]
+                else:
+
+                    def narrowed(*args: object, **kwargs: Any) -> MagicMock:
+                        if kwargs.get("json_body", {}).get("repository_ids"):
+                            TaskRun.objects.filter(id=self.task_run.id).update(
+                                github_api_read_access={
+                                    "repositories": [
+                                        {
+                                            "repository": "example/api-only",
+                                            "repository_id": 3,
+                                            "operations": ["pull_request_get"],
+                                        }
+                                    ]
+                                }
+                            )
+                        return response
+
+                    client.side_effect = narrowed
+                with self.assertRaisesRegex(GitGrantUnavailable, "^GitHub API credential publication unavailable$"):
+                    unwrap(_initialize_git_grant)(input)
+                registration = self.registration()
+                self.assertIsNotNone(registration.git_read_grant)
+                self.assertEqual(registration.github_api_read_grant["credentials"], [])
+                self.assertEqual(
+                    registration.github_api_read_grant["initial_access"],
+                    api_access,
+                )
+                with self.assertRaisesRegex(ApplicationError, "not ready"):
+                    unwrap(await_agent_egress_git)(input.probe)
+                with self.assertRaisesRegex(ApplicationError, "not ready"):
+                    unwrap(await_agent_egress_github_api)(input.probe)
+                self.controller().renew()
+                self.assertEqual(self.controller().probe(), {204: self.config.requests_per_round})
+                client.side_effect = None
             unwrap(_initialize_git_grant)(input)
         self.task_run.refresh_from_db()
         self.assertEqual(self.task_run.state[STATE_KEY]["publish_git_read_grant"], enabled)
+        self.assertEqual(self.task_run.state[STATE_KEY]["github_api_read_grant_published"], enabled)
+        api_grant = AgentEgressGitHubGrants(region="test-us").lookup(
+            team_id=self.team.id,
+            run_id=self.task_run.id,
+            execution_id=self.execution_id,
+            repository="example/api-only",
+            operation=GitHubReadOperation.PULL_REQUEST_GET,
+        )
+        self.assertEqual(api_grant is not None, enabled)
+        if enabled:
+            unwrap(await_agent_egress_github_api)(input.probe)
+            published_grant = self.registration().github_api_read_grant
+            mutations = [lambda grant: grant.update(credentials=[])]
+            if outcome != "api_narrow":
+                mutations.append(lambda grant: grant["credentials"][0].update(operations=["pull_request_get"]))
+            else:
+                mutations.append(lambda grant: grant["credentials"][0].update(operations=["pull_request_files"]))
+            mutations.append(
+                lambda grant: grant["credentials"][0].update(
+                    expires_at=(timezone.now() - timedelta(minutes=1)).isoformat()
+                )
+            )
+            for index, mutate in enumerate(mutations):
+                grant = deepcopy(published_grant)
+                mutate(grant)
+                AgentEgressRegistration.objects.for_team(self.team.id).filter(id=self.registration().id).update(
+                    github_api_read_grant=grant
+                )
+                with self.subTest(grant_state=index), self.assertRaisesRegex(ApplicationError, "not ready"):
+                    unwrap(await_agent_egress_github_api)(input.probe)
+                self.task_run.refresh_from_db()
+                self.assertTrue(self.task_run.state[STATE_KEY]["github_api_read_grant_published"])
+            AgentEgressRegistration.objects.for_team(self.team.id).filter(id=self.registration().id).update(
+                github_api_read_grant=published_grant
+            )
+            state = deepcopy(self.task_run.state)
+            state[STATE_KEY]["github_api_read_grant_published"] = False
+            TaskRun.objects.filter(id=self.task_run.id).update(state=state)
+            unwrap(await_agent_egress_github_api)(input.probe)
+            state[STATE_KEY]["github_api_read_grant_published"] = True
+            TaskRun.objects.filter(id=self.task_run.id).update(state=state)
         grant = AgentEgressGitGrants(region="test-us").lookup(
             team_id=self.team.id,
             run_id=self.task_run.id,
@@ -375,12 +490,38 @@ class TestAgentEgressLifecycle(TestCase):
             repository="example/repo",
         )
         if enabled:
+            unwrap(await_agent_egress_git)(input.probe)
             assert grant is not None
             self.assertEqual(grant[1].token.get_secret_value(), "synthetic-enrollment-token")
         else:
             self.assertIsNone(grant)
             client.assert_not_called()
         self.assertNotIn("synthetic-enrollment-token", repr(input) + repr(prepared))
+
+    def test_explicit_empty_github_api_declaration_does_not_wait_for_a_grant(self) -> None:
+        TaskRun.update_state_atomic(
+            self.task_run.id,
+            updates={"sandbox_id": "sandbox-empty-api", "agent_egress_git_reads": True, "github_read_access": True},
+        )
+        TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access={"repositories": []})
+        unwrap(await_agent_egress_github_api)(
+            AgentEgressProbeInput(
+                config_path="",
+                team_id=self.team.id,
+                run_id=str(self.task_run.id),
+                sandbox_id="sandbox-empty-api",
+            )
+        )
+        TaskRun.objects.filter(id=self.task_run.id).update(github_api_read_access={"repositories": [{"repository": 1}]})
+        with self.assertRaisesRegex(ApplicationError, "scope is invalid"):
+            unwrap(await_agent_egress_github_api)(
+                AgentEgressProbeInput(
+                    config_path="",
+                    team_id=self.team.id,
+                    run_id=str(self.task_run.id),
+                    sandbox_id="sandbox-empty-api",
+                )
+            )
 
     @parameterized.expand([("single", ["Example/Repo"]), ("multiple", ["Example/Repo", "example/second"])])
     def test_git_clone_waits_for_the_grant_and_route_and_rejects_lost_authority(

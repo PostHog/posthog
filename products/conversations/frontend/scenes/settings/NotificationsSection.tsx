@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { combineUrl } from 'kea-router'
 
-import { LemonButton, LemonCard, LemonDivider, Link } from '@posthog/lemon-ui'
+import { LemonButton, LemonCard, LemonDivider, LemonSwitch, Link } from '@posthog/lemon-ui'
 
 import { MemberSelectMultiple } from 'lib/components/MemberSelectMultiple'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
@@ -10,6 +10,7 @@ import { urls } from 'scenes/urls'
 
 import { SceneSection } from '~/layout/scenes/components/SceneSection'
 
+import { browserNotificationLogic } from '../../browserNotificationLogic'
 import { QuillNotificationsSection } from '../../components/QuillNotificationsSection/QuillNotificationsSection'
 import { BrowserNotificationsSection } from './BrowserNotificationsSection'
 import { supportSettingsLogic } from './supportSettingsLogic'
@@ -18,6 +19,8 @@ import { visibleSupportWorkflowTemplateGroups } from './supportWorkflowTemplates
 export function NotificationsSection(): JSX.Element {
     const { setNotificationRecipients } = useActions(supportSettingsLogic)
     const { notificationRecipients } = useValues(supportSettingsLogic)
+    const { soundEnabled } = useValues(browserNotificationLogic)
+    const { setSoundEnabled } = useActions(browserNotificationLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const workflowTemplateGroups = visibleSupportWorkflowTemplateGroups(featureFlags)
@@ -28,6 +31,8 @@ export function NotificationsSection(): JSX.Element {
                 workflowTemplateGroups={workflowTemplateGroups}
                 notificationRecipients={notificationRecipients}
                 onNotificationRecipientsChange={setNotificationRecipients}
+                soundEnabled={soundEnabled}
+                onSoundEnabledChange={setSoundEnabled}
             />
         )
     }
@@ -50,6 +55,22 @@ export function NotificationsSection(): JSX.Element {
                 </div>
                 <LemonDivider />
                 <BrowserNotificationsSection />
+                <LemonDivider />
+                <div className="flex items-center gap-4 justify-between">
+                    <div>
+                        <label className="w-40 shrink-0 font-medium">Notification sound</label>
+                        <p className="text-xs text-muted-alt">
+                            Play a sound in this browser when new support messages arrive. This setting applies only to
+                            you.
+                        </p>
+                    </div>
+                    <LemonSwitch
+                        checked={soundEnabled}
+                        onChange={setSoundEnabled}
+                        aria-label="Notification sound"
+                        data-attr="support-settings-notification-sound"
+                    />
+                </div>
             </LemonCard>
 
             <SceneSection

@@ -54,6 +54,7 @@ jobs:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}
                   tags: tag:hogland-ci
+                  version: '1.106.4'
             - name: Mint hogland OIDC token
               # Retry + empty-token guard, matching the other mint sites: `curl |
               # jq` takes jq's exit (which succeeds on empty input), so without the

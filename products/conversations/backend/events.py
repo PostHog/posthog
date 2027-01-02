@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any, Literal
 
+from django.db.models import Case, F, IntegerField, Value, When
 from django.utils import timezone
 
 import structlog
@@ -241,9 +242,23 @@ def _org_groups_for_person(ticket: Ticket, team: Team, person: Person, distinct_
     """
     if distinct_ids:
         try:
+            # A requester in several organizations gets the one they have selected in the app.
+            # Their current project's organization goes first, so the organization and the
+            # `project` group still match if the two fields ever disagree.
+            # Without either, the oldest membership wins, which is often an old or personal org.
             membership = (
                 OrganizationMembership.objects.select_related("organization", "user__current_team")
                 .filter(user__distinct_id__in=distinct_ids)
+                .order_by(
+                    Case(
+                        When(organization_id=F("user__current_team__organization_id"), then=Value(0)),
+                        When(organization_id=F("user__current_organization_id"), then=Value(1)),
+                        default=Value(2),
+                        output_field=IntegerField(),
+                    ),
+                    "joined_at",
+                    "id",
+                )
                 .first()
             )
             if membership:

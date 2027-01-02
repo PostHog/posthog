@@ -6,6 +6,7 @@ import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
+import { ownTime } from '../../query/panelFilters'
 import { type ImportResult, importDashboard } from './importDashboard'
 import { grafanaClassic, grafanaV2, newRelic } from './importDashboard.fixtures'
 
@@ -406,8 +407,8 @@ describe('importDashboard', () => {
             viz: { type: 'metric' },
         })
         expect(tiles['Orders by plan'].panel.config.viz).toEqual({ type: 'bar', options: { stack: true } })
-        expect(tiles['Last half hour'].panel.config.time).toEqual({ from: 'now-30m', to: 'now' })
-        expect(tiles['Orders'].panel.config.time).toBeUndefined()
+        expect(ownTime(tiles['Last half hour'].panel.config.filterOverrides)).toEqual({ from: 'now-30m', to: 'now' })
+        expect(ownTime(tiles['Orders'].panel.config.filterOverrides)).toBeUndefined()
         expect(tiles['Host CPU'].panel.config.text).toContain('FROM Metric')
 
         expect(statuses(result)).toEqual({

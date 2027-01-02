@@ -933,7 +933,11 @@ class TestWebhookManagement:
         [
             (401, "rejected the API token"),
             (403, "rejected the API token"),
-            (500, "Pipedrive API error (500)"),
+            (429, "Pipedrive is rate limiting requests from your account"),
+            (500, "Pipedrive could not create the webhook because of a problem on its side"),
+            (503, "Pipedrive could not create the webhook because of a problem on its side"),
+            (400, "Pipedrive refused the request to create the webhook"),
+            (404, "Pipedrive refused the request to create the webhook"),
         ],
     )
     def test_create_maps_api_failures_to_an_actionable_error(self, status: int, expected_fragment: str) -> None:
@@ -942,6 +946,15 @@ class TestWebhookManagement:
 
         assert result.success is False
         assert result.error is not None and expected_fragment in result.error
+        assert str(status) not in result.error
+        assert [request.method for request in network.requests_log] == ["POST"]
+
+    def test_create_does_not_echo_a_transport_error(self) -> None:
+        with scripted_network([ConnectionError("acme.pipedrive.com: connection reset")]) as network:
+            result = create_webhook("acme", "token", WEBHOOK_URL)
+
+        assert result.success is False
+        assert result.error == "PostHog couldn't reach Pipedrive to create the webhook. Try again in a few minutes."
         assert [request.method for request in network.requests_log] == ["POST"]
 
     def test_create_rejects_an_invalid_company_domain(self) -> None:

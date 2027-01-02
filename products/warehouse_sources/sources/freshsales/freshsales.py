@@ -1,4 +1,5 @@
 import re
+import itertools
 import dataclasses
 from collections.abc import Iterator
 from typing import Any, Optional
@@ -136,14 +137,26 @@ def _extract_items(data: dict, object_key: str, allow_fallback: bool = False) ->
 
 
 def _iter_pages(
-    session: Any, path: str, object_key: str, logger: FilteringBoundLogger, start_page: int = 1
+    session: Any,
+    path: str,
+    object_key: str,
+    logger: FilteringBoundLogger,
+    start_page: int = 1,
+    repeat_key: Optional[str] = None,
 ) -> Iterator[FreshsalesPage]:
     page = start_page
+    previous_keys: Optional[list[Any]] = None
     while page <= MAX_PAGES:
         data = _fetch_page(session, f"{path}?{urlencode({'page': page, 'per_page': DEFAULT_PAGE_SIZE})}", logger)
         items = _extract_items(data, object_key)
         if not items:
             return
+
+        if repeat_key is not None:
+            keys = [item.get(repeat_key) for item in items]
+            if keys == previous_keys:
+                return
+            previous_keys = keys
 
         total_pages = (data.get("meta") or {}).get("total_pages")
         has_more = not ((total_pages is not None and page >= total_pages) or len(items) < DEFAULT_PAGE_SIZE)
@@ -190,6 +203,56 @@ def _get_paginated_fanout_rows(
                     FreshsalesResumeConfig(next_page=page.number + 1, parent_id=parent_id)
                 )
         start_page = 1
+
+
+def _get_view_fanout_rows(
+    session: Any,
+    root: str,
+    config: FreshsalesEndpointConfig,
+    view_id: Optional[int],
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[FreshsalesResumeConfig],
+    resume: Optional[FreshsalesResumeConfig],
+) -> Iterator[list[dict]]:
+    fanout = config.view_fanout
+    assert fanout is not None
+
+    # `next_page` is the parent view page, `parent_id` the last parent whose children were all read.
+    page = resume.next_page if resume is not None else 1
+    skip_through = resume.parent_id if resume is not None else None
+
+    while page <= MAX_PAGES:
+        data = _fetch_page(session, _build_page_url(root, config, view_id, page), logger)
+        parents = _extract_items(data, fanout.parent_object_key)
+        if not parents:
+            return
+
+        parent_ids = [parent["id"] for parent in parents if parent.get("id") is not None]
+        if skip_through in parent_ids:
+            parent_ids = parent_ids[parent_ids.index(skip_through) + 1 :]
+        skip_through = None
+
+        for parent_id in parent_ids:
+            parent_done = FreshsalesResumeConfig(next_page=page, view_id=view_id, parent_id=parent_id)
+            child_url = f"{root}/{fanout.child_path.format(parent_id=parent_id)}"
+            child_pages = _iter_pages(session, child_url, config.object_key, logger, repeat_key=fanout.child_key)
+            first_page = next(child_pages, None)
+            if first_page is None:
+                resumable_source_manager.save_state(parent_done)
+                resumable_source_manager.safe_point()
+                continue
+
+            for child_page in itertools.chain([first_page], child_pages):
+                if not child_page.has_more:
+                    resumable_source_manager.save_state(parent_done)
+                yield [{**item, fanout.parent_id_column: parent_id} for item in child_page.items]
+
+        total_pages = (data.get("meta") or {}).get("total_pages")
+        if (total_pages is not None and page >= total_pages) or len(parents) < DEFAULT_PAGE_SIZE:
+            return
+        page += 1
+
+    logger.warning(f"Freshsales: reached max page cap ({MAX_PAGES}) for '{config.name}'; results may be truncated")
 
 
 def _get_selector_fanout_rows(
@@ -265,6 +328,10 @@ def get_rows(
                     logger.info(f"Freshsales: no view found for '{endpoint}', skipping (object not enabled)")
                     return
                 raise ValueError(f"Freshsales: could not resolve a view for '{endpoint}'")
+
+    if config.view_fanout is not None:
+        yield from _get_view_fanout_rows(session, root, config, view_id, logger, resumable_source_manager, resume)
+        return
 
     if config.selector_fanout is not None:
         if config.selector_fanout.paginated:

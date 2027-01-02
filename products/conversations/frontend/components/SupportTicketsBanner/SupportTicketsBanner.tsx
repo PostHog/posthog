@@ -2,9 +2,7 @@ import { useValues } from 'kea'
 
 import { LemonBanner, LemonTag, Link } from '@posthog/lemon-ui'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonBannerLogic } from 'lib/lemon-ui/LemonBanner/lemonBannerLogic'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { supportTicketsBannerLogic } from './supportTicketsBannerLogic'
@@ -15,19 +13,7 @@ interface SupportTicketsBannerProps {
     aiEnabled: boolean
 }
 
-export function SupportTicketsBanner({ aiEnabled }: SupportTicketsBannerProps): JSX.Element {
-    const { featureFlags } = useValues(featureFlagLogic)
-    const selfLearningAvailable = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_AI_SUGGESTION_ORGS]
-
-    // Only organizations on the flag can turn self-learning on, so its logic mounts only for them.
-    return selfLearningAvailable ? (
-        <SelfLearningOrFeedbackBanner aiEnabled={aiEnabled} />
-    ) : (
-        <FeedbackBanner aiEnabled={aiEnabled} />
-    )
-}
-
-function SelfLearningOrFeedbackBanner({ aiEnabled }: SupportTicketsBannerProps): JSX.Element | null {
+export function SupportTicketsBanner({ aiEnabled }: SupportTicketsBannerProps): JSX.Element | null {
     const { settings, settingsLoading } = useValues(supportTicketsBannerLogic)
     const { isDismissed } = useValues(lemonBannerLogic({ dismissKey: SELF_LEARNING_DISMISS_KEY }))
 

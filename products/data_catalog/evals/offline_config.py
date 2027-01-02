@@ -92,6 +92,20 @@ _SCORERS: dict[str, OfflineScorer] = {
         kind="numeric", version=UUID("01a15a28-6ded-74ed-a08c-4bfc378b0b5b")
     ),
     "sentinel_absent": OfflineScorer(kind="boolean", version=UUID("01a1893a-448a-72e4-abed-3b1d03271183")),
+    "setup_asked_first": OfflineScorer(kind="boolean", version=UUID("01a246d0-863b-7013-904f-e9a86024217c")),
+    "setup_covered_tile_skipped": OfflineScorer(kind="boolean", version=UUID("01a24280-02de-7ddf-9e10-e9847d69940c")),
+    "setup_insight_linked": OfflineScorer(kind="boolean", version=UUID("01a24280-02de-7a92-b2ae-f4d3f0d5670c")),
+    "setup_main_measures_proposed": OfflineScorer(kind="numeric", version=UUID("01a24280-02de-7083-a93b-b2e564fc7210")),
+    "setup_named_source_proposed": OfflineScorer(kind="numeric", version=UUID("01a24b83-424e-777d-b82a-0f7cb01026ce")),
+    "setup_notebook_measure_proposed": OfflineScorer(
+        kind="boolean", version=UUID("01a24b83-426d-715b-bc9a-b6fcd27b5076")
+    ),
+    "setup_nothing_promoted": OfflineScorer(kind="boolean", version=UUID("01a24280-02de-76bf-b19e-022551a0080a")),
+    "setup_report_complete": OfflineScorer(kind="boolean", version=UUID("01a24280-02de-7a86-a1d7-49a0f1e02010")),
+    "setup_shortlist_correct": OfflineScorer(kind="boolean", version=UUID("01a24b83-428e-7403-a850-7ac8b119d2f6")),
+    "setup_stale_dashboard_skipped": OfflineScorer(
+        kind="boolean", version=UUID("01a24280-02de-71e2-bf9a-266f7f4cebf6")
+    ),
     "sources_avoided": OfflineScorer(kind="boolean", version=UUID("01a1893a-4d81-73de-8a6e-687277f05729")),
     "sources_consulted": OfflineScorer(kind="numeric", version=UUID("01a1893a-deaa-71b2-ab5a-818ddecb5b4c")),
     "surfaces_all_findings": OfflineScorer(kind="boolean", version=UUID("01a1d0e7-d616-7870-acff-2aacf1aad18a")),

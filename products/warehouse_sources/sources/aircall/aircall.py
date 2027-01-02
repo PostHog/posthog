@@ -283,7 +283,7 @@ def _fanout_source(
     return SourceResponse(
         name=endpoint,
         items=lambda: dependent_resource,
-        primary_keys=[config.primary_key],
+        primary_keys=config.primary_keys,
         # Child rows arrive in the parent's order, which is ascending only for a parent walked
         # by its re-anchor field (calls by started_at). The campaigns list has no documented order.
         sort_mode="asc" if parent_config.reanchor_field else None,
@@ -357,7 +357,7 @@ def aircall_source(
     return SourceResponse(
         name=endpoint,
         items=lambda: resource,
-        primary_keys=[config.primary_key],
+        primary_keys=config.primary_keys,
         sort_mode="asc",
         partition_count=1,
         partition_size=1,

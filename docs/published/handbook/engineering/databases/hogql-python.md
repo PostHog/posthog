@@ -357,7 +357,20 @@ A call with a constant first key, such as `JSONLength(properties, 'details')`, s
 A call with more path after the first key, such as `JSONExtractString(properties, 'details', 'name')`, runs on the stored text of that key.
 String, floating-point and Boolean extraction skip the serialization as well: they read the native value and apply the function's conversion and missing-value rules, independently of property-definition types. A stored floating-point value keeps the parser for string extraction, because JSON number formatting decides the result. It reads as false for Boolean extraction and as `Double` for `JSONType`, because the serialized form of an integral value is an integer token.
 Integer extraction keeps ClickHouse's JSON parser on the serialized value, because its coercion rules cost more SQL than the parse saves.
-`JSONHas`, a key computed per row and a call with no key still rebuild the whole document.
+`JSONHas` with a constant first key reads the stored value as well, except after grouping, where it still rebuilds the whole document.
+A key computed per row and a call with no key rebuild the whole document for every row they read.
+On the native table HogQL therefore rejects a calculation on the whole document: a filter, a sort key, DISTINCT, an aggregate, or a function such as `toString(properties)`, a JSON function with no key and a JSON function with a key computed per row.
+A query can still return the document: as a column, under an alias or inside a tuple, and through a subquery, a CTE, a view or `UNION ALL`.
+The check follows the document through aliases, tuples and subqueries.
+A calculation in the select around a subquery that returns the document is rejected as well, and so is a column number in ORDER BY or LIMIT BY that points at the document.
+`may_calculate_on_whole_document` decides which queries are rejected: a query whose request recorded an access method other than a shared link, which is a personal API key, a project secret key that calls an endpoint, an OAuth token or another access token, and a PostHog AI query.
+The sender of such a query gets the error back and can rewrite the query.
+Every other query is allowed.
+A person in the app or on a shared link runs a query a few times and sees the result.
+A job that runs unattended, such as a batch export, an alert check, a view build or a subscription delivery, would stop working with nobody there to read the error, so a query with no sender is allowed as well.
+A project in the feature flag `new-events-table-whole-properties-calculations` is exempt from this check, once each process has loaded a definition of the flag that includes the project.
+Staff add a project to the flag's release conditions, by the group properties `id` and `region`, when its queries have to keep running, and each listed project runs them at the native table's higher cost.
+A query that a test compiles directly has no sender, so a test of the rejection tags its query as an API-key query with `tags_context`.
 Grouping keys and expressions evaluated after grouping use the general property reader so conversions reference the same expression as GROUP BY.
 This includes window inputs, HAVING, ORDER BY and LIMIT BY; ordinary aggregate inputs and row-level predicates retain direct-path optimizations.
 A JSON function with a constant first key reads the stored value after grouping, as it does before grouping, when its result depends on the stored type or on the content of an object or array.
@@ -366,7 +379,7 @@ The extraction of one key as a string, an integer or a float returns the same re
 A function that reads the stored value is valid after grouping only inside a grouping key, as on the legacy table, where it reads the `properties` column.
 A whole properties document cannot be a grouping key: HogQL rejects `GROUP BY properties` on both events tables, whether the document is named directly, by select-list position, through an alias, inside a tuple key, under GROUP BY ALL, or as a column of a subquery, CTE, view or union.
 The native table reads a key as a subcolumn, which ClickHouse does not accept as a function of the grouped document, so a key read after `GROUP BY properties` works on the legacy table only; rejecting the key everywhere keeps a query from changing behavior at the switch.
-Group by the keys the query reads, or by `uuid` for one row per event; an expression over the document such as `toString(properties)` is not rejected.
+Group by the keys the query reads, or by `uuid` for one row per event; an expression over the document such as `toString(properties)` is not rejected as a grouping key on the legacy table, and the native table rejects it like any other function on the document.
 When a join constraint needs a lazy join of the joined events table, HogQL wraps that table in a subquery and the outer query reads the subquery's columns.
 The subquery exports the columns, lazy-join fields and property keys the outer query reads, found by their resolved table binding rather than by alias text.
 A property key is exported as its stored value and the outer read keeps its own conversion, so a Numeric definition and an explicit string parser read the same export.

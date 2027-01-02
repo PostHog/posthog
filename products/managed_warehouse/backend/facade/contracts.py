@@ -308,6 +308,7 @@ class ManagedWarehouseBackfillState:
 class ManagedWarehouseSourceJobWorkflow(StrEnum):
     COPY = "copy"
     REGISTER = "register"
+    REGISTER_GIGAHOG = "register_gigahog"
 
 
 class ManagedWarehouseSourceJobStatus(StrEnum):

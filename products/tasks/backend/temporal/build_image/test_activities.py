@@ -1,12 +1,15 @@
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.test import override_settings
 
 from parameterized import parameterized
 
+from products.tasks.backend.models import SandboxCustomImage
 from products.tasks.backend.temporal.build_image.activities import (
     SCAN_JUDGE_AI_PRODUCT,
     SCAN_JUDGE_MODEL,
+    _capture_build_finished,
     _judge_spec_safety,
     _parse_scan_verdict,
 )
@@ -49,3 +52,29 @@ def test_security_scan_uses_glm_json_output(mock_build_client: MagicMock) -> Non
     request = mock_build_client.return_value.chat.completions.create.call_args.kwargs
     assert request["model"] == SCAN_JUDGE_MODEL == "zai-org/glm-5.2"
     assert request["response_format"] == {"type": "json_object"}
+
+
+class TestCaptureBuildFinished(BaseTest):
+    @parameterized.expand([("succeeded",), ("failed",)])
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_attributes_event_to_user_who_started_build(self, status: str, mock_capture: MagicMock) -> None:
+        image = SandboxCustomImage(team=self.team, created_by=self.user, name="img")
+        image.save()
+
+        _capture_build_finished(image, status, self.user.id)  # type: ignore[arg-type]
+
+        mock_capture.assert_called_once()
+        kwargs = mock_capture.call_args.kwargs
+        assert kwargs["distinct_id"] == str(self.user.distinct_id)
+        assert kwargs["event"] == "Sandbox custom image build finished"
+        assert {"status": status, "image_id": str(image.id)}.items() <= kwargs["properties"].items()
+        assert kwargs["groups"]["project"] == str(self.team.uuid)
+
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_skips_builds_without_a_starting_user(self, mock_capture: MagicMock) -> None:
+        image = SandboxCustomImage(team=self.team, created_by=self.user, name="img")
+        image.save()
+
+        _capture_build_finished(image, "succeeded", None)
+
+        mock_capture.assert_not_called()

@@ -1,27 +1,18 @@
 rules:
     - id: slack-api-calls-go-through-egress
       message: |
-          Outbound Slack Web API calls must go through the recorded egress clients.
+          Slack SDK clients must be the recorded egress clients.
 
-          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`) for
-          Slack SDK calls and `posthog.egress.slack.transport.slack_request` for direct HTTP.
-          Incoming webhooks and interactivity response URLs are outside this rule because their
-          secret URL, not a workspace ID, owns the budget. See `posthog/egress/slack/README.md`.
+          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`) instead of a
+          plain `slack_sdk` `WebClient` or `AsyncWebClient`. See `posthog/egress/slack/README.md`.
 
-          The direct-HTTP half only catches literal/f-string URLs on the `requests` module, and the
-          SDK half only a plain `WebClient` / `AsyncWebClient` import. The other shapes are caught by
-          `slack-api-calls-go-through-egress-wide`. Suppress a legitimate exception with
-          `# nosemgrep: slack-api-calls-go-through-egress -- <reason>`.
+          This rule only catches a plain `WebClient` / `AsyncWebClient` import. The other import
+          shapes are caught by `slack-api-calls-go-through-egress-wide`, and direct HTTP calls to
+          `slack.com/api` by `vendor-api-hosts-go-through-egress`. Suppress a legitimate exception
+          with `# nosemgrep: slack-api-calls-go-through-egress -- <reason>`.
       languages: [python]
       severity: ERROR
       pattern-either:
-          - patterns:
-                - pattern-either:
-                      - pattern: requests.$METHOD($URL, ...)
-                      - pattern: requests.request($METHOD, $URL, ...)
-                - metavariable-regex:
-                      metavariable: $URL
-                      regex: .*slack\.com/api.*
           - patterns:
                 - pattern-inside: |
                       from slack_sdk import WebClient
@@ -45,17 +36,13 @@ rules:
 
     - id: slack-api-calls-go-through-egress-wide
       message: |
-          Outbound Slack Web API calls must go through the recorded egress clients. This rule catches
-          the shapes that `slack-api-calls-go-through-egress` misses: a `WebClient` or
-          `AsyncWebClient` that is aliased (`from slack_sdk import WebClient as X`), imported from
-          another `slack_sdk` module or called through the module (`slack_sdk.WebClient(...)`), and a
-          `slack.com/api` URL called through a variable, `requests.Session`, `httpx`, `aiohttp` or
-          `urllib.request`.
+          Slack SDK clients must be the recorded egress clients. This rule catches the shapes that
+          `slack-api-calls-go-through-egress` misses: a `WebClient` or `AsyncWebClient` that is
+          aliased (`from slack_sdk import WebClient as X`), imported from another `slack_sdk` module,
+          or called through the module (`slack_sdk.WebClient(...)`).
 
-          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`) for Slack SDK
-          calls and `posthog.egress.slack.transport.slack_request` for direct HTTP. Incoming webhooks
-          and interactivity response URLs are outside this rule because their secret URL, not a
-          workspace ID, owns the budget. See `posthog/egress/slack/README.md`.
+          Use `posthog.egress.slack.client.SlackWebClient` (or `SlackAsyncWebClient`). See
+          `posthog/egress/slack/README.md`.
 
           Suppress a legitimate exception with
           `# nosemgrep: slack-api-calls-go-through-egress-wide -- <reason>`.
@@ -121,109 +108,6 @@ rules:
                                         - pattern-inside: |
                                               from slack_sdk.web.client import WebClient
                                               ...
-                - patterns:
-                      - pattern-either:
-                            - patterns:
-                                  - pattern-either:
-                                        - pattern: requests.$METHOD($URL, ...)
-                                        - pattern: requests.Session().$METHOD($URL, ...)
-                                        - pattern: httpx.$METHOD($URL, ...)
-                                        - pattern: httpx.Client(...).$METHOD($URL, ...)
-                                        - pattern: httpx.AsyncClient(...).$METHOD($URL, ...)
-                                        - pattern: aiohttp.ClientSession(...).$METHOD($URL, ...)
-                                        - patterns:
-                                              - pattern: $S.$METHOD($URL, ...)
-                                              - pattern-either:
-                                                    - pattern-inside: |
-                                                          $S = requests.Session()
-                                                          ...
-                                                    - pattern-inside: |
-                                                          $S = httpx.Client(...)
-                                                          ...
-                                                    - pattern-inside: |
-                                                          $S = httpx.AsyncClient(...)
-                                                          ...
-                                                    - pattern-inside: |
-                                                          $S = aiohttp.ClientSession(...)
-                                                          ...
-                                                    - pattern-inside: |
-                                                          with requests.Session() as $S:
-                                                              ...
-                                                    - pattern-inside: |
-                                                          with httpx.Client(...) as $S:
-                                                              ...
-                                                    - pattern-inside: |
-                                                          async with httpx.AsyncClient(...) as $S:
-                                                              ...
-                                                    - pattern-inside: |
-                                                          async with aiohttp.ClientSession(...) as $S:
-                                                              ...
-                                  # Only the HTTP verbs send a request. `httpx.URL(...)` and `Session().mount(...)`
-                                  # take a URL and send nothing.
-                                  - metavariable-regex:
-                                        metavariable: $METHOD
-                                        regex: ^(get|post|put|patch|delete|head|options)$
-                            - pattern: requests.request($M, $URL, ...)
-                            - pattern: requests.Session().request($M, $URL, ...)
-                            - pattern: httpx.request($M, $URL, ...)
-                            - pattern: httpx.Client(...).request($M, $URL, ...)
-                            - pattern: httpx.AsyncClient(...).request($M, $URL, ...)
-                            - pattern: aiohttp.request($M, $URL, ...)
-                            - pattern: aiohttp.ClientSession(...).request($M, $URL, ...)
-                            - patterns:
-                                  - pattern: $S.request($M, $URL, ...)
-                                  - pattern-either:
-                                        - pattern-inside: |
-                                              $S = requests.Session()
-                                              ...
-                                        - pattern-inside: |
-                                              $S = httpx.Client(...)
-                                              ...
-                                        - pattern-inside: |
-                                              $S = httpx.AsyncClient(...)
-                                              ...
-                                        - pattern-inside: |
-                                              $S = aiohttp.ClientSession(...)
-                                              ...
-                                        - pattern-inside: |
-                                              with requests.Session() as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              with httpx.Client(...) as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              async with httpx.AsyncClient(...) as $S:
-                                                  ...
-                                        - pattern-inside: |
-                                              async with aiohttp.ClientSession(...) as $S:
-                                                  ...
-                            - pattern: urllib.request.urlopen($URL, ...)
-                            - pattern: urlopen($URL, ...)
-                      # Skip what `slack-api-calls-go-through-egress` already reports: a `requests` call whose argument text names the API.
-                      - pattern-not:
-                            patterns:
-                                - pattern: requests.$METHOD($URL, ...)
-                                - metavariable-regex:
-                                      metavariable: $METHOD
-                                      regex: ^(get|post|put|patch|delete|head|options)$
-                                - metavariable-regex:
-                                      metavariable: $URL
-                                      regex: .*slack\.com/api.*
-                      - pattern-not:
-                            patterns:
-                                - pattern: requests.request($M, $URL, ...)
-                                - metavariable-regex:
-                                      metavariable: $URL
-                                      regex: .*slack\.com/api.*
-                      - metavariable-pattern:
-                            metavariable: $URL
-                            pattern-either:
-                                - pattern: |
-                                      "=~/.*slack\.com/api.*/"
-                                - pattern: |
-                                      "=~/.*slack\.com/api.*/" + ...
-                                - pattern: |
-                                      f"=~/.*slack\.com/api.*/"
       paths:
           include:
               - common/**/*.py

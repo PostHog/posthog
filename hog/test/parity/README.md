@@ -33,6 +33,7 @@ Native scenarios compare `hog error-tracking upload` with `posthog-cli symbol-se
 `native/build.sh` builds the binaries from the small C files in `native/src/` with Xcode's clang and ld.lld. Their DWARF records `/tmp/hog-parity-native` as the build folder.
 The fixtures cover a fat dSYM, loose Mach-O DWARF files, files without debug info or a build ID, and two files that share a build ID.
 The `--include-source` scenarios put `native/src/` back in that folder first with the `setup` hook, and one scenario leaves it empty to cover sources that can't be read.
+The `--source-root` scenario replaces `badge.c` with a link into a sibling folder whose name starts with the source root's, so its canonical path is outside the root and it is left out.
 
 The `release`, `extract` and `download` scenarios compare requests and the files each CLI writes. The `schema-pull` scenarios do the same for each language, and for a types-only TypeScript module (`--sdk none`) written to the default path, a folder, and the path and SDK saved in `posthog.json`. The fake server stores symbol sets for download, built by the test-only writer in `symbol-set-writer.ts`, which both CLIs only read.
 

@@ -18,7 +18,7 @@ Two fetch paths:
 import re
 import dataclasses
 import urllib.parse
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional
 
@@ -34,7 +34,7 @@ from products.warehouse_sources.sources.hubspot.helpers import (
     _get_property_names,
     raise_for_hubspot_status,
 )
-from products.warehouse_sources.sources.hubspot.metadata import METADATA_FETCHERS
+from products.warehouse_sources.sources.hubspot.metadata import INCREMENTAL_METADATA_FETCHERS, METADATA_FETCHERS
 from products.warehouse_sources.sources.hubspot.settings import (
     ASSOCIATIONS_BATCH_SIZE,
     DEFAULT_PROPS,
@@ -52,6 +52,7 @@ from products.warehouse_sources.sources.sdk import (
     BoundaryCheckpoint,
     ResumableSourceManager,
     SourceResponse,
+    format_datetime,
     make_tracked_session,
 )
 from products.warehouse_sources.sources.sdk.internals import Batcher
@@ -899,6 +900,7 @@ def hubspot_source(
     source_id: str | None = None,
     db_incremental_field_last_value: Any = None,
     use_search_path: bool = False,
+    should_use_incremental_field: bool = False,
     *,
     # Required (no default) so a cross-module caller can't silently downgrade a pinned
     # source to the legacy version by forgetting to thread it. Internal request helpers
@@ -913,24 +915,45 @@ def hubspot_source(
     - `use_search_path=False` → GET path (full refresh, seed incremental, or endpoints without
       search support).
 
-    Lookup tables (pipelines, pipeline stages, property definitions, owners) take neither path:
-    they aren't CRM objects, so they go straight to their own fetcher and are always full refresh.
+    Tables that are not CRM objects (pipelines, owners, audit logs, ...) take neither path: they go
+    straight to their own fetcher, which filters on the watermark only when the endpoint can.
     """
     metadata_config = HUBSPOT_METADATA_ENDPOINTS.get(endpoint)
     if metadata_config is not None:
-        fetcher = METADATA_FETCHERS[endpoint]
-        return SourceResponse(
-            name=endpoint,
-            items=lambda: fetcher(
+        if endpoint in INCREMENTAL_METADATA_FETCHERS:
+            incremental_start = (
+                format_datetime(db_incremental_field_last_value, "iso_z_millis")
+                if should_use_incremental_field and db_incremental_field_last_value is not None
+                else None
+            )
+            incremental_fetcher = INCREMENTAL_METADATA_FETCHERS[endpoint]
+            metadata_items: Callable[[], Iterator[list[dict[str, Any]]]] = lambda: incremental_fetcher(
                 api_key=api_key,
                 refresh_token=refresh_token,
                 logger=logger,
                 source_id=source_id,
                 api_version=api_version,
-            ),
+                incremental_start=incremental_start,
+            )
+        else:
+            fetcher = METADATA_FETCHERS[endpoint]
+            metadata_items = lambda: fetcher(
+                api_key=api_key,
+                refresh_token=refresh_token,
+                logger=logger,
+                source_id=source_id,
+                api_version=api_version,
+            )
+        partition_key = metadata_config.partition_key
+        return SourceResponse(
+            name=endpoint,
+            items=metadata_items,
             primary_keys=metadata_config.primary_keys,
             partition_count=1,
             partition_size=1,
+            partition_mode="datetime" if partition_key else None,
+            partition_format="month" if partition_key else None,
+            partition_keys=[partition_key] if partition_key else None,
         )
 
     endpoint_config = HUBSPOT_ENDPOINTS[endpoint]

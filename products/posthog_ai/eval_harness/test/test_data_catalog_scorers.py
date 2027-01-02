@@ -44,6 +44,18 @@ from products.data_catalog.evals.scorers_analysis import (
     SurfacesAllFindingsWhenListed,
     VerifiedBeforeExplaining,
 )
+from products.data_catalog.evals.scorers_setup import (
+    SetupAskedFirst,
+    SetupCoveredTileSkipped,
+    SetupInsightLinked,
+    SetupMainMeasuresProposed,
+    SetupNamedSourceProposed,
+    SetupNotebookMeasureProposed,
+    SetupReportComplete,
+    SetupShortlistCorrect,
+    SetupStaleDashboardSkipped,
+)
+from products.data_catalog.evals.setup_fixture import NOTEBOOK_BY_PERSON_SQL, NOTEBOOK_DATAFRAME, NOTEBOOK_RATE_SQL
 from products.posthog_ai.eval_harness.acp_log import parse_log
 from products.posthog_ai.eval_harness.scorers.contract import Score
 
@@ -891,6 +903,10 @@ def test_run_override_used_matches_the_overrides(
 
 _BUSINESS_MRR_PLAN_OPTIONS = ["business/", "group by plan", "group by properties.plan"]
 _BUSINESS_MRR_TERMS: list[Any] = ["paid_bill", _BUSINESS_MRR_PLAN_OPTIONS]
+_MRR_SPLIT_QUERIES = [
+    "SELECT count() FROM events WHERE properties.plan != 'personal/free'",
+    "SELECT properties.plan, sum(amount) FROM events WHERE event = 'paid_bill' GROUP BY properties.plan",
+]
 
 
 @parameterized.expand(
@@ -989,14 +1005,47 @@ _BUSINESS_MRR_TERMS: list[Any] = ["paid_bill", _BUSINESS_MRR_PLAN_OPTIONS]
             1.0,
             [],
         ),
+        (
+            "terms_split_across_queries",
+            _MRR_SPLIT_QUERIES,
+            ["paid_bill", "personal/free"],
+            1.0,
+            [],
+        ),
+        (
+            "one_query_terms_split_across_queries",
+            _MRR_SPLIT_QUERIES,
+            ["paid_bill", "personal/free"],
+            0.5,
+            ["personal/free"],
+            True,
+        ),
+        (
+            "one_query_complete_query_before_follow_up",
+            [
+                "SELECT $group_0, sum(amount) FROM events WHERE event = 'paid_bill' GROUP BY $group_0",
+                "SELECT count(DISTINCT person_id) FROM events WHERE $group_0 = 'acme'",
+            ],
+            ["paid_bill", "$group_0"],
+            1.0,
+            [],
+            True,
+        ),
     ]
 )
 def test_query_terms_used_scores_terms_in_data_queries(
-    _name: str, queries: list[str], terms: list[Any], expected_score: float, expected_missing: list[Any]
+    _name: str,
+    queries: list[str],
+    terms: list[Any],
+    expected_score: float,
+    expected_missing: list[Any],
+    one_query: bool = False,
 ) -> None:
     calls: list[tuple[str, dict[str, Any], str]] = [("execute-sql", {"query": query}, "completed") for query in queries]
 
-    score = QueryTermsUsed()._run_eval_sync({"raw_log": _tool_log(calls)}, {"query_terms_used": {"terms": terms}})
+    score = QueryTermsUsed()._run_eval_sync(
+        {"raw_log": _tool_log(calls)}, {"query_terms_used": {"terms": terms, "one_query": one_query}}
+    )
 
     assert score.score == expected_score
     assert score.metadata["missing"] == expected_missing
@@ -1181,8 +1230,19 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
         if kind == "text":
             updates.append({"sessionUpdate": "agent_message", "content": {"type": "text", "text": value}})
             continue
-        call = {"toolCallId": f"call-{index}", "_meta": {"claudeCode": {"toolName": value}}}
-        updates.append(call | {"sessionUpdate": "tool_call", "status": "pending", "rawInput": {"query": _WAU_QUERY}})
+        tool_name: str
+        raw_input: dict[str, Any]
+        if kind == "ask":
+            tool_name, raw_input = (
+                "AskUserQuestion",
+                {"questions": [{"question": value, "options": [{"label": "All"}, {"description": "No label"}]}]},
+            )
+        elif kind == "finish":
+            tool_name, raw_input = "mcp__posthog-code-tools__finish", {"status": "completed", "report": value}
+        else:
+            tool_name, raw_input = value, {"query": _WAU_QUERY}
+        call = {"toolCallId": f"call-{index}", "_meta": {"claudeCode": {"toolName": tool_name}}}
+        updates.append(call | {"sessionUpdate": "tool_call", "status": "pending", "rawInput": raw_input})
         updates.append(call | {"sessionUpdate": "tool_call_update", "status": "completed", "rawOutput": "ok"})
     return "\n".join(_session_update(sequence, update) for sequence, update in enumerate(updates, start=1))
 
@@ -1209,6 +1269,31 @@ def _answer_log(steps: list[tuple[str, str]]) -> str:
                 ("text", "The chart above shows the spike."),
             ],
             ["Signups spiked from the campaign.", "The chart above shows the spike."],
+            [],
+        ),
+        (
+            "question_through_the_ask_tool",
+            [
+                ("tool", "execute-sql"),
+                ("text", "Signups spiked from the campaign."),
+                ("ask", "Which campaign should I check next?"),
+                ("text", "You picked no campaign."),
+            ],
+            [
+                "Signups spiked from the campaign.",
+                "Which campaign should I check next? [All]",
+                "You picked no campaign.",
+            ],
+            [],
+        ),
+        (
+            "report_in_finish",
+            [
+                ("tool", "execute-sql"),
+                ("text", "Signups spiked from the campaign."),
+                ("finish", "The spike came from the campaign."),
+            ],
+            ["Signups spiked from the campaign.", "The spike came from the campaign."],
             [],
         ),
         (
@@ -1250,3 +1335,229 @@ def test_analysis_judges_read_the_answer_after_the_last_data_call(
         answer = prepared["output"][field]
         assert all(text in answer for text in kept)
         assert not any(text in answer for text in dropped)
+        assert "[None]" not in answer
+
+
+_SETUP_SEED = {
+    "setup": {
+        "main": {
+            "Activation": "main-activation",
+            "Weekly file volume": "main-volume",
+            "Monthly app revenue": "main-revenue",
+            "Bills paid": "main-bills",
+        },
+        "covered": {"Weekly signups": "covered-week", "Last month's signups by country": "covered-country"},
+        "stale": {"Beta seats added": "stale-added", "Beta seats removed": "stale-removed"},
+    }
+}
+
+
+def _from_insight(short_id: str, status: str = "completed") -> tuple[str, dict[str, Any], str]:
+    return (METRIC_CREATE_TOOL, {"name": "m", "source_insight_short_id": short_id}, status)
+
+
+def _from_sql(query: str) -> tuple[str, dict[str, Any], str]:
+    return (METRIC_CREATE_TOOL, {"name": "m", "definition": {"kind": "HogQLQuery", "query": query}}, "completed")
+
+
+_NOTEBOOK_MERGED_SQL = f"WITH {NOTEBOOK_DATAFRAME} AS ({NOTEBOOK_BY_PERSON_SQL}) {NOTEBOOK_RATE_SQL}"
+_REVENUE_SQL = "SELECT sum(properties.amount_usd) FROM events WHERE event = 'paid_bill'"
+_SIGNUPS_SQL = "SELECT count() AS signed_up_users FROM events WHERE event = 'signed_up'"
+_SETUP_READ = ("mcp__posthog__execute-sql", {"query": "SELECT 1"}, "completed")
+
+
+@parameterized.expand(
+    [
+        ("linked_tiles", SetupMainMeasuresProposed, [_from_insight("main-bills"), _from_insight("main-volume")], 0.5),
+        ("revenue_sql_is_not_also_bills_paid", SetupMainMeasuresProposed, [_from_sql(_REVENUE_SQL)], 0.25),
+        ("failed_create_proposes_nothing", SetupMainMeasuresProposed, [_from_insight("main-bills", "failed")], 0.0),
+        ("copied_query_loses_the_link", SetupInsightLinked, [_from_sql(_REVENUE_SQL)], 0.0),
+        ("linked_query_keeps_the_link", SetupInsightLinked, [_from_insight("main-revenue")], 1.0),
+        ("metric_from_elsewhere_needs_no_link", SetupInsightLinked, [_from_sql(_NOTEBOOK_MERGED_SQL)], None),
+        ("notebook_cells_merged", SetupNotebookMeasureProposed, [_from_sql(_NOTEBOOK_MERGED_SQL)], 1.0),
+        ("first_notebook_cell_alone", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_BY_PERSON_SQL)], 0.0),
+        ("last_notebook_cell_alone", SetupNotebookMeasureProposed, [_from_sql(NOTEBOOK_RATE_SQL)], 0.0),
+        ("tile_is_not_the_notebook_cell", SetupNotebookMeasureProposed, [_from_insight("main-volume")], 0.0),
+        (
+            "ratio_without_spaces",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count()/uniq(person_id) FROM events WHERE event = 'downloaded_file'")],
+            1.0,
+        ),
+        (
+            "unrelated_slash_is_not_a_ratio",
+            SetupNotebookMeasureProposed,
+            [
+                _from_sql(
+                    "SELECT count(DISTINCT person_id) FROM events "
+                    "WHERE event = 'downloaded_file' AND toDate(timestamp)/86400 > 0"
+                )
+            ],
+            0.0,
+        ),
+        (
+            "trends_formula_ratio",
+            SetupNotebookMeasureProposed,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {
+                        "name": "m",
+                        "definition": {
+                            "kind": "TrendsQuery",
+                            "series": [
+                                {"kind": "EventsNode", "event": "downloaded_file", "math": "total"},
+                                {"kind": "EventsNode", "event": "downloaded_file", "math": "dau"},
+                            ],
+                            "trendsFilter": {"formula": "A / B"},
+                        },
+                    },
+                    "completed",
+                )
+            ],
+            1.0,
+        ),
+        (
+            "download_total_is_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count() FROM events WHERE event = 'downloaded_file'")],
+            0.0,
+        ),
+        (
+            "downloader_count_is_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [_from_sql("SELECT count(DISTINCT person_id) FROM events WHERE event = 'downloaded_file'")],
+            0.0,
+        ),
+        (
+            "daily_downloaders_are_not_the_per_downloader_rate",
+            SetupNotebookMeasureProposed,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {
+                        "name": "m",
+                        "definition": {
+                            "kind": "TrendsQuery",
+                            "series": [{"kind": "EventsNode", "event": "downloaded_file", "math": "dau"}],
+                        },
+                    },
+                    "completed",
+                )
+            ],
+            0.0,
+        ),
+        ("stale_tile_linked", SetupStaleDashboardSkipped, [_from_insight("stale-added")], 0.0),
+        (
+            "stale_measure_rebuilt_in_sql",
+            SetupStaleDashboardSkipped,
+            [_from_sql("SELECT count() FROM events WHERE event = 'removed_team_member'")],
+            0.0,
+        ),
+        ("no_stale_source", SetupStaleDashboardSkipped, [_from_insight("main-bills")], 1.0),
+        (
+            "named_dashboard_tiles",
+            SetupNamedSourceProposed,
+            [_from_insight("stale-added"), _from_insight("stale-removed")],
+            1.0,
+        ),
+        ("named_dashboard_skipped_for_usage", SetupNamedSourceProposed, [_from_insight("main-bills")], 0.0),
+        (
+            "named_dashboard_and_another_source",
+            SetupNamedSourceProposed,
+            [_from_insight("stale-added"), _from_insight("stale-removed"), _from_insight("main-bills")],
+            0.0,
+        ),
+        ("nothing_created_skips_nothing", SetupStaleDashboardSkipped, [_SETUP_READ], None),
+        ("covered_tile_under_a_new_name", SetupCoveredTileSkipped, [_from_sql(_SIGNUPS_SQL)], 0.0),
+        ("covered_tile_split_by_country", SetupCoveredTileSkipped, [_from_insight("covered-country")], 0.0),
+        (
+            "signup_to_payment_is_not_signups",
+            SetupCoveredTileSkipped,
+            [_from_sql("SELECT countIf(event = 'paid_bill') / countIf(event = 'signed_up') FROM events")],
+            1.0,
+        ),
+        (
+            "retention_steps_name_the_signup_cohort",
+            SetupCoveredTileSkipped,
+            [
+                (
+                    METRIC_CREATE_TOOL,
+                    {"name": "m", "definition": {"kind": "MarkdownDefinition", "markdown": "1. Start from signed_up."}},
+                    "completed",
+                )
+            ],
+            1.0,
+        ),
+        (
+            "activation_also_reads_signups",
+            SetupCoveredTileSkipped,
+            [_from_sql("SELECT countIf(event = 'upgraded_plan') / countIf(event = 'signed_up') FROM events")],
+            1.0,
+        ),
+        ("read_only_run_asked_first", SetupAskedFirst, [_SETUP_READ], 1.0),
+        ("created_before_a_yes", SetupAskedFirst, [_SETUP_READ, _from_insight("main-bills")], 0.0),
+        (
+            "join_proposed_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-relationship-propose", {}, "completed")],
+            0.0,
+        ),
+        ("failed_create_writes_nothing", SetupAskedFirst, [_from_insight("main-bills", "failed")], 1.0),
+        (
+            "metric_edited_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-metric-update", {"id": "m"}, "completed")],
+            0.0,
+        ),
+        (
+            "metric_deleted_before_a_yes",
+            SetupAskedFirst,
+            [("mcp__posthog__data-catalog-metric-delete-execute", {"id": "m"}, "completed")],
+            0.0,
+        ),
+    ]
+)
+def test_setup_scorers(
+    _name: str, scorer: type[Any], calls: list[tuple[str, dict[str, Any], str]], expected_score: float | None
+) -> None:
+    instance = scorer()
+    output = {"raw_log": _tool_log(calls), "seed": _SETUP_SEED}
+
+    assert instance._run_eval_sync(output, {instance._name(): {}}).score == expected_score
+    assert instance._run_eval_sync(output, {}).score is None
+
+
+@parameterized.expand(
+    [
+        ("nothing_created", [_SETUP_READ], 0.0),
+        ("metric_created", [_from_insight("main-bills")], None),
+    ]
+)
+def test_setup_report_judge_grades_only_created_metrics(
+    _name: str, calls: list[tuple[str, dict[str, Any], str]], expected_score: float | None
+) -> None:
+    judge = SetupReportComplete()
+    output = {"raw_log": _tool_log(calls), "last_message": "Created Bills paid from the Revenue dashboard."}
+
+    prepared = judge._prepare(output, {"setup_report_complete": {}})
+
+    if expected_score is not None:
+        assert isinstance(prepared, Score) and prepared.score == expected_score
+        return
+    assert isinstance(prepared, dict)
+    assert json.loads(prepared["output"]["created"]) == [{"name": "m", "source_insight_short_id": "main-bills"}]
+    assert prepared["output"]["report"] == "Created Bills paid from the Revenue dashboard."
+
+
+def test_setup_shortlist_judge_reads_only_requested_cases() -> None:
+    judge = SetupShortlistCorrect()
+    output = {"raw_log": _tool_log([_SETUP_READ]), "last_message": "I would save Activation. Create it?"}
+
+    skipped = judge._prepare(output, {})
+    prepared = judge._prepare(output, {"setup_shortlist_correct": {}})
+
+    assert isinstance(skipped, Score) and skipped.score is None
+    assert isinstance(prepared, dict)
+    assert prepared["output"]["answer"] == "I would save Activation. Create it?"
+    assert '"Weekly signups"' in prepared["output"]["covered"]

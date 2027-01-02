@@ -18,13 +18,9 @@ from posthog.models import Organization, Team
 
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.contracts import ReopenedSweptRunsRow
-from products.tasks.backend.models import (
-    ENDED_BY_STALE_SWEEP_STATE_KEY,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import ENDED_BY_STALE_SWEEP_STATE_KEY, Task, TaskRun
 from products.tasks.backend.stale_runs import WorkflowLiveness
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 
 WORKFLOW_RUNNING = SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)

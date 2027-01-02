@@ -22,7 +22,12 @@ class TestFinnworldsSource:
         self.source = FinnworldsSource()
         self.team_id = 123
         self.config = FinnworldsSourceConfig(
-            api_key="fw-test", tickers="AAPL, MSFT", countries="United Kingdom", currencies="usd eur"
+            api_key="fw-test",
+            tickers="AAPL, MSFT",
+            countries="United Kingdom",
+            currencies="usd eur",
+            etf_tickers="qqq, spy",
+            mutual_fund_tickers="VFIAX",
         )
 
     def test_validate_credentials_failure(self) -> None:
@@ -38,6 +43,8 @@ class TestFinnworldsSource:
             ("tickers", MAX_TICKERS, "Too many tickers"),
             ("countries", MAX_COUNTRIES, "Too many countries"),
             ("currencies", MAX_CURRENCIES, "Too many currencies"),
+            ("etf_tickers", MAX_TICKERS, "Too many ETF tickers"),
+            ("mutual_fund_tickers", MAX_TICKERS, "Too many mutual fund tickers"),
         ]
     )
     def test_validate_credentials_rejects_oversized_lists(self, field: str, limit: int, expected: str) -> None:
@@ -73,4 +80,6 @@ class TestFinnworldsSource:
         assert kwargs["tickers"] == ["AAPL", "MSFT"]
         assert kwargs["countries"] == ["United_Kingdom"]
         assert kwargs["currencies"] == ["USD", "EUR"]
+        assert kwargs["etf_tickers"] == ["QQQ", "SPY"]
+        assert kwargs["mutual_fund_tickers"] == ["VFIAX"]
         assert kwargs["logger"] is inputs.logger

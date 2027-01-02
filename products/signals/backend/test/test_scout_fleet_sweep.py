@@ -161,6 +161,11 @@ class TestFleetFingerprint(SimpleTestCase):
     @parameterized.expand(
         [
             ("release percent", {"withheld_release_rollout": {WITHHELD: 50}}, True),
+            (
+                "release experiment",
+                {"withheld_release_experiments": {WITHHELD: {"flag_key": "release", "enrollment_percent": 10}}},
+                True,
+            ),
             ("withheld list", {"withheld_skills": [WITHHELD, "signals-scout-logs"]}, True),
             ("tick cap", {"max_runs_per_tick": 3}, False),
         ]

@@ -1,5 +1,5 @@
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
-import { LazyLoader } from '~/common/utils/lazy-loader'
+import { DEFAULT_LOADER_RETRY, LazyLoader } from '~/common/utils/lazy-loader'
 import { logger } from '~/common/utils/logger'
 import { isValidTeamId } from '~/common/utils/team-manager'
 
@@ -53,10 +53,12 @@ export class RecipientsManagerService {
         this.lazyLoader = new LazyLoader({
             name: 'recipients_manager',
             loader: async (ids) => await this.fetchRecipients(ids, false),
+            loaderRetry: DEFAULT_LOADER_RETRY,
         })
         this.anyCaseLoader = new LazyLoader({
             name: 'recipients_manager_any_case',
             loader: async (ids) => await this.fetchRecipients(ids, true),
+            loaderRetry: DEFAULT_LOADER_RETRY,
         })
     }
 

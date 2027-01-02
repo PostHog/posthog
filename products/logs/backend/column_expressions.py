@@ -87,6 +87,10 @@ class _ScalarValidator(TraversingVisitor):
     def visit_placeholder(self, node: ast.Placeholder) -> None:
         raise ValueError("Custom columns cannot contain placeholders")
 
+    def visit_hogqlx_tag(self, node: ast.HogQLXTag) -> None:
+        # The resolver expands tags such as <HogQLQuery /> into subqueries.
+        raise ValueError("Custom columns cannot contain HogQLX tags")
+
     def visit_window_function(self, node: ast.WindowFunction) -> None:
         # Window functions (e.g. `row_number() over (order by timestamp)`) evaluate over a frame of
         # rows, not per-row, forcing ClickHouse to process every matching log before the page limit
@@ -107,7 +111,7 @@ class _ScalarValidator(TraversingVisitor):
 
 
 def _validate_scalar(expr: ast.Expr) -> None:
-    """Reject subqueries, aggregations, row-multiplying and value-generating functions, and unresolved
+    """Reject subqueries, HogQLX tags, aggregations, row-multiplying and value-generating functions, and unresolved
     placeholders anywhere in `expr`.
 
     Scalar function calls, field access, arithmetic, conditionals, and constants all

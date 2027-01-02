@@ -13,6 +13,7 @@ template: HogFunctionTemplateDC = HogFunctionTemplateDC(
     icon_url="/static/services/loops.png",
     category=["Email Marketing"],
     code_language="hog",
+    # nosemgrep: vendor-api-hosts-go-through-egress -- Hog source that the CDP runs, not a Python call
     code="""
 if (empty(inputs.email)) {
     print('No email set. Skipping...')
@@ -112,6 +113,7 @@ template_send_event: HogFunctionTemplateDC = HogFunctionTemplateDC(
     icon_url="/static/services/loops.png",
     category=["Email Marketing"],
     code_language="hog",
+    # nosemgrep: vendor-api-hosts-go-through-egress -- Hog source that the CDP runs, not a Python call
     code="""
 if (empty(inputs.email)) {
     print('No email set. Skipping...')

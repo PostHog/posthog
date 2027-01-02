@@ -15,6 +15,7 @@ from products.warehouse_sources.backend.ad_hoc_sync import (
     trigger_ad_hoc_sync,
 )
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import SourceTypePausedError
 
 logger = structlog.get_logger(__name__)
 
@@ -167,6 +168,9 @@ class Command(BaseCommand):
             return False
         except SyncStillRunningError:
             logger.warning("Sync still stopping, skipping", schema_id=str(schema.id), team_id=schema.team_id)
+            return False
+        except SourceTypePausedError:
+            logger.warning("Source type paused, skipping", schema_id=str(schema.id), team_id=schema.team_id)
             return False
 
         self.stdout.write(f"  triggered {schema.id} workflow_id={trigger.workflow_id}")

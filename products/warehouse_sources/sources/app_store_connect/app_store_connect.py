@@ -80,6 +80,12 @@ MAX_APPS_LISTED_IN_ERROR = 10
 _PEM_HEADER = "-----BEGIN PRIVATE KEY-----"
 _PEM_FOOTER = "-----END PRIVATE KEY-----"
 _NON_ALNUM = re.compile(r"[^0-9a-z]+")
+# An App Store link ends its path in "id<Apple ID>", and people paste the link for the ID. The
+# slug before it can also look like "id<digits>", so only the last path segment counts.
+_APP_STORE_LINK_ID = re.compile(r"(?:^|/)id(\d+)/?$")
+# A query or fragment runs to the next whitespace. It becomes a separator, so a comma inside it
+# does not split the list and an ID after it stays separate.
+_LINK_QUERY_OR_FRAGMENT = re.compile(r"[?#]\S*")
 
 
 class AppStoreConnectAuthError(Exception):
@@ -667,14 +673,26 @@ def _load_resume(
     return manager.load_state() if manager.can_resume() else None
 
 
-def parse_app_ids(raw: str | None) -> frozenset[str]:
+def parse_app_ids(raw: str | list[Any] | None) -> frozenset[str]:
     """Split the source's optional app id filter into ids.
 
     An empty result means the source syncs every app the key can read, which is what a blank field
-    has always done. The generator types a text input as ``str``, so the field arrives as one
-    string and is split with the same converter every other multi-value source field uses.
+    has always done. The generator types a text input as ``str``, but a source saved through the API
+    can store the field as a JSON list, so each list item is parsed like a string. A string is split
+    with the same converter every other multi-value source field uses.
     """
-    return frozenset(str_to_optional_list(raw) or ())
+    app_ids: set[str] = set()
+    for item in raw if isinstance(raw, list) else [raw]:
+        if not item:
+            continue
+        without_queries = _LINK_QUERY_OR_FRAGMENT.sub(",", str(item))
+        app_ids.update(_app_id_from_store_link(value) for value in str_to_optional_list(without_queries) or ())
+    return frozenset(app_ids)
+
+
+def _app_id_from_store_link(value: str) -> str:
+    match = _APP_STORE_LINK_ID.search(value)
+    return match.group(1) if match else value
 
 
 def list_apps(

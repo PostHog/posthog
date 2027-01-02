@@ -20,7 +20,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
-from posthog.models import Team
+from posthog.models import Organization, Team
 
 from products.signals.backend.daily_limit import daily_report_limit_gate
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
@@ -70,6 +70,10 @@ class ScoutRunRejection:
     kind: ScoutRunRejectionKind
     reason: str
     detail: str
+
+
+def organization_can_run_tasks(organization: Organization) -> bool:
+    return organization.is_active is not False and not organization.is_pending_deletion
 
 
 def check_fleet_gates(

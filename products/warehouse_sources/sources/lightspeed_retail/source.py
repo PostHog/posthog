@@ -12,7 +12,7 @@ from products.warehouse_sources.sources.lightspeed_retail.lightspeed_retail impo
     lightspeed_retail_source,
     validate_credentials as validate_lightspeed_credentials,
 )
-from products.warehouse_sources.sources.lightspeed_retail.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.lightspeed_retail.settings import INCREMENTAL_FIELDS, endpoints_for_version
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -124,8 +124,10 @@ Your domain prefix is the first part of your store URL — for `mystore.retail.l
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Static endpoint catalog — identical across supported versions, so no vendor call to pin.
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        # Static endpoint catalog; the pin only hides endpoints that its version does not serve.
+        return build_endpoint_schemas(
+            endpoints_for_version(self.resolve_api_version(api_version)), INCREMENTAL_FIELDS, names
+        )
 
     def validate_credentials(
         self,

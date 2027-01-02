@@ -28,6 +28,7 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     always,
+    error_message_matches,
     route,
     scripted_network,
 )
@@ -264,7 +265,7 @@ class TestGetRows:
         )
         assert result.paths == ["/api/card"]
         assert isinstance(result.raised, ValueError)
-        assert "redirect" in str(result.raised).lower()
+        assert error_message_matches(str(result.raised), MetabaseSource().get_non_retryable_errors())
 
     def test_blocks_unsafe_host_at_runtime(self):
         with mock.patch.object(metabase_module, "_is_host_safe", return_value=(False, "internal address")):

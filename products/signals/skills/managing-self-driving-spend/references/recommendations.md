@@ -57,7 +57,7 @@ A scout the system already paused, or warned with `ignored`, needs no pause from
 
 ## What to check
 
-- **Spend limit.** Compare the current limit with billed spend from `posthog:billing-limits-get` and with the monthly estimate, keeping recorded usage separate.
+- **Billing limit.** This is the monthly limit on all of Self-driving, not a scout spend limit. Compare the current limit with billed spend from `posthog:billing-limits-get` and with the monthly estimate, keeping recorded usage separate.
   Billing periods need not match UTC months, so read the period from `posthog:billing-usage-summary-get`. It also shows whether PostHog is limiting the product now.
   If the limit is below the estimate, put this first and say on which day of the period the limit would be reached.
   If billed spend is far below recorded usage, for example $0.00, do not call the limit reached. Say the day is hypothetical, say that billed spend and recorded usage disagree, and ask whether the limit is meant to apply.
@@ -109,6 +109,13 @@ A scout the system already paused, or warned with `ignored`, needs no pause from
   When most of them go to one reviewer, that person can raise only their own threshold with `posthog:inbox-my-settings-update`. Offer it only to that person.
   Use implementation receipts for the affected reports to estimate savings; do not assume all implementation spend would disappear.
   A person who then starts one of those fixes by hand moves its cost to PostHog AI usage, so say that the saving can be partly offset.
+- **Scout spend limits.** When the user asks to cap one scout, recommend its scout spend limit, never the billing limit (see "Scout spend limits" in controls.md).
+  Also suggest one for a billed scout whose spend per day swings widely, for example from workflow or manual runs, when the user wants a ceiling on it.
+  Read `spend_limit_usd`, `spend_in_window_usd`, and `spend_limit_reached` with `posthog:scout-config-retrieve`, and suggest a value from the scout's spend in recent windows.
+  Say that the scout can go over the limit by the cost of one run, and that at the limit its useful runs stop too.
+  A limit saves only what the scout would have spent past it, so give the saving as the spend above the limit in recent windows. When no recent window went over, give no dollar figure, because the limit would not have stopped any run.
+  When a pre-check or a slower schedule would remove the same runs, recommend that first.
+  When `spend_limit_reached` is true, say that the scout is at its limit and when it resumes, and do not count its stopped runs as a problem.
 - **Daily report limit.** Run "Reports shown per day" in queries-controls.md. Recommend a limit only when a few days hold much more than the rest, near the 75th percentile of daily reports.
   Say that signals past the limit are dropped, so a real incident on a spike day can be missed.
 

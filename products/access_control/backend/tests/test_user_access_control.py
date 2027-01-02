@@ -1065,7 +1065,7 @@ class TestUserAccessControlGetUserAccessLevel(BaseUserAccessControlTest):
 
         assert self.user_access_control.specific_access_level_for_object(self.other_dashboard) == "none"
 
-    def test_specific_access_level_ignores_default_rows_in_most_specific_mode(self):
+    def test_specific_access_level_uses_object_default_row_in_most_specific_mode(self):
         self.organization.uses_most_specific_access_resolution = True
         self.organization.save()
         self.user_access_control = UserAccessControl(self.user, self.team)
@@ -1075,7 +1075,7 @@ class TestUserAccessControlGetUserAccessLevel(BaseUserAccessControlTest):
             access_level="none",
         )
 
-        assert self.user_access_control.specific_access_level_for_object(self.other_dashboard) is None
+        assert self.user_access_control.specific_access_level_for_object(self.other_dashboard) == "none"
 
     def test_access_level_for_team_uses_member_row_in_most_specific_mode(self):
         self.organization.uses_most_specific_access_resolution = True
@@ -1232,9 +1232,9 @@ class TestUserAccessControlSpecificAccessLevelForObject(BaseUserAccessControlTes
         access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
         assert access_level == "editor"
 
-    def test_ignores_resource_level_access_controls(self):
-        """Test that resource level access controls (no member/role) are ignored"""
-        # Create a resource level access control
+    def test_object_default_access_control(self):
+        """Test that the object's own default (no member/role) is detected"""
+        # Create the object's own default access control
         self._create_access_control(
             resource="dashboard",
             resource_id=str(self.other_dashboard.id),
@@ -1242,7 +1242,13 @@ class TestUserAccessControlSpecificAccessLevelForObject(BaseUserAccessControlTes
         )
 
         access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
-        assert access_level is None  # Global controls are ignored
+        assert access_level == "manager"
+
+    def test_ignores_resource_level_access_controls(self):
+        self._create_access_control(resource="dashboard", access_level="none")
+
+        access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
+        assert access_level is None
 
     def test_project_specific_access_control(self):
         """Test project-specific access controls"""

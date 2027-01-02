@@ -11,6 +11,10 @@ from products.signals.backend.models import (
 
 
 def before_integration_delete(row: IntegrationRecord) -> None:
+    if row.kind == "github":
+        from products.signals.backend.github_disconnect import record_github_disconnect  # noqa: PLC0415
+
+        record_github_disconnect(row)
     SignalTeamConfig.objects.filter(team_id=row.team_id, issue_tracking_integration_id=row.id).update(
         issue_tracking_integration=None
     )

@@ -1,7 +1,7 @@
 import { defaultConfig, overrideConfigWithEnv } from '~/common/config/config'
 import { createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
 import { KafkaProducerRegistry } from '~/common/outputs/kafka-producer-registry'
-import { QuotaLimiting } from '~/common/services/quota-limiting.service'
+import { createQuotaLimiting } from '~/common/services/quota-limiting.service'
 import { UsageIngestionConfig, createUsageIngestionClient, usageReportTeamMatcher } from '~/common/usage-ingestion'
 import { UsageRecordBatch } from '~/common/usage-ingestion/usage-record-batch'
 import { PostgresRouter } from '~/common/utils/db/postgres'
@@ -58,6 +58,7 @@ export class IngestionMetricsServer implements NodeServer {
 
     private postgres?: PostgresRouter
     private posthogRedisPool?: RedisPool
+    private quotaLimitingCopyPool?: RedisPool
     private producerRegistry?: KafkaProducerRegistry<MetricsProducerName>
 
     constructor(config: Partial<IngestionMetricsServerConfig> = {}) {
@@ -103,7 +104,8 @@ export class IngestionMetricsServer implements NodeServer {
         logger.info('👍', 'PostHog Redis ready')
 
         const teamManager = new TeamManager(this.postgres)
-        const quotaLimiting = new QuotaLimiting(this.posthogRedisPool, teamManager)
+        const quotaLimiting = createQuotaLimiting(this.config, this.posthogRedisPool, teamManager)
+        this.quotaLimitingCopyPool = quotaLimiting.copy?.pool
 
         // 2. Resolve outputs (topic + producer per logical name, env-controlled)
         const outputs = createMetricsOutputsRegistry().build(this.producerRegistry, this.config)
@@ -133,7 +135,7 @@ export class IngestionMetricsServer implements NodeServer {
     private getCleanupResources(): CleanupResources {
         return {
             kafkaProducers: [],
-            redisPools: [this.posthogRedisPool].filter(Boolean) as RedisPool[],
+            redisPools: [this.posthogRedisPool, this.quotaLimitingCopyPool].filter(Boolean) as RedisPool[],
             postgres: this.postgres,
             additionalCleanup: async () => {
                 await this.producerRegistry?.disconnectAll()

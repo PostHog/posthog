@@ -82,6 +82,7 @@ export function MCPHowItWorks({ mode, preview }: MCPHowItWorksProps): JSX.Elemen
             setAutoplay(false)
             return
         }
+        // oxlint-disable-next-line react-doctor/rerender-functional-setstate
         const timeout = window.setTimeout(() => setPhase(phase + 1), STEP_MS)
         return () => window.clearTimeout(timeout)
     }, [autoplay, phase])

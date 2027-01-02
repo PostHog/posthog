@@ -252,41 +252,60 @@ class TestGetRows:
         assert any("after=01C" in state.next_url for state in result.saved_states if state.next_url)
 
     @pytest.mark.parametrize(
-        "inputs, expected_updated_at_gte",
+        "endpoint, field, inputs, expected_gte, expected_page_size",
         [
-            ({}, None),
+            ("actions", "updated_at", {}, None, "250"),
             (
+                "actions",
+                "updated_at",
                 {"incremental_field": "updated_at", "db_incremental_field_last_value": "2026-05-01T10:15:00Z"},
                 "2026-05-01",
+                "250",
             ),
             (
+                "actions",
+                "updated_at",
                 {
                     "incremental_field": "updated_at",
                     "should_use_incremental_field": False,
                     "db_incremental_field_last_value": "2026-05-01T10:15:00Z",
                 },
                 None,
+                "250",
+            ),
+            ("workflow_runs", "created_at", {}, None, "50"),
+            (
+                "workflow_runs",
+                "created_at",
+                {"incremental_field": "created_at", "db_incremental_field_last_value": "2026-07-03T08:00:00Z"},
+                "2026-07-03",
+                "50",
             ),
         ],
     )
-    def test_actions_incremental_request_shaping(
-        self, inputs: dict[str, Any], expected_updated_at_gte: str | None
+    def test_incremental_request_shaping(
+        self,
+        endpoint: str,
+        field: str,
+        inputs: dict[str, Any],
+        expected_gte: str | None,
+        expected_page_size: str,
     ) -> None:
         result = _driver().run(
-            "actions",
+            endpoint,
             [
-                ScriptedResponse(json=_page_body("actions", [{"id": "01A"}], "01A")),
-                ScriptedResponse(json=_page_body("actions", [{"id": "01B"}], None)),
+                ScriptedResponse(json=_page_body(endpoint, [{"id": "01A"}], "01A")),
+                ScriptedResponse(json=_page_body(endpoint, [{"id": "01B"}], None)),
             ],
             **inputs,
         )
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["01A", "01B"]
-        assert set(result.paths) == {"/v3/actions"}
+        assert set(result.paths) == {INCIDENT_IO_ENDPOINTS[endpoint].path}
         assert result.params("after") == [None, "01A"]
-        assert result.params("updated_at[gte]") == [expected_updated_at_gte] * 2
-        assert result.params("page_size") == ["250", "250"]
+        assert result.params(f"{field}[gte]") == [expected_gte] * 2
+        assert result.params("page_size") == [expected_page_size] * 2
 
     @pytest.mark.parametrize(
         "endpoint, pages, expected_params",
@@ -306,6 +325,23 @@ class TestGetRows:
             (
                 "workflows",
                 [{"workflows": [{"id": "01A"}, {"id": "01B"}]}],
+                [{"page_size": None, "sort_by": None, "after": None}],
+            ),
+            # The alert routes list caps page_size at 50.
+            (
+                "alert_routes",
+                [
+                    _page_body("alert_routes", [{"id": "01A", "name": "Production", "enabled": True}], "01A"),
+                    _page_body("alert_routes", [{"id": "01B", "name": "Staging", "enabled": False}], None),
+                ],
+                [
+                    {"page_size": "50", "sort_by": None, "after": None},
+                    {"page_size": "50", "sort_by": None, "after": "01A"},
+                ],
+            ),
+            (
+                "status_page_components",
+                [{"status_page_components": [{"id": "01A", "name": "App"}, {"id": "01B", "name": "API"}]}],
                 [{"page_size": None, "sort_by": None, "after": None}],
             ),
         ],
@@ -329,6 +365,55 @@ class TestGetRows:
         assert result.raised is None
         assert result.rows == [{"id": "01A", "name": "Datadog"}]
         # The raw body still carries the token, so it must never reach HTTP sample capture.
+        assert result.session_options[0]["capture"] is False
+
+    @pytest.mark.parametrize(
+        "progress, expected_progress",
+        [
+            (
+                [
+                    {
+                        "step": "http.request",
+                        "webhook_delivery": {
+                            "endpoint": "https://user:pass@hooks.example.com:8443/services/fake-secret?token=fake",
+                            "method": "POST",
+                            "outcome": "success",
+                        },
+                    },
+                    {"step": "slack.post_message"},
+                ],
+                [
+                    {
+                        "step": "http.request",
+                        "webhook_delivery": {
+                            "endpoint": "https://hooks.example.com",
+                            "method": "POST",
+                            "outcome": "success",
+                        },
+                    },
+                    {"step": "slack.post_message"},
+                ],
+            ),
+            (
+                [{"step": "http.request", "webhook_delivery": {"endpoint": "not a url", "outcome": "unreachable"}}],
+                [{"step": "http.request", "webhook_delivery": {"endpoint": None, "outcome": "unreachable"}}],
+            ),
+            (
+                [{"step": "http.request", "webhook_delivery": None}],
+                [{"step": "http.request", "webhook_delivery": None}],
+            ),
+            (None, None),
+        ],
+    )
+    def test_workflow_runs_keep_only_webhook_origin(
+        self, progress: list[dict[str, Any]] | None, expected_progress: list[dict[str, Any]] | None
+    ) -> None:
+        body = _page_body("workflow_runs", [{"id": "01A", "progress": progress}], None)
+        result = _driver().run("workflow_runs", [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.rows == [{"id": "01A", "progress": expected_progress}]
+        # The raw body still carries the full URLs, so it must never reach HTTP sample capture.
         assert result.session_options[0]["capture"] is False
 
     def test_raises_on_client_error(self) -> None:
@@ -422,6 +507,13 @@ class TestFanout:
                 [[{"id": "O1", "schedule_id": "I1"}], [{"id": "O2", "schedule_id": "I1"}]],
                 [("I1", "O1", None), ("I1", "O2", None)],
             ),
+            (
+                "status_page_maintenances",
+                "status_pages",
+                "status_page_maintenances",
+                [[{"id": "M1", "status_page_id": "I1"}], [{"id": "M2", "status_page_id": "I1"}]],
+                [("I1", "M1", None), ("I1", "M2", None)],
+            ),
         ],
     )
     def test_fanout_child_walks_its_pages_per_parent(
@@ -468,7 +560,8 @@ class TestIncidentIoSourceResponse:
         assert response is not None
         assert response.name == endpoint
         assert response.primary_keys == config.primary_keys
-        assert response.sort_mode == "asc"
+        # Workflow runs come back newest first, so their run must not promise ascending order.
+        assert response.sort_mode == (None if endpoint == "workflow_runs" else "asc")
         if config.partition_key:
             assert response.partition_mode == "datetime"
             assert response.partition_keys == [config.partition_key]

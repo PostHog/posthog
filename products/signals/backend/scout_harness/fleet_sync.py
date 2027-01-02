@@ -44,6 +44,7 @@ from products.signals.backend.scout_harness.skill_loader import SIGNALS_SCOUT_SK
 from products.signals.backend.scout_harness.team_limits import (
     SIGNALS_SCOUT_DOGFOOD_FLAG,
     TEAM_CONFIG_MAX_ENABLED_SCOUTS,
+    TEAM_CONFIG_WITHHELD_RELEASE_EXPERIMENTS,
     TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT,
     TEAM_CONFIG_WITHHELD_SKILLS,
     read_flag_payload,
@@ -74,6 +75,7 @@ MASS_PRUNE_FLOOR = 3
 FLEET_SHAPING_KEYS = (
     TEAM_CONFIG_WITHHELD_SKILLS,
     TEAM_CONFIG_WITHHELD_RELEASE_ROLLOUT,
+    TEAM_CONFIG_WITHHELD_RELEASE_EXPERIMENTS,
     TEAM_CONFIG_MAX_ENABLED_SCOUTS,
     "enabled_skills",
     "enabled_interval_minutes",

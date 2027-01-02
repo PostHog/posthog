@@ -17,6 +17,7 @@ const CAUSE_CODES: readonly ExperimentHealthFindingCode[] = [
 
 export function zeroExposureCause(findings: HealthPanelFinding[] | null): HealthPanelFinding | null {
     for (const code of CAUSE_CODES) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const finding = findings?.find((candidate) => candidate.code === code)
         if (finding) {
             return finding

@@ -7,12 +7,13 @@ use std::time::Duration;
 use common_kafka_consumer::Partition;
 
 use common::one_message_batcher;
+use common_worker_routing::routing::RoutingStrategy;
+use common_worker_routing::worker_registry::WorkerRegistry;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
 use ingestion_consumer::batcher::RevokeId;
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
-use ingestion_consumer::routing::RoutingStrategy;
+use ingestion_consumer::registry_config::WorkerRegistryConfig;
 use ingestion_consumer::types::{Accumulator, SerializedKafkaMessage};
-use ingestion_consumer::worker_registry::{WorkerRegistry, WorkerRegistryConfig};
 
 fn fast_config() -> WorkerRegistryConfig {
     WorkerRegistryConfig {

@@ -2128,6 +2128,7 @@ export const dataVisualizationLogic = kea<dataVisualizationLogicType>([
 
             // When query columns update, clear all internal values and re-setup tabular columns and chart series
 
+            // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
             const oldTabularColumnSettings: (SelectedYAxis | null)[] | null = JSON.parse(
                 JSON.stringify(values.tabularColumnSettings)
             )

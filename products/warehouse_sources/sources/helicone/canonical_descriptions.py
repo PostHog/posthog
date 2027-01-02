@@ -103,4 +103,55 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "score": "Evaluation score name. Per-request values are in the requests table's scores column.",
         },
     },
+    "user_metrics": {
+        "description": (
+            "All-time usage rollups for each user (Helicone-User-Id header value): first and last active "
+            "times, active days, request and token totals, averages, and cost."
+        ),
+        "docs_url": "https://docs.helicone.ai/rest/user/post-v1usermetricsquery",
+        "columns": {
+            "user_id": "User identifier from the Helicone-User-Id header.",
+            "id": "Same value as user_id.",
+            "active_for": "Number of distinct days on which the user made requests.",
+            "first_active": "Timestamp of the user's first request.",
+            "last_active": "Timestamp of the user's most recent request.",
+            "total_requests": "Number of requests the user made.",
+            "average_requests_per_day_active": "Average number of requests per day on which the user was active.",
+            "average_tokens_per_request": "Average prompt plus completion tokens per request.",
+            "total_prompt_tokens": "Total prompt (input) tokens across the user's requests.",
+            "total_completion_tokens": "Total completion (output) tokens across the user's requests.",
+            "cost": "Total cost of the user's requests as calculated by Helicone.",
+            "rate_limited_count": "Number of the user's requests that Helicone rate limited.",
+        },
+    },
+    "model_registry_models": {
+        "description": (
+            "Public catalog of the models the Helicone AI gateway supports, with context window, "
+            "modalities, supported parameters, and the providers that serve each model with their pricing."
+        ),
+        "docs_url": "https://docs.helicone.ai/rest/models/get-v1public-model-registry-models",
+        "columns": {
+            "id": "Model identifier used by the Helicone AI gateway (e.g. claude-opus-4-1).",
+            "name": "Display name of the model.",
+            "author": "Organization that created the model (e.g. anthropic, openai).",
+            "contextLength": "Maximum context window of the model, in tokens.",
+            "maxOutput": "Maximum number of output tokens the model can generate.",
+            "trainingDate": "Release or training date of the model.",
+            "description": "Description of the model.",
+            "endpoints": "Providers that serve the model, each with its provider slug and pricing per million tokens.",
+            "inputModalities": "Input types the model accepts (e.g. text, image).",
+            "outputModalities": "Output types the model produces.",
+            "supportedParameters": "Request parameters the model supports across its providers.",
+            "pinnedVersionOfModel": "Model id that this entry is a pinned version of, if any.",
+        },
+    },
+    "dashboard_scores": {
+        "description": "Daily average of each evaluation score key across the organization's requests.",
+        "docs_url": "https://docs.helicone.ai/rest/dashboard/post-v1dashboardscoresquery",
+        "columns": {
+            "score_key": "Evaluation score name.",
+            "created_at_trunc": "Start of the UTC day that the row covers.",
+            "score_sum": "Average value of the score across the requests created on that day (named sum by the API).",
+        },
+    },
 }

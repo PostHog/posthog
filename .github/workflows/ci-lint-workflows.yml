@@ -1,29 +1,69 @@
 name: Lint workflows
 
 on:
-    pull_request:
-        paths:
-            - .depot/workflows/ci-backend.yml
-            - .github/workflows/**
-            - .github/actions/**
-            - services/**
-            # WF013 reads its staticDirs, so a new entry has to run the lint.
-            - common/storybook/.storybook/main.ts
-            # WF017 reads this snapshot, so a change to the required set alone needs the lint.
-            - .github/required-status-checks.txt
-            - tools/hogli-commands/hogli_commands/workflow_lint/**
-            - tools/workflow-plan/**
-            - hogli.yaml
-
-concurrency:
-    group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    workflow_call:
+        secrets:
+            GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY:
+                required: false
 
 permissions:
     contents: read
+    pull-requests: read
 
 jobs:
+    changes:
+        name: Detect workflow changes
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        outputs:
+            workflows: ${{ steps.oversized.outputs.force || steps.filter.outputs.workflows }}
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              with:
+                  persist-credentials: false
+                  sparse-checkout: .github/actions/paths-filter
+                  sparse-checkout-cone-mode: false
+            - name: Run the lint for pull requests past the file list cap
+              id: oversized
+              if: github.event.pull_request.changed_files >= 3000
+              run: echo "force=true" >> "$GITHUB_OUTPUT"
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+              id: app-token
+              continue-on-error: true
+              if: steps.oversized.outputs.force != 'true' && github.repository == 'PostHog/posthog' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+              with:
+                  client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
+                  private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
+                  permission-pull-requests: read
+            - uses: ./.github/actions/paths-filter
+              id: filter
+              if: steps.oversized.outputs.force != 'true'
+              with:
+                  token: ${{ steps.app-token.outputs.token || github.token }}
+                  filters: |
+                      workflows:
+                          - '.depot/workflows/ci-backend.yml'
+                          - '.github/workflows/**'
+                          - '.github/actions/**'
+                          - 'services/**'
+                          # WF013 reads its staticDirs, so a new entry has to run the lint.
+                          - 'common/storybook/.storybook/main.ts'
+                          # WF017 reads this snapshot, so a change to the required set alone needs the lint.
+                          - '.github/required-status-checks.txt'
+                          - 'tools/hogli-commands/hogli_commands/workflow_lint/**'
+                          - 'tools/workflow-plan/**'
+                          - 'hogli.yaml'
+                          - 'pyproject.toml'
+                          - 'uv.lock'
+                          - '.nvmrc'
+                          - 'package.json'
+                          - 'pnpm-lock.yaml'
+                          - 'pnpm-workspace.yaml'
+                          - 'patches/**'
+
     lint-workflows:
+        needs: changes
+        if: needs.changes.outputs.workflows == 'true'
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
@@ -80,6 +120,8 @@ jobs:
 
     workflow-run-plans:
         name: Workflow run plans
+        needs: changes
+        if: needs.changes.outputs.workflows == 'true'
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
@@ -103,3 +145,35 @@ jobs:
 
             - name: Check job and step conditions against the pinned run plans
               run: pnpm --filter @posthog/workflow-plan test
+
+    lint-workflows-pass:
+        name: Lint workflows pass
+        needs: [changes, lint-workflows, workflow-run-plans]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        if: ${{ !cancelled() }}
+        steps:
+            - name: Check all workflow lint jobs
+              env:
+                  CHANGES_RESULT: ${{ needs.changes.result }}
+                  WORKFLOWS_CHANGED: ${{ needs.changes.outputs.workflows }}
+                  LINT_RESULT: ${{ needs.lint-workflows.result }}
+                  RUN_PLANS_RESULT: ${{ needs.workflow-run-plans.result }}
+              run: |
+                  if [[ "$CHANGES_RESULT" != "success" ]]; then
+                    echo "Change detection did not succeed (result: $CHANGES_RESULT)."
+                    exit 1
+                  fi
+                  if [[ "$WORKFLOWS_CHANGED" != "true" && "$WORKFLOWS_CHANGED" != "false" ]]; then
+                    echo "Change detection reported no verdict (workflows: '$WORKFLOWS_CHANGED')."
+                    exit 1
+                  fi
+                  if [[ "$LINT_RESULT" != "success" && "$LINT_RESULT" != "skipped" ]]; then
+                    echo "Workflow lint or the Actions lockfile check failed (result: $LINT_RESULT)."
+                    exit 1
+                  fi
+                  if [[ "$RUN_PLANS_RESULT" != "success" && "$RUN_PLANS_RESULT" != "skipped" ]]; then
+                    echo "Workflow run plans failed (result: $RUN_PLANS_RESULT)."
+                    exit 1
+                  fi
+                  echo "Workflow lint passed or had nothing to check."

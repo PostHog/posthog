@@ -6,8 +6,8 @@
             "type": "string"
         },
         "kind": {
-            "description": "Narrow the history to one event kind.",
-            "enum": ["check", "disable", "enable", "reset", "snooze", "threshold_change", "unsnooze"],
+            "description": "Narrow the history to one event kind.\n\n* `check` - Check\n* `reset` - Reset\n* `enable` - Enable\n* `disable` - Disable\n* `snooze` - Snooze\n* `unsnooze` - Unsnooze\n* `threshold_change` - Threshold change",
+            "enum": ["check", "reset", "enable", "disable", "snooze", "unsnooze", "threshold_change"],
             "type": "string"
         },
         "limit": {

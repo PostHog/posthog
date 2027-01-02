@@ -1,6 +1,7 @@
 import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -310,6 +311,7 @@ describe('taskTrackerSceneLogic', () => {
 
         // With no warm lease the create must give up warm reuse, which it does by leaving `branch` off.
         it('stages the files on the cold task and attaches them to its run', async () => {
+            const capture = jest.spyOn(posthog, 'capture')
             ;(uploadStagedTaskAttachments as jest.Mock).mockResolvedValue(['art-1'])
             router.actions.push('/tasks/new')
             logic.mount()
@@ -322,6 +324,20 @@ describe('taskTrackerSceneLogic', () => {
             expect(runBody?.pending_user_artifact_ids).toEqual(['art-1'])
             expect(attachments.values.attachments).toEqual([])
             expect(attachments.values.uploading).toBe(false)
+            expect(capture).toHaveBeenCalledWith(
+                'Task run started',
+                expect.objectContaining({ task_id: 'new-task', execution_type: 'cloud', surface: 'web' })
+            )
+            expect(capture).toHaveBeenCalledWith('Prompt sent', {
+                task_id: 'new-task',
+                is_initial: true,
+                execution_type: 'cloud',
+                prompt_length_chars: 'Why does this chart look wrong?'.length,
+                send_type: 'new',
+                attachment_count: 1,
+                attachment_types: ['csv'],
+                surface: 'web',
+            })
         })
 
         it('keeps the files staged and never starts the run when the upload fails', async () => {

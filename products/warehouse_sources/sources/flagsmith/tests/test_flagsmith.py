@@ -115,6 +115,8 @@ class TestGetRowsFanout:
             # Without anyIdentity the listing returns the environment defaults, not the overrides.
             ("identity_feature_states", "featurestates/?anyIdentity=1"),
             ("change_requests", "list-change-requests/?page_size=100"),
+            ("cohorts", "cohorts/"),
+            ("experiments", "experiments/?page_size=100"),
         ],
     )
     def test_environment_fan_out_enumerates_environments_via_projects(self, endpoint, child_path):
@@ -169,6 +171,38 @@ class TestGetRowsFanout:
             ["5", "2026-09-01", "", "", ""],
         ]
         assert result.urls[1] == f"{API_BASE}/organisations/5/usage-data/?period=90_day_period"
+
+    @pytest.mark.parametrize(
+        "endpoint, child_path",
+        [
+            ("release_pipelines", "release-pipelines/?page_size=100"),
+            # Without include_organisation the listing drops the organisation-level fields.
+            ("metadata_fields", "metadata/fields/?include_organisation=true&page_size=100"),
+        ],
+    )
+    def test_project_fan_out_walks_every_page_of_each_project(self, endpoint, child_path):
+        next_link = f"https://other-host.example.com/api/v1/projects/1/{child_path}&page=2"
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json=[{"id": 1}, {"id": 2}]),  # projects
+                ScriptedResponse(json=_page([{"id": 7}], next_url=next_link)),
+                ScriptedResponse(json=_page([{"id": 8}])),
+                ScriptedResponse(json=_page([{"id": 7}])),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.urls[1:] == [
+            f"{API_BASE}/projects/1/{child_path}",
+            f"{API_BASE}/projects/1/{child_path}&page=2",
+            f"{API_BASE}/projects/2/{child_path}",
+        ]
+        assert result.rows == [
+            {"id": 7, "_project_id": "1"},
+            {"id": 8, "_project_id": "1"},
+            {"id": 7, "_project_id": "2"},
+        ]
 
     def test_users_fan_out_injects_organisation_id(self):
         result = _driver().run(

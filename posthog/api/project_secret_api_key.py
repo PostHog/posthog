@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import cast
+from typing import Any, cast
 
 from django.db import IntegrityError, transaction
 from django.db.models import QuerySet
@@ -17,6 +17,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.exceptions import InsufficientScope
+from posthog.helpers.impersonation import is_impersonated
 from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import Organization, Team, User
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey, RevokedTeamSecretToken
@@ -102,6 +103,16 @@ ID_JAG_CANNOT_ISSUE_KEYS = (
     "ID-JAG tokens can't create or roll project secret API keys, because a key outlives the token. "
     "Sign in to PostHog with OAuth to manage keys."
 )
+
+IMPERSONATION_CANNOT_ISSUE_KEYS = (
+    "You can't create, roll or widen a project secret API key while impersonating, "
+    "because the key keeps working after impersonation ends."
+)
+
+
+def _refuse_impersonated_key_issue(request: Request) -> None:
+    if is_impersonated(request):
+        raise PermissionDenied(IMPERSONATION_CANNOT_ISSUE_KEYS)
 
 
 def _enforce_caller_may_grant_scopes(request: Request, view: "ProjectSecretAPIKeyViewSet", scopes: list[str]) -> None:
@@ -194,7 +205,7 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
     def get_ai_credential(self, obj: ProjectSecretAPIKey) -> str | None:
         return ai_credential_value(obj.secure_value) if obj.secure_value else None
 
-    def validate_scopes(self, scopes):
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
         allowed = set(PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION)
         # Staff grant llm_gateway:read; a key that already holds it stays saveable by any admin.
         holds_gateway_scope = self.instance is not None and "llm_gateway:read" in (self.instance.scopes or [])
@@ -224,6 +235,9 @@ class ProjectSecretAPIKeySerializer(serializers.ModelSerializer):
         # An update may keep or remove a scope the caller lacks, because only an added scope widens the key.
         existing = set(self.instance.scopes or []) if self.instance is not None else set()
         added = [scope for scope in scopes if scope not in existing]
+        # Staff may rename a key or narrow its scopes while impersonating, but not create or widen one.
+        if self.instance is None or added:
+            _refuse_impersonated_key_issue(self.context["request"])
         _enforce_caller_may_grant_scopes(self.context["request"], self.context["view"], added)
         if "llm_gateway:read" in added:
             _enforce_gateway_bans(self.context["request"], self.context["view"].team)
@@ -342,9 +356,10 @@ class ProjectSecretAPIKeyViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         description="Roll a project secret API key", request=None, responses={200: ProjectSecretAPIKeySerializer}
     )
     @action(methods=["POST"], detail=True, url_path="roll")
-    def roll(self, request, *args, **kwargs):
+    def roll(self, request: Request, *args: Any, **kwargs: Any) -> response.Response:
         instance = self.get_object()
         # Rolling hands back a usable secret, so it needs what granting the scopes needs.
+        _refuse_impersonated_key_issue(request)
         _enforce_caller_may_grant_scopes(request, self, instance.scopes or [])
         serializer = cast(ProjectSecretAPIKeySerializer, self.get_serializer(instance))
         serializer.roll(instance)

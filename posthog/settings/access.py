@@ -119,6 +119,7 @@ SANDBOX_JWT_PUBLIC_KEY_SECONDARY: str | None = os.getenv("SANDBOX_JWT_PUBLIC_KEY
 
 AGENT_EGRESS_REGISTRY_JWT_SECRETS: list[str] = get_list(os.getenv("AGENT_EGRESS_REGISTRY_JWT_SECRETS", ""))
 AGENT_EGRESS_CREDENTIALS_JWT_SECRETS: list[str] = get_list(os.getenv("AGENT_EGRESS_CREDENTIALS_JWT_SECRETS", ""))
+AGENT_EGRESS_GITHUB_JWT_SECRETS: list[str] = get_list(os.getenv("AGENT_EGRESS_GITHUB_JWT_SECRETS", ""))
 AGENT_EGRESS_REGION: str = os.getenv("AGENT_EGRESS_REGION", "")
 
 # Local dev shares one .env with the agent-proxy, which sets the verify-only public keys. Tests must
@@ -156,6 +157,7 @@ TASKS_AGENT_PROXY_INTERNAL_URL: str | None = os.getenv("TASKS_AGENT_PROXY_INTERN
 # callback requires a matching X-Agent-Proxy-Secret header. Provision the same value to Django and the
 # agent-proxy in production; unset (local/CI) disables the check.
 AGENT_PROXY_CALLBACK_SECRET: str | None = os.getenv("AGENT_PROXY_CALLBACK_SECRET") or None
+AGENT_PROXY_CALLBACK_SECRET_FALLBACKS: list[str] = get_list(os.getenv("AGENT_PROXY_CALLBACK_SECRET_FALLBACKS", ""))
 
 # These are legacy values only kept around for backwards compatibility with self hosted versions
 SALT_KEY = get_list(os.getenv("SALT_KEY", "0123456789abcdefghijklmnopqrstuvwxyz"))

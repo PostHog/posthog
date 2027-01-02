@@ -112,5 +112,5 @@ class SystemeSource(ResumableSource[SystemeSourceConfig, SystemeResumeConfig]):
                     )
                 ],
             ),
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
         )

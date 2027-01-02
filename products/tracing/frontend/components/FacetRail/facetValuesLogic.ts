@@ -30,6 +30,7 @@ export interface facetValuesLogicValues {
     currentTeamId: number | null // teamLogic
     queryFilterGroup: UniversalFiltersGroup // tracingFiltersLogic
     serviceNames: string[] // tracingFiltersLogic
+    sessionId: string | null // tracingFiltersLogic
     utcDateRange: {
         date_from: string | null | undefined
         date_to: string
@@ -89,6 +90,7 @@ export interface facetValuesLogicMeta {
                 date_to: string
             },
             serviceNames: string[],
+            sessionId: string | null,
             queryFilterGroup: UniversalFiltersGroup,
             currentTeamId: number | null,
             arg: any
@@ -124,7 +126,7 @@ export const facetValuesLogic = kea<facetValuesLogicType>([
     connect((props: FacetValuesLogicProps) => ({
         values: [
             tracingFiltersLogic({ id: props.id } as TracingFiltersLogicProps),
-            ['serviceNames', 'utcDateRange', 'queryFilterGroup'],
+            ['serviceNames', 'sessionId', 'utcDateRange', 'queryFilterGroup'],
             teamLogic,
             ['currentTeamId'],
             facetRailLogic({ id: props.id }),
@@ -209,6 +211,7 @@ export const facetValuesLogic = kea<facetValuesLogicType>([
                             excludeBreakdownFilter: true,
                             dateRange: values.utcDateRange,
                             serviceNames: values.serviceNames ?? [],
+                            sessionId: values.sessionId ?? undefined,
                             facetSearch: values.facetSearch || undefined,
                             filterGroup,
                         },
@@ -230,17 +233,26 @@ export const facetValuesLogic = kea<facetValuesLogicType>([
         ],
         // Everything that can change this facet's values, minus its own selection.
         scopeSignature: [
-            (s) => [s.utcDateRange, s.serviceNames, s.queryFilterGroup, s.currentTeamId, (_, p) => p.facet],
+            (s) => [
+                s.utcDateRange,
+                s.serviceNames,
+                s.sessionId,
+                s.queryFilterGroup,
+                s.currentTeamId,
+                (_, p) => p.facet,
+            ],
             (
                 utcDateRange: {
                     date_from: string | null | undefined
                     date_to: string | null | undefined
                 },
                 serviceNames: string[],
+                sessionId: string | null,
                 queryFilterGroup: UniversalFiltersGroup,
                 currentTeamId: number | null,
                 facet: FacetConfig
-            ): string => facetScopeSignature(facet, { currentTeamId, utcDateRange, serviceNames, queryFilterGroup }),
+            ): string =>
+                facetScopeSignature(facet, { currentTeamId, utcDateRange, serviceNames, sessionId, queryFilterGroup }),
         ],
         // One trigger for the one in-flight request: a scope change and a keystroke in this facet's
         // search box supersede each other rather than racing.

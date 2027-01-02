@@ -3970,6 +3970,7 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
 
         assert some_org_response["filters_hash"] != another_org_response["filters_hash"]
 
+    @time_machine.travel("2026-03-15T12:00:00Z", tick=False)
     def test_insight_access_control_filtering(self) -> None:
         """Test that insights are properly filtered based on access control."""
         self.organization.available_product_features = [
@@ -3994,14 +3995,17 @@ class TestInsight(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         AccessControl.objects.create(
             resource="insight", resource_id=hidden_insight.id, team=self.team, access_level="none"
         )
+        for insight in (visible_insight, hidden_insight):
+            InsightViewed.objects.create(team=self.team, user=self.user, insight=insight, last_viewed_at=timezone.now())
 
         # Verify we can access visible insights
         self.client.force_login(user2)
-        response = self.client.get(f"/api/projects/{self.team.pk}/insights/")
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        insight_ids = [insight["id"] for insight in response.json()["results"]]
-        self.assertIn(visible_insight.id, insight_ids)
-        self.assertNotIn(hidden_insight.id, insight_ids)
+        for path in ("", "trending"):
+            response = self.client.get(f"/api/projects/{self.team.pk}/insights/{path}")
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            insight_ids = [insight["id"] for insight in response.json()["results"]]
+            self.assertIn(visible_insight.id, insight_ids)
+            self.assertNotIn(hidden_insight.id, insight_ids)
 
         # Verify we can access all insights as creator
         self.client.force_login(self.user)

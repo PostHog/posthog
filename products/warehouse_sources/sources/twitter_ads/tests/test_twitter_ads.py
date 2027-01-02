@@ -109,15 +109,31 @@ def test_accounts_sync_imports_only_the_selected_account(source_driver: SourceDr
 
 
 @pytest.mark.parametrize(
-    "table,count,sort_by",
+    "table,count,sort_by,with_deleted,extra",
     [
-        ("campaigns", "1000", ["created_at-asc"]),
-        ("media_creatives", "1000", None),
-        ("lead_forms", "200", None),
+        ("campaigns", "1000", ["created_at-asc"], ["true"], {}),
+        ("media_creatives", "1000", None, ["true"], {}),
+        ("lead_forms", "200", None, ["true"], {}),
+        ("custom_audiences", "1000", None, ["true"], {}),
+        ("scheduled_promoted_tweets", "1000", None, ["true"], {}),
+        ("tracking_tags", "1000", None, ["true"], {}),
+        (
+            "tweets",
+            "1000",
+            None,
+            None,
+            {"tweet_type": ["PUBLISHED"], "timeline_type": ["ALL"], "trim_user": ["true"]},
+        ),
     ],
 )
 def test_entity_page_request_respects_per_table_limits(
-    client: TwitterAdsClient, manager: MagicMock, table: str, count: str, sort_by: list[str] | None
+    client: TwitterAdsClient,
+    manager: MagicMock,
+    table: str,
+    count: str,
+    sort_by: list[str] | None,
+    with_deleted: list[str] | None,
+    extra: dict[str, list[str]],
 ) -> None:
     with patch.object(client.session, "send", return_value=response({"data": [], "next_cursor": None})) as send:
         list(sync_items(twitter_ads_source(client, "account", table, manager, None, MagicMock())))
@@ -126,6 +142,32 @@ def test_entity_page_request_respects_per_table_limits(
     assert url.path == f"/12/accounts/account/{table}"
     assert params["count"] == [count]
     assert params.get("sort_by") == sort_by
+    assert params.get("with_deleted") == with_deleted
+    assert {key: params.get(key) for key in extra} == extra
+
+
+@pytest.mark.parametrize(
+    "created_at,expected",
+    [
+        ("Tue Aug 27 22:22:12 +0000 2019", "2019-08-27T22:22:12Z"),
+        ("Wed Jan 01 01:30:00 +0200 2025", "2024-12-31T23:30:00Z"),
+        ("2019-08-27T22:22:12Z", "2019-08-27T22:22:12Z"),
+        ("", ""),
+        (None, None),
+        (1566944532, 1566944532),
+    ],
+)
+def test_tweets_created_at_becomes_iso_utc(source_driver: SourceDriver, created_at: object, expected: object) -> None:
+    tweet = {"id": 1166476031668015104, "tweet_id": "1166476031668015104", "created_at": created_at}
+    untouched = {"id": 1166476031668015105, "tweet_id": "1166476031668015105"}
+    first_page = ScriptedResponse(json={"data": [tweet], "next_cursor": "next-page"})
+    last_page = ScriptedResponse(json={"data": [untouched], "next_cursor": None})
+
+    result = source_driver.run("tweets", [first_page, last_page])
+
+    assert result.raised is None
+    assert result.rows == [{**tweet, "created_at": expected}, untouched]
+    assert result.params("cursor") == [None, "next-page"]
 
 
 @pytest.mark.parametrize(

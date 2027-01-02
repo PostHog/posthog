@@ -416,7 +416,7 @@ class TestCompetitorCandidates(BaseTest):
             "Lantern is popular in harbors.",
             ["lantern.example.org", "docs.lantern.example.org", "beacon.example.org"],
         )
-        self._answer("Try lantern.", ["beacon.example.org"])
+        self._answer("Try Lantern.", ["beacon.example.org"])
         self._answer(
             "Lantern and Beacon.",
             ["lantern.example.org", "beacon.example.org"],

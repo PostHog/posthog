@@ -289,6 +289,7 @@ class TestDefinitionsV2Body(DefinitionsV2TestCase):
         assert _stored(V2, self.team).etag != _stored(LEGACY, self.team).etag
 
     def test_body_validates_against_the_contract_schemas(self) -> None:
+        Team.objects.filter(pk=self.team.pk).update(timezone="Europe/Oslo")
         self._create_v1_flags()
         self._create_v2_flags()
         _create_flag(self.team, "v2-float-version", FLOAT_VERSION_V2)
@@ -296,6 +297,7 @@ class TestDefinitionsV2Body(DefinitionsV2TestCase):
         body = _body(V2, self.team)
         validator = _feed_validator()
 
+        assert body["timezone"] == "Europe/Oslo"
         assert [error.message for error in validator.iter_errors(body)] == []
 
         # The schema is closed for a v2 entry: one without its seed does not validate.
@@ -454,6 +456,18 @@ class TestDefinitionsV2EntryLifecycle(DefinitionsV2TestCase):
         delete.assert_not_called()
         assert _stored(V2, self.team) == ABSENT
         assert _tracked_score(self.team) is None
+
+    def test_timezone_change_rewrites_both_entries(self) -> None:
+        self._create_v1_flags()
+        self._create_v2_flags()
+        self._rebuild()
+        assert _body(LEGACY, self.team)["timezone"] == _body(V2, self.team)["timezone"] == "UTC"
+
+        self.team.timezone = "Europe/Oslo"
+        with self.captureOnCommitCallbacks(execute=True):
+            self.team.save()
+
+        assert _body(LEGACY, self.team)["timezone"] == _body(V2, self.team)["timezone"] == "Europe/Oslo"
 
     def test_entry_lives_in_redis_only_and_a_miss_is_not_loaded(self) -> None:
         self._create_v2_flags()

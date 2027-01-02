@@ -214,9 +214,9 @@ def _build_params(
         # frozen at sync start so page contents stay stable while new calls arrive mid-sync;
         # newer rows are picked up by the next run's window.
         if from_timestamp is not None:
-            params["dateCreated.start"] = from_timestamp
+            params[f"{config.date_created_filter_param}.start"] = from_timestamp
         if to_timestamp is not None:
-            params["dateCreated.end"] = to_timestamp
+            params[f"{config.date_created_filter_param}.end"] = to_timestamp
     return params
 
 
@@ -362,7 +362,7 @@ def babelforce_source(
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_paginator_state,
         )
-        window_start = params.get("dateCreated.start")
+        window_start = params.get(f"{config.date_created_filter_param}.start")
         if window_start is not None:
             # Rows before the window can only arrive when the server ignores the filter. Dropping
             # them keeps an append sync from adding the whole history again.

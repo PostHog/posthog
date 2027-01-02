@@ -136,10 +136,11 @@ def test_can_mint_readonly_github_token_matches_mint_eligibility(resolved, expec
         ("full_credential_run_reuses", {}, 5),
         ("read_only_run_clones_fresh", {"github_read_access": True}, None),
         ("scoped_token_run_clones_fresh", {"github_token_scope": "push"}, None),
+        ("api_scope_without_git_enrollment_clones_fresh", {}, None, True),
     ]
 )
 def test_repository_snapshot_reuse_is_refused_for_read_only_runs(
-    _name: str, state: dict[str, bool], expected: int | None
+    _name: str, state: dict[str, bool | str], expected: int | None, api_scope: bool = False
 ) -> None:
     # A repository snapshot keeps its creator's write-capable token in every `.git/config` and is
     # never fetched again, so restoring one for a read-only run hands the agent a write token and
@@ -158,6 +159,7 @@ def test_repository_snapshot_reuse_is_refused_for_read_only_runs(
         repository="acme/app",
         distinct_id="d",
         state=state,
+        github_api_read_access_requested=api_scope,
     )
 
     assert _repository_snapshot_integration_id(ctx, has_repo=True) == expected

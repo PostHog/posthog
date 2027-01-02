@@ -162,6 +162,7 @@ export function messageDraftEmail(untrusted: MessageDraft): MessageDraftEmail {
 }
 
 function textBlocksDesign(paragraphs: string[]): Record<string, any> {
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const design = JSON.parse(JSON.stringify(NEW_TEMPLATE.content.email.design))
     const column = design.body.rows[0].columns[0]
     const textBlock = column.contents.find((content: Record<string, any>) => content.type === 'text')

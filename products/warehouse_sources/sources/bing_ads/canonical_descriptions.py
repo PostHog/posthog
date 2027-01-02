@@ -6,7 +6,9 @@ Sourced from the official Microsoft Advertising API reference
 absent here fall back to LLM enrichment.
 """
 
-from products.warehouse_sources.sources.sdk import CanonicalDescriptions
+from products.warehouse_sources.sources.sdk import CanonicalDescriptions, CanonicalEndpoint, camel_to_snake
+
+from .schemas import RESOURCE_SCHEMAS, BingAdsResource
 
 # Performance-report metrics shared by the campaign/ad-group/ad reports. Keyed by the normalized
 # (snake_case) column names the pipeline writes to `DataWarehouseTable.columns`.
@@ -131,3 +133,36 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
 }
+
+_HOURLY_COLUMNS = {
+    "time_period": "UTC date the hourly metrics apply to.",
+    "hour": "UTC hour of the day the metrics apply to, from 0 to 23.",
+    "device_type": "Device the ad was shown on (Computer, Smartphone, Tablet or Unknown).",
+}
+
+
+def _hourly(resource: BingAdsResource, daily_name: str, description: str, docs_url: str) -> CanonicalEndpoint:
+    hourly_columns = {camel_to_snake(field) for field in RESOURCE_SCHEMAS[resource]["field_names"]}
+    daily_columns = CANONICAL_DESCRIPTIONS[daily_name].get("columns", {})
+    return {
+        "description": description,
+        "docs_url": docs_url,
+        "columns": {
+            **{name: text for name, text in daily_columns.items() if name in hourly_columns},
+            **_HOURLY_COLUMNS,
+        },
+    }
+
+
+CANONICAL_DESCRIPTIONS["campaign_performance_report_hourly"] = _hourly(
+    BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY,
+    "campaign_performance_report",
+    "Hourly performance metrics by campaign and device type, in UTC. Microsoft keeps 6 months of hourly data.",
+    "https://learn.microsoft.com/en-us/advertising/reporting-service/campaignperformancereportrequest",
+)
+CANONICAL_DESCRIPTIONS["keyword_performance_report_hourly"] = _hourly(
+    BingAdsResource.KEYWORD_PERFORMANCE_REPORT_HOURLY,
+    "keyword_performance_report",
+    "Hourly performance metrics by keyword and device type, in UTC. Microsoft keeps 6 months of hourly data.",
+    "https://learn.microsoft.com/en-us/advertising/reporting-service/keywordperformancereportrequest",
+)

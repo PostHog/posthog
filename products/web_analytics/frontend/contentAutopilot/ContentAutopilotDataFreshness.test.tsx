@@ -14,7 +14,14 @@ describe('ContentAutopilotDataFreshness', () => {
     beforeEach(() => {
         initKeaTests()
         jest.mocked(aeoEnginesList).mockResolvedValue([
-            { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'weekly' },
+            {
+                engine: 'claude-web-search',
+                notice: null,
+                mode: 'web_search',
+                available: true,
+                enabled: true,
+                frequency: 'weekly',
+            },
         ])
         jest.mocked(aeoEnginesLastRun).mockRejectedValue(new Error('no run yet'))
     })
@@ -30,6 +37,6 @@ describe('ContentAutopilotDataFreshness', () => {
         act(() => trigger.focus())
 
         expect(document.activeElement).toBe(trigger)
-        await waitFor(() => expect(screen.getByText('Claude')).toBeTruthy())
+        await waitFor(() => expect(screen.getByText('Anthropic API')).toBeTruthy())
     })
 })

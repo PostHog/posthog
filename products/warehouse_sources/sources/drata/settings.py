@@ -12,6 +12,16 @@ _CREATED_AT_INCREMENTAL_FIELDS: list[IncrementalField] = [
     },
 ]
 
+_UPDATED_AT_INCREMENTAL_FIELDS: list[IncrementalField] = [
+    {
+        "label": "updatedAt",
+        "type": IncrementalFieldType.DateTime,
+        "field": "updatedAt",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+    *_CREATED_AT_INCREMENTAL_FIELDS,
+]
+
 
 @dataclass(frozen=True)
 class DrataEndpointConfig:
@@ -37,6 +47,8 @@ class DrataEndpointConfig:
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     # Maps an incremental field name to the server-side query param that filters on it.
     incremental_param_by_field: dict[str, str] = field(default_factory=dict)
+    # Some filters take a calendar date (inclusive) rather than a date-time.
+    incremental_param_is_date: bool = False
     default_incremental_field: Optional[str] = None
     # `sort` value passed on every request. Every v2 list endpoint accepts `createdAt` (most also
     # accept `updatedAt`); a stable creation-order sort keeps cursor pages consistent mid-sync.
@@ -51,8 +63,8 @@ class DrataEndpointConfig:
 
 
 # Drata public API v2 list endpoints (https://developers.drata.com/openapi/reference/v2/overview/).
-# Only `events` exposes a server-side timestamp filter (`createdAtStartDate`), so it is the only
-# incremental-capable endpoint; the rest are compliance inventories synced via full refresh.
+# Only `events` and `vendor_security_reviews` expose a server-side timestamp filter, so they are the
+# only incremental-capable endpoints; the rest are compliance inventories synced via full refresh.
 DRATA_ENDPOINTS: dict[str, DrataEndpointConfig] = {
     "workspaces": DrataEndpointConfig(
         name="workspaces",
@@ -68,6 +80,19 @@ DRATA_ENDPOINTS: dict[str, DrataEndpointConfig] = {
         fan_out_parent="users",
         fan_out_parent_id_column="userId",
         primary_keys=["userId", "id"],
+    ),
+    "roles": DrataEndpointConfig(
+        name="roles",
+        path="/roles",
+    ),
+    "role_users": DrataEndpointConfig(
+        name="role_users",
+        path="/roles/{parent_id}/users",
+        fan_out_parent="roles",
+        fan_out_parent_id_column="roleId",
+        # `id` is the user's id, which repeats across every role the user holds. The row's only
+        # timestamp is the user's own `createdAt`, which is stable enough to partition on.
+        primary_keys=["roleId", "id"],
     ),
     "personnel": DrataEndpointConfig(
         name="personnel",
@@ -85,9 +110,30 @@ DRATA_ENDPOINTS: dict[str, DrataEndpointConfig] = {
         name="vendors",
         path="/vendors",
     ),
+    "vendor_types": DrataEndpointConfig(
+        name="vendor_types",
+        path="/vendor-types",
+        # Vendor type rows carry only an id and a name, so there is nothing to partition on.
+        partition_key=None,
+    ),
+    "vendor_security_reviews": DrataEndpointConfig(
+        name="vendor_security_reviews",
+        path="/vendor-security-reviews",
+        incremental_fields=_UPDATED_AT_INCREMENTAL_FIELDS,
+        incremental_param_by_field={"updatedAt": "updatedAtFrom", "createdAt": "createdAtFrom"},
+        incremental_param_is_date=True,
+        default_incremental_field="updatedAt",
+    ),
     "policies": DrataEndpointConfig(
         name="policies",
         path="/policies",
+    ),
+    "policy_versions": DrataEndpointConfig(
+        name="policy_versions",
+        path="/policies/{parent_id}/policy-versions",
+        fan_out_parent="policies",
+        fan_out_parent_id_column="policyId",
+        primary_keys=["policyId", "id"],
     ),
     "events": DrataEndpointConfig(
         name="events",

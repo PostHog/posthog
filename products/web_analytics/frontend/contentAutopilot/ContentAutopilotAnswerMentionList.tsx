@@ -30,7 +30,7 @@ export const ContentAutopilotAnswerMentionList = ({
             <Text size="xs" variant="muted" className="m-0">
                 Couldn't load the whole answer, so its brands aren't listed.{' '}
                 <Button
-                    variant="link"
+                    variant="link-muted"
                     size="inline"
                     onClick={onRetryAnswer}
                     data-attr="content-autopilot-prompt-answer-text-retry"
@@ -42,7 +42,7 @@ export const ContentAutopilotAnswerMentionList = ({
             <Text size="xs" variant="muted" className="m-0">
                 Couldn't load your competitors, so only your brand is marked.{' '}
                 <Button
-                    variant="link"
+                    variant="link-muted"
                     size="inline"
                     onClick={onRetryCompetitors}
                     data-attr="content-autopilot-prompt-answer-competitors-retry"

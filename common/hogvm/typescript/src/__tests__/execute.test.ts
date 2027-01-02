@@ -870,6 +870,7 @@ describe('hogvm execute', () => {
                 maxMemUsed: 16,
                 ops: 3,
                 stack: [4.2],
+                stackLength: 1,
                 upvalues: [],
                 syncDuration: expect.any(Number),
             },
@@ -895,6 +896,7 @@ describe('hogvm execute', () => {
                 maxMemUsed: 13,
                 ops: 2,
                 stack: [],
+                stackLength: 0,
                 upvalues: [],
                 throwStack: [],
                 syncDuration: expect.any(Number),
@@ -921,6 +923,7 @@ describe('hogvm execute', () => {
                 maxMemUsed: 13,
                 ops: 2,
                 stack: ['0.002'],
+                stackLength: 1,
                 upvalues: [],
                 throwStack: [],
                 syncDuration: expect.any(Number),
@@ -948,6 +951,7 @@ describe('hogvm execute', () => {
                 maxMemUsed: 13,
                 ops: 3,
                 stack: [],
+                stackLength: 0,
                 upvalues: [],
                 telemetry: undefined,
                 throwStack: [],
@@ -2457,6 +2461,7 @@ describe('hogvm execute', () => {
                 maxMemUsed: 64,
                 ops: 5,
                 stack: [{ key: 'value' }], // is not a Map
+                stackLength: 1,
                 syncDuration: expect.any(Number),
                 throwStack: [],
                 upvalues: [],
@@ -2544,6 +2549,7 @@ describe('hogvm execute', () => {
                         upvalues: [1],
                     },
                 ],
+                stackLength: 2,
                 upvalues: [
                     {
                         __hogUpValue__: true,
@@ -2589,6 +2595,7 @@ describe('hogvm execute', () => {
             state: {
                 bytecodes: {},
                 stack: expect.any(Array),
+                stackLength: 2,
                 telemetry: undefined,
                 upvalues: [],
                 callStack: [],
@@ -2773,6 +2780,7 @@ describe('hogvm execute', () => {
                         upvalues: [1],
                     },
                 ],
+                stackLength: 2,
                 upvalues: [
                     {
                         __hogUpValue__: true,
@@ -2818,6 +2826,7 @@ describe('hogvm execute', () => {
             state: {
                 bytecodes: {},
                 stack: [],
+                stackLength: 2,
                 upvalues: [],
                 callStack: [],
                 throwStack: [],
@@ -2936,6 +2945,7 @@ describe('hogvm execute', () => {
                         upvalues: [1],
                     },
                 ],
+                stackLength: 2,
                 upvalues: [
                     {
                         __hogUpValue__: true,
@@ -2999,6 +3009,7 @@ describe('hogvm execute', () => {
             state: {
                 bytecodes: {},
                 stack: expect.any(Array),
+                stackLength: 2,
                 upvalues: [],
                 callStack: [],
                 throwStack: [],
@@ -3020,6 +3031,7 @@ describe('hogvm execute', () => {
             state: {
                 bytecodes: {},
                 stack: [],
+                stackLength: 0,
                 upvalues: [],
                 callStack: [],
                 throwStack: [],
@@ -3048,6 +3060,7 @@ describe('hogvm execute', () => {
             state: {
                 bytecodes: expect.any(Object),
                 stack: [],
+                stackLength: 0,
                 upvalues: [],
                 callStack: [],
                 throwStack: [],

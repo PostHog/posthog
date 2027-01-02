@@ -1,6 +1,6 @@
 from collections.abc import Callable
 
-from products.session_replay.backend.playlist_filters import (
+from products.session_replay.backend.logic.playlist_filters import (
     convert_filters_to_recordings_query,
     convert_playlist_to_recordings_query,
 )

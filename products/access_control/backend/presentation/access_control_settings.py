@@ -25,6 +25,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
 from posthog.api.documentation import OpenApiParameter, extend_schema
+from posthog.constants import UserType
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping.manager import TeamScopedManager
 from posthog.models.team.team import Team
@@ -143,7 +144,7 @@ class _ObjectRuleValidationContext:
 class AccessControlSettingsViewSetMixin(_GenericViewSet):
     """Actions for the access control settings page, addressed as /api/projects/:id/... only."""
 
-    def dangerously_get_required_scopes(self, request, view) -> list[str] | None:
+    def dangerously_get_required_scopes(self, request: Request, view: GenericViewSet) -> list[str] | None:
         """GET settings endpoints require access_control:read; other actions defer along the MRO."""
         if request.method == "GET" and self.action in [
             "access_control_defaults",
@@ -312,24 +313,34 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
         return Response(AccessControlRolesResponseSerializer(payload).data)
 
     @extend_schema(
-        description="Every organization member's access in this project. For the project and for each resource type, "
-        "the response gives the member's own rule and the level that is enforced. It also says where the enforced "
-        "level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass "
-        "`member_id` for one member.",
+        description="List members and their project and product permissions, including service accounts. "
+        "Includes assigned permissions, effective access levels, and inherited access.",
         parameters=[
             OpenApiParameter(
                 name="member_id",
                 type=OpenApiTypes.UUID,
                 location=OpenApiParameter.QUERY,
                 required=False,
-                description="Narrow the list to one organization membership id.",
-            )
+                description="Filter by organization membership ID.",
+            ),
+            OpenApiParameter(
+                name="user_type",
+                type=OpenApiTypes.STR,
+                enum=[UserType.HUMAN, UserType.SERVICE_ACCOUNT],
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Filter by account type. Omit to include humans and service accounts.",
+            ),
         ],
         responses={200: AccessControlMembersResponseSerializer},
         extensions=_SCHEMA_EXTENSIONS,
     )
     @action(methods=["GET"], detail=True, url_path="access_control_members")
-    def access_control_members(self, request: Request, *args, **kwargs):
+    def access_control_members(self, request: Request, *args: object, **kwargs: object) -> Response:
+        user_type = request.query_params.get("user_type")
+        if user_type is not None and user_type not in (UserType.HUMAN, UserType.SERVICE_ACCOUNT):
+            raise exceptions.ValidationError({"user_type": "Expected human or service_account."})
+
         team = cast(Team, self.team)  # type: ignore
         user_access_control = cast(UserAccessControl, self.user_access_control)  # type: ignore
 
@@ -338,6 +349,9 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
             .select_related("user")
             .prefetch_related(Prefetch("role_memberships", queryset=RoleMembership.objects.valid_for_authorization()))
         )
+        if user_type is not None:
+            memberships = memberships.filter(user__type=user_type)
+
         # An optional member_id narrows the walk to one member, so the detail panel doesn't pay for the whole list
         if request.query_params.get("member_id"):
             memberships = memberships.filter(id=self._get_membership(request, team).id)
@@ -372,6 +386,7 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                     "organization_membership_id": member.id,
                     "user": {
                         "uuid": user.uuid,
+                        "type": user.type,
                         "first_name": user.first_name,
                         "last_name": user.last_name,
                         "email": user.email,
@@ -384,6 +399,9 @@ class AccessControlSettingsViewSetMixin(_GenericViewSet):
                     },
                 }
             )
+
+        if request.query_params.get("member_id") and not results:
+            raise exceptions.NotFound()
 
         payload = {
             "available_project_levels": list(ordered_access_levels("project")),

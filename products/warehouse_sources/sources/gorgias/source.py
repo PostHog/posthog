@@ -38,6 +38,10 @@ class GorgiasSource(ResumableSource[GorgiasSourceConfig, GorgiasResumeConfig]):
     def source_type(self) -> ExternalDataSourceType:
         return ExternalDataSourceType.GORGIAS
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        return ["gorgias_domain"]
+
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
         from products.warehouse_sources.sources.gorgias.canonical_descriptions import (
             CANONICAL_DESCRIPTIONS,  # noqa: PLC0415

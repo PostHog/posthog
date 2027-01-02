@@ -1,7 +1,7 @@
 {
   "contract": {
     "name": "feature_flag_rules_v2",
-    "version": "12.0.0",
+    "version": "13.0.0",
     "config_version": 2
   },
   "artifacts": [
@@ -512,6 +512,26 @@
       }
     },
     {
+      "path": "fixtures/config/invalid/numeric_operator_text_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.numeric_operator_text_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "pattern",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/numeric_operator_infinity_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.numeric_operator_infinity_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "pattern",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
       "path": "fixtures/config/valid/experiment_rule_local_holdout.json",
       "kind": "fixture",
       "fixture_id": "config.valid.experiment_rule_local_holdout",
@@ -537,6 +557,56 @@
         "keyword": "additionalProperties",
         "instance_path": "/rules/0/holdout",
         "message_contains": "id"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/person_in_operator.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.person_in_operator",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "not",
+        "instance_path": "/rules/0/targeting/properties/0/operator"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/person_not_in_operator.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.person_not_in_operator",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "not",
+        "instance_path": "/rules/0/targeting/properties/0/operator"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/person_flag_evaluates_to_operator.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.person_flag_evaluates_to_operator",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "not",
+        "instance_path": "/rules/0/targeting/properties/0/operator"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/person_group_type_index.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.person_group_type_index",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/group_type_index"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/boolean_null_default.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.boolean_null_default",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/default_value"
       }
     },
     {

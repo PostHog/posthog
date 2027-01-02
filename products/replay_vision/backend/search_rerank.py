@@ -23,10 +23,11 @@ from posthog.llm.system_one import JsonValue, NoulAnswer, NoulQuestion, SystemOn
 from posthog.llm.system_one_client import SystemOneClient, build_system_one_client
 
 from products.replay_vision.backend.core.metrics import record_search_rerank
+from products.replay_vision.backend.gemini_client import DECISION_MODEL
 
 logger = structlog.get_logger(__name__)
 
-RERANK_MODEL = "posthog/hogference/jeeves-0.1"
+RERANK_MODEL = DECISION_MODEL
 RERANK_CANDIDATES = 20
 RERANK_TEXT_CHARS = 500
 RERANK_REQUESTS = 2

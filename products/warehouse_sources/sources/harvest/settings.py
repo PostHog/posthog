@@ -196,6 +196,16 @@ HARVEST_ENDPOINTS: dict[str, HarvestEndpointConfig] = {
         supports_updated_since=False,
         description="Time off policies (leave categories) and their accrual rules. Only active policies are listed.",
     ),
+    "pto_work_schedules": HarvestEndpointConfig(
+        name="pto_work_schedules",
+        path="pto/work_schedules",
+        data_key="pto_work_schedules",
+        # Same as pto_types: no `updated_since` filter, and the listing hides deactivated schedules by
+        # default, so an incremental merge would never see a deactivation.
+        supports_updated_since=False,
+        description="Work schedules with the expected working hours for each day of the week. Only active "
+        "schedules are listed. Full refresh only. Needs an administrator.",
+    ),
     "projects": HarvestEndpointConfig(
         name="projects",
         path="projects",

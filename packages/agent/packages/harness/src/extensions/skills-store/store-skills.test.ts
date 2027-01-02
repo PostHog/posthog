@@ -541,7 +541,10 @@ describe("store skills", () => {
     [{ installedCount: 0, bridge: false }, [], ["skill-get", "/phs"]],
     [
       { installedCount: 3, bridge: false },
-      ["3 of the user's", "skill-get"],
+      [
+        "3 of the user's",
+        'call skill-get {"skill_name": "<name>"}` with the PostHog MCP `exec` tool',
+      ],
       ["/phs"],
     ],
     [

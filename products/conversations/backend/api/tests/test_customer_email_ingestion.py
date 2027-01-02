@@ -306,6 +306,18 @@ class TestCustomerEmailIngestion(MailgunWebhookTestMixin, BaseTest):
                 {"DKIM-Signature": "v=1; d=attacker.example; h=from:subject; b=signature"},
             ),
             (
+                "dkim_tag_name_in_other_case",
+                {"DKIM-Signature": "v=1; d=attacker.example; D=google.com; h=from:subject; b=signature"},
+            ),
+            (
+                "dkim_tag_name_in_other_case_first",
+                {"DKIM-Signature": "v=1; D=attacker.example; d=google.com; h=from:subject; b=signature"},
+            ),
+            (
+                "dkim_body_length_tag_in_other_case",
+                {"DKIM-Signature": "v=1; d=google.com; h=from:subject; L=10; b=signature"},
+            ),
+            (
                 "unsigned_subject",
                 {"DKIM-Signature": "v=1; d=google.com; h=from:to:date; b=signature"},
             ),
@@ -540,6 +552,90 @@ class TestCustomerEmailIngestion(MailgunWebhookTestMixin, BaseTest):
                             ["X-Mailgun-Spf", "Fail"],
                             ["X-Mailgun-Dkim-Check-Result", "Pass"],
                             ["DKIM-Signature", "v=1; a=rsa-sha256; d=attacker.example; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_tag_name_in_other_case",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; D=example.com; d=attacker.example; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_tag_name_in_other_case_last",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; d=example.com; D=attacker.example; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_signature_covers_part_of_body",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; d=example.com; l=10; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_signature_with_non_ascii_text",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; x1=搣; d=example.com; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_tag_list_with_text_outside_a_tag",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; x1= ;dAc.example;x2=; d=example.com; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "repeated_dkim_domain_tag",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; d=example.com; d=attacker.example; s=mail"],
+                        ]
+                    )
+                },
+            ),
+            (
+                "dkim_domain_continues_after_whitespace",
+                {
+                    "message-headers": json.dumps(
+                        [
+                            ["X-Mailgun-Spf", "Fail"],
+                            ["X-Mailgun-Dkim-Check-Result", "Pass"],
+                            ["DKIM-Signature", "v=1; a=rsa-sha256; d=example.com\r\n .attacker.example; s=mail"],
                         ]
                     )
                 },

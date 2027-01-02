@@ -37,6 +37,8 @@ const REASONS: Record<string, string> = {
     ses_throttled: 'The email service is busy.',
     ses_transient: 'The email service had a temporary problem.',
     ses_rejected: 'The email service rejected this email.',
+    ses_outcome_unknown:
+        "The email service didn't say whether it sent the email. Check the recipient's inbox before you send the test again.",
     sandbox_worker_unavailable: "The PostHog test sender couldn't be reached.",
     sandbox_worker_unreachable: "The PostHog test sender couldn't be reached.",
     send_rate_limited: 'Too many emails are being sent right now. Send the test again in a moment.',
@@ -72,6 +74,9 @@ export function sandboxTestBanner({ status, reason, mocked }: SandboxTestOutcome
         case 'skipped':
             return { type: 'warning', children: sentence('Not sent.', explanation) }
         case 'failed':
+            if (reason === 'ses_outcome_unknown') {
+                return { type: 'warning', children: sentence("Couldn't confirm the send.", explanation) }
+            }
             return { type: 'error', children: sentence("Couldn't send.", explanation ?? 'Try again later.') }
     }
 }

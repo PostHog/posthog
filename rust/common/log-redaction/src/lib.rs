@@ -14,6 +14,7 @@ const REDACTED: &str = "[REDACTED]";
 const MAX_DEPTH: usize = 6;
 const MIN_TOKEN_LENGTH: usize = 16;
 
+// These lists mirror `common/log-scrubbing/credentials.txt`. A test checks that they match it.
 const EXPLICIT_NAMES: &[&str] = &[
     "token",
     "api_key",
@@ -21,10 +22,20 @@ const EXPLICIT_NAMES: &[&str] = &[
     "access_token",
     "refresh_token",
     "id_token",
+    "id_token_hint",
+    "auth_token",
+    "subject_token",
+    "actor_token",
     "client_secret",
+    "client_assertion",
+    "code_verifier",
     "secret",
+    "secret_key",
+    "private_key",
+    "signing_key",
     "password",
     "passwd",
+    "passcode",
     "signature",
     "x-amz-signature",
     "x-amz-credential",
@@ -34,12 +45,54 @@ const EXPLICIT_NAMES: &[&str] = &[
     "apikey",
     "api-key",
     "authorization",
-    "auth_token",
-    "code_verifier",
-    "client_assertion",
-    "subject_token",
-    "actor_token",
-    "id_token_hint",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "sessionid",
+];
+
+const CREDENTIAL_SUFFIXES: &[&str] = &[
+    "secret",
+    "secret_key",
+    "secret_access_key",
+    "private_key",
+    "signing_key",
+    "token",
+    "password",
+    "passwd",
+    "passcode",
+    "signature",
+    "credential",
+    "api_key",
+    "api-key",
+    "apikey",
+];
+
+// A short `sk-` or `AKIA` word is common in log text, so each prefix has a minimum key length.
+const KEY_PREFIXES: &[(&str, usize)] = &[
+    ("phs_", 1),
+    ("phx_", 1),
+    ("pha_", 1),
+    ("phr_", 1),
+    ("phh_", 1),
+    ("phe_", 1),
+    ("ghp_", 1),
+    ("gho_", 1),
+    ("ghu_", 1),
+    ("ghs_", 1),
+    ("ghr_", 1),
+    ("github_pat_", 1),
+    ("sk-ant-", 1),
+    ("sk-", 16),
+    ("sk_live_", 20),
+    ("sk_test_", 20),
+    ("rk_live_", 20),
+    ("xoxb-", 1),
+    ("xoxp-", 1),
+    ("xoxa-", 1),
+    ("AKIA", 16),
+    ("ASIA", 16),
+    ("eyJ", 20),
 ];
 
 // These names are common words in log text, such as `code=200` or a cache `key`, so they count as
@@ -47,7 +100,7 @@ const EXPLICIT_NAMES: &[&str] = &[
 const AMBIGUOUS_NAMES: &[&str] = &["code", "key", "sig", "auth", "appid"];
 const AUTH_SCHEMES: &[&str] = &["bearer", "basic", "token", "digest"];
 
-const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
+const QUOTE: &str = r#"\s*(?:[bB]?\\?["']\s*)?"#;
 const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
 const PARAMETER_START: &str = "%3[Ff]|%26|%23";
 // Any escape can be part of a name, as in `integration%2Faccess_token`, except the escaped `#`,
@@ -59,8 +112,23 @@ static ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new("%[0-9A-Fa-f]{2}").expect("the escape pattern is valid"));
 
 static CREDENTIAL_NAME_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$")
+    let suffixes: Vec<String> = CREDENTIAL_SUFFIXES
+        .iter()
+        .map(|s| regex::escape(s))
+        .collect();
+    Regex::new(&format!("[_.-](?:{})$", suffixes.join("|")))
         .expect("the credential name suffix pattern is valid")
+});
+
+// On-call needs the replay UUID to find a recording. A Django session key is never a UUID.
+static REPLAY_SESSION_ID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
+        .expect("the replay session id pattern is valid")
+});
+
+static PUBLIC_TOKEN_FORMS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-9_-]{4}|\*{8})$")
+        .expect("the public token pattern is valid")
 });
 
 static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
@@ -96,8 +164,14 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static KEY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?P<lead>%[0-9A-Fa-f]{2}|^|[^A-Za-z0-9_])(?:ph[sxarhe]_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|xox[bpa]-[A-Za-z0-9-]+)")
-        .expect("the key prefix pattern is valid")
+    let mut prefixes: Vec<&str> = KEY_PREFIXES.iter().map(|&(prefix, _)| prefix).collect();
+    prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
+    let prefixes: Vec<String> = prefixes.into_iter().map(regex::escape).collect();
+    Regex::new(&format!(
+        r"(?P<lead>%[0-9A-Fa-f]{{2}}|^|[^A-Za-z0-9_])(?P<prefix>{})(?P<key>[A-Za-z0-9_-]+(?:\.\.?[A-Za-z0-9_-]+)*)",
+        prefixes.join("|")
+    ))
+    .expect("the key prefix pattern is valid")
 });
 
 pub fn scrub_log_text(text: &str) -> String {
@@ -106,18 +180,18 @@ pub fn scrub_log_text(text: &str) -> String {
         text = Cow::Owned(USER_INFO.replace_all(&text, "$1").into_owned());
     }
     if text.contains(['=', ':']) || text.contains("%3") {
-        text = Cow::Owned(rewrite(&text, &ASSIGNMENT, assignment).into_owned());
+        let mut rewound_end = 0;
+        text = Cow::Owned(
+            rewrite(&text, &ASSIGNMENT, |text, found| {
+                assignment(text, found, &mut rewound_end)
+            })
+            .into_owned(),
+        );
     }
     if text.to_ascii_lowercase().contains("bearer") {
         text = Cow::Owned(rewrite(&text, &BEARER, bearer).into_owned());
     }
-    if text.contains(['_', '-']) {
-        text = Cow::Owned(
-            KEY_PREFIX
-                .replace_all(&text, "${lead}[REDACTED]")
-                .into_owned(),
-        );
-    }
+    text = Cow::Owned(rewrite(&text, &KEY_PREFIX, key_prefix).into_owned());
     text.into_owned()
 }
 
@@ -133,9 +207,32 @@ fn is_decoded_credential_name(name: &str) -> bool {
     EXPLICIT_NAMES.contains(&name) || CREDENTIAL_NAME_SUFFIX.is_match(name)
 }
 
+// Some values under a credential name cannot be a credential: a public project token under
+// `token`, a replay UUID under `sessionid`, and a null or boolean value.
+fn cannot_hold_credential(name: &str, value: &Value) -> bool {
+    match value {
+        Value::String(text) => keeps_credential_text(name, text),
+        Value::Null | Value::Bool(_) => true,
+        _ => false,
+    }
+}
+
+fn keeps_credential_text(name: &str, text: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    (matches!(name.as_str(), "token" | "api_token") && PUBLIC_TOKEN_FORMS.is_match(text))
+        || (name == "sessionid" && REPLAY_SESSION_ID.is_match(text))
+}
+
 fn walk(key: &str, value: Value, depth: usize) -> Value {
-    if depth > MAX_DEPTH || is_credential_name(key) {
+    if depth > MAX_DEPTH {
         return Value::String(REDACTED.to_owned());
+    }
+    if is_credential_name(key) {
+        return if cannot_hold_credential(key, &value) {
+            value
+        } else {
+            Value::String(REDACTED.to_owned())
+        };
     }
     match value {
         Value::String(text) => Value::String(scrub_log_text(&text)),
@@ -157,7 +254,7 @@ fn walk(key: &str, value: Value, depth: usize) -> Value {
 fn rewrite<'a>(
     text: &'a str,
     pattern: &Regex,
-    decide: impl Fn(&str, &Captures) -> Result<(usize, String), usize>,
+    mut decide: impl FnMut(&str, &Captures) -> Result<(usize, String), usize>,
 ) -> Cow<'a, str> {
     let mut output = String::new();
     let mut kept = 0;
@@ -183,11 +280,16 @@ fn rewrite<'a>(
     Cow::Owned(output)
 }
 
-fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
+fn assignment(
+    text: &str,
+    found: &Captures,
+    rewound_end: &mut usize,
+) -> Result<(usize, String), usize> {
     let name = found.name("name").expect("the name group is set");
     let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
     let full = percent_decode(name.as_str()).to_ascii_lowercase();
+    let full_len = full.len();
     let ambiguous = AMBIGUOUS_NAMES.contains(&full.as_str())
         && (matches!(lead, "?" | "&" | "#" | ";") || lead.starts_with('%'))
         && (separator.as_str() == "=" || separator.as_str().eq_ignore_ascii_case("%3d"));
@@ -196,10 +298,11 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     } else {
         credential_suffix(name.as_str()).ok_or(name.end())?
     };
+    let schemed = matches!(decoded.as_str(), "authorization" | "proxy-authorization");
     let (value_start, kept_end) = match found.name("scheme") {
         // An `authorization` value keeps its scheme word, such as `Bearer`, so the log still shows
         // which scheme a request used. The scheme is not secret.
-        Some(scheme) if !ambiguous && decoded == "authorization" => (scheme.end(), scheme.end()),
+        Some(scheme) if !ambiguous && schemed => (scheme.end(), scheme.end()),
         Some(scheme) if !ambiguous => (scheme.end(), scheme.start()),
         _ => (separator.end(), separator.end()),
     };
@@ -207,11 +310,216 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     if end == value_start {
         return Err(name.end());
     }
-    if decoded == "authorization" && found.name("scheme").is_none() {
+    if !matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && found.name("scheme").is_none()
+        && ends_in_quote_gap(separator.as_str())
+        && starts_credential_field(&text[value_start..end])
+    {
+        return Err(name.end());
+    }
+    // A sentence can end right after the id, so trailing punctuation does not count against it.
+    if decoded == "sessionid"
+        && REPLAY_SESSION_ID.is_match(text[value_start..end].trim_end_matches(['.', ':', ')', ']']))
+    {
+        return Err(name.end());
+    }
+    if schemed && found.name("scheme").is_none() {
         end = second_word_end(text, end);
+    } else if matches!(decoded.as_str(), "cookie" | "set-cookie")
+        && !is_url_parameter(lead, separator.as_str(), decoded.len() < full_len)
+    {
+        // A rewound span is not read again for each `cookie` inside it, so the scan stays linear.
+        let scanned = cookie_pairs_end(text, end);
+        end = if value_start >= *rewound_end {
+            open_pair_start(text, value_start, scanned).unwrap_or(scanned)
+        } else {
+            scanned
+        };
+        if end < scanned {
+            *rewound_end = scanned;
+        }
+        if end == value_start {
+            return Err(name.end());
+        }
     }
     let kept = &text[name.start()..kept_end];
     Ok((end, format!("{lead}{kept}{REDACTED}")))
+}
+
+// In a URL, a `;` after a cookie value starts the next parameter, not another cookie.
+fn is_url_parameter(lead: &str, separator: &str, is_suffix: bool) -> bool {
+    let starts_parameter = matches!(lead, "?" | "&" | "#" | ";")
+        || ["%3f", "%26", "%23"]
+            .iter()
+            .any(|start| lead.eq_ignore_ascii_case(start));
+    !is_suffix
+        && starts_parameter
+        && (separator.contains('=') || separator.to_ascii_lowercase().contains("%3d"))
+}
+
+// A space cuts `authorization=Basic <credential>` or a quoted value short, so the assignment scan
+// reads that pair again.
+fn open_pair_start(text: &str, value_start: usize, end: usize) -> Option<usize> {
+    if !text[end..].starts_with(char::is_whitespace) {
+        return None;
+    }
+    let separator = text[value_start..end].rfind(';').map(|at| value_start + at);
+    let pair_start = separator.map_or(value_start, |at| at + 1);
+    let (name, value) = if separator.is_none() && text[..value_start].ends_with('=') {
+        ("", &text[value_start..end])
+    } else {
+        text[pair_start..end]
+            .trim_start_matches([' ', '\t'])
+            .split_once('=')?
+    };
+    let name = percent_decode(name).to_ascii_lowercase();
+    let cut_short = value.is_empty()
+        || value == REDACTED
+        || (value.starts_with(['"', '\'', '\\']) && !value.ends_with('"'))
+        || (AUTH_SCHEMES.contains(&value.to_ascii_lowercase().as_str())
+            && !starts_field(&text[end..]))
+        || matches!(name.as_str(), "authorization" | "proxy-authorization");
+    if !cut_short {
+        return None;
+    }
+    Some(separator.map_or(value_start, |at| {
+        value_start
+            + text[value_start..at]
+                .trim_end_matches([';', ' ', '\t'])
+                .len()
+    }))
+}
+
+fn ends_in_quote_gap(separator: &str) -> bool {
+    let trimmed = separator.trim_end();
+    trimmed.len() < separator.len() && trimmed.ends_with(['"', '\''])
+}
+
+fn starts_credential_field(value: &str) -> bool {
+    value.split_once([':', '=']).is_some_and(|(name, _)| {
+        (1..=48).contains(&name.len())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
+            && is_credential_name(name)
+    })
+}
+
+fn starts_field(rest: &str) -> bool {
+    let rest = rest.trim_start();
+    let name = rest.len()
+        - rest
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_.-".contains(c))
+            .len();
+    name > 0 && rest[name..].starts_with([':', '='])
+}
+
+// A cookie header holds several cookies, so the pairs after the first value go too. A `'` before
+// a space, punctuation or the end closes a quoted log string.
+fn cookie_pairs_end(text: &str, from: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = from;
+    if at > 0 && bytes[at - 1] == b'=' {
+        at = quoted_cookie_end(bytes, at).unwrap_or_else(|| open_quote_end(text, at));
+    }
+    at = cookie_value_end(text, at);
+    loop {
+        let mut next = at;
+        while bytes.get(next) == Some(&b';') {
+            next = skip_while(text, next + 1, |ch| ch == ' ' || ch == '\t');
+        }
+        if next == at {
+            return at;
+        }
+        let name_start = next;
+        next = skip_while(text, next, |ch| {
+            !ch.is_whitespace() && !matches!(ch, ';' | '=' | ',' | '"' | '\'' | '<' | '>' | '\\')
+        });
+        if next == name_start || bytes.get(next) != Some(&b'=') {
+            return at;
+        }
+        next += 1;
+        next = quoted_cookie_end(bytes, next).unwrap_or_else(|| open_quote_end(text, next));
+        at = cookie_value_end(text, next);
+    }
+}
+
+fn cookie_value_end(text: &str, from: usize) -> usize {
+    let mut chars = text[from..].char_indices().peekable();
+    while let Some((offset, ch)) = chars.next() {
+        let closes_quote = ch == '\''
+            && chars.peek().is_none_or(|&(_, after)| {
+                after.is_whitespace() || matches!(after, ',' | ';' | ':' | ')' | ']' | '}')
+            });
+        if closes_quote || ch.is_whitespace() || matches!(ch, ';' | ',' | '"' | '\\') {
+            return from + offset;
+        }
+    }
+    text.len()
+}
+
+// A quote that never closes, as in a cut header, counts as part of the value.
+fn open_quote_end(text: &str, from: usize) -> usize {
+    let bytes = text.as_bytes();
+    let after = match bytes.get(from..from + 2) {
+        Some(b"\\\"") => from + 2,
+        _ if bytes.get(from) == Some(&b'"') => from + 1,
+        _ => return from,
+    };
+    if cookie_value_end(text, after) > after {
+        after
+    } else {
+        from
+    }
+}
+
+fn quoted_cookie_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let (open, close): (&[u8], &[u8]) = match bytes.get(from) {
+        Some(b'"') => (b"\"", b"\""),
+        Some(b'\\') => (b"\\\"", b"\\\""),
+        _ => return None,
+    };
+    if !bytes[from..].starts_with(open) {
+        return None;
+    }
+    // A quoted value can hold spaces and Django's escapes, as in `"Acme\054 Inc."`.
+    let mut at = from + open.len();
+    loop {
+        match bytes.get(at)? {
+            b'\\'
+                if open.len() == 1 && bytes.get(at + 1..at + 4)?.iter().all(u8::is_ascii_digit) =>
+            {
+                at += 4
+            }
+            b'\\' if open.len() == 1 && matches!(bytes.get(at + 1), Some(b'"' | b'\\')) => at += 2,
+            b'"' | b'\\' | b';' | b',' | b'\r' | b'\n' => break,
+            _ => at += 1,
+        }
+    }
+    let end = at + close.len();
+    let ends_value = bytes.get(end).is_none_or(|&after| {
+        after.is_ascii_whitespace() || matches!(after, b';' | b',' | b'"' | b'\'' | b'\\')
+    });
+    (bytes[at..].starts_with(close) && ends_value).then_some(end)
+}
+
+fn skip_while(text: &str, from: usize, keep: impl Fn(char) -> bool) -> usize {
+    text[from..]
+        .find(|ch: char| !keep(ch))
+        .map_or(text.len(), |offset| from + offset)
+}
+
+fn key_prefix(_text: &str, found: &Captures) -> Result<(usize, String), usize> {
+    let whole = found.get(0).expect("a match has a whole group");
+    let prefix = &found["prefix"];
+    let minimum = KEY_PREFIXES
+        .iter()
+        .find(|&&(known, _)| known == prefix)
+        .map_or(usize::MAX, |&(_, length)| length);
+    if found["key"].len() < minimum {
+        return Err(whole.end());
+    }
+    Ok((whole.end(), format!("{}{REDACTED}", &found["lead"])))
 }
 
 fn credential_suffix(name: &str) -> Option<String> {

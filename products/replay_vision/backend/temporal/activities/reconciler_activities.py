@@ -1,3 +1,4 @@
+import asyncio
 from uuid import UUID
 
 import structlog
@@ -9,6 +10,7 @@ from posthog.temporal.common.search_attributes import POSTHOG_SCHEDULE_FINGERPRI
 
 from products.replay_vision.backend.temporal.constants import (
     LIST_ENABLED_SCANNERS_TIMEOUT,
+    RECONCILE_MAX_SCHEDULE_OPS_PER_TICK,
     SCANNER_SCHEDULE_ID_PREFIX,
     SCANNER_SCHEDULE_TYPE,
     SWEEP_SCANNER_WORKFLOW_NAME,
@@ -19,6 +21,7 @@ from products.replay_vision.backend.temporal.reconciler_types import (
     DeleteScannerScheduleActivityInputs,
     EnabledScannerEntry,
     ScannerScheduleEntry,
+    ScannerScheduleOpsPlan,
     UpsertScannerScheduleActivityInputs,
 )
 from products.replay_vision.backend.temporal.schedule import (
@@ -40,6 +43,10 @@ def _load_enabled_scanner_schedule_states() -> dict[UUID, ScannerScheduleState]:
 @track_activity()
 async def list_enabled_scanners_activity() -> list[EnabledScannerEntry]:
     """Every enabled, unpaused ReplayScanner with its current fingerprint."""
+    return await _list_enabled_scanners()
+
+
+async def _list_enabled_scanners() -> list[EnabledScannerEntry]:
     states = await database_sync_to_async(_load_enabled_scanner_schedule_states)()
     return [
         EnabledScannerEntry(scanner_id=sid, team_id=state.team_id, fingerprint=state.fingerprint)
@@ -67,6 +74,10 @@ def _schedule_fingerprint(listing: object) -> str | None:
 @track_activity()
 async def list_scanner_schedules_activity() -> list[ScannerScheduleEntry]:
     """Existing per-scanner schedules in Temporal; fingerprint is None for legacy schedules."""
+    return await _list_scanner_schedules()
+
+
+async def _list_scanner_schedules() -> list[ScannerScheduleEntry]:
     client = await async_connect()
     prefix = f"{SCANNER_SCHEDULE_ID_PREFIX}-"
     entries: list[ScannerScheduleEntry] = []
@@ -82,6 +93,40 @@ async def list_scanner_schedules_activity() -> list[ScannerScheduleEntry]:
             continue
         entries.append(ScannerScheduleEntry(scanner_id=scanner_id, fingerprint=_schedule_fingerprint(listing)))
     return entries
+
+
+def plan_scanner_schedule_ops(
+    enabled_entries: list[EnabledScannerEntry], existing: list[ScannerScheduleEntry]
+) -> ScannerScheduleOpsPlan:
+    enabled = {entry.scanner_id: entry for entry in enabled_entries}
+    # Legacy untagged schedules surface as None and naturally drift on first tick.
+    existing_fingerprints = {entry.scanner_id: entry.fingerprint for entry in existing}
+    drifted = {
+        sid
+        for sid in enabled.keys() & existing_fingerprints.keys()
+        if existing_fingerprints[sid] != enabled[sid].fingerprint
+    }
+    # Missing schedules first, because a scanner without one does not sweep at all.
+    to_upsert = [*sorted(enabled.keys() - existing_fingerprints.keys()), *sorted(drifted)]
+    to_delete = sorted(existing_fingerprints.keys() - enabled.keys())
+    return ScannerScheduleOpsPlan(
+        upserts=[
+            UpsertScannerScheduleActivityInputs(scanner_id=sid, team_id=enabled[sid].team_id)
+            for sid in to_upsert[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK]
+        ],
+        deletes=to_delete[:RECONCILE_MAX_SCHEDULE_OPS_PER_TICK],
+    )
+
+
+@activity.defn
+@track_activity()
+async def plan_scanner_schedule_ops_activity() -> ScannerScheduleOpsPlan:
+    """Diffs the scanner table against Temporal here, so only the capped operations cross the payload limit."""
+    # TaskGroup cancels the other listing when one fails, so a dead tick stops paging Temporal.
+    async with asyncio.TaskGroup() as group:
+        enabled = group.create_task(_list_enabled_scanners())
+        existing = group.create_task(_list_scanner_schedules())
+    return plan_scanner_schedule_ops(enabled.result(), existing.result())
 
 
 @activity.defn

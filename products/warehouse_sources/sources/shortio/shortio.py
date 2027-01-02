@@ -33,6 +33,8 @@ TOP_LIMIT = 100
 TOP_DIMENSIONS = ("country", "city", "browser", "os", "refhost", "social", "utm_source", "utm_medium", "utm_campaign")
 # A link has one path, so path rankings only apply to a whole domain.
 DOMAIN_TOP_DIMENSIONS = ("path", *TOP_DIMENSIONS)
+# The documented maximum page size of the tag list.
+TAGS_PAGE_SIZE = 300
 # Short.io's docs do not say when raw clicks honor the beforeDate cursor. The n8n-nodes-shortio client
 # observed that "total" ignores it and that a custom period with ISO millisecond dates honors it:
 # https://github.com/t0mer/n8n-nodes-shortio/blob/23e8f92561d44fc0eaf296d303b5ea85f8b6f5da/nodes/ShortIoTrigger/ShortIoTrigger.node.ts#L100-L104
@@ -303,6 +305,28 @@ def _resources(endpoint: str) -> list[EndpointResource]:
         if endpoint == "domain_top":
             domains["data_map"] = _domain_top_parent_rows
         resources.append(_domain_resource(endpoint))
+        return resources
+
+    if endpoint == "tags":
+        resources.append(
+            {
+                "name": "tags",
+                "endpoint": {
+                    "path": SHORTIO_ENDPOINTS["tags"].path,
+                    "params": {
+                        "domain_id": {"type": "resolve", "resource": "domains", "field": "id"},
+                        "limit": TAGS_PAGE_SIZE,
+                    },
+                    "data_selector": "tags",
+                    "data_selector_required": True,
+                    "paginator": JSONResponseCursorPaginator(
+                        cursor_path="nextPageToken", cursor_param="pageToken", raise_on_repeated_cursor=True
+                    ),
+                },
+                "include_from_parent": ["id"],
+                "data_map": _domain_stat_row,
+            }
+        )
         return resources
 
     link_parent_map = {"links": _link_row, "link_clicks": _link_row, "link_top": _link_top_parent_rows}

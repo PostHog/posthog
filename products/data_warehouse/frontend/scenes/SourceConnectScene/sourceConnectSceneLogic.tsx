@@ -222,6 +222,7 @@ export function prefilledFields(
 ): PrefilledField[] {
     const rows: PrefilledField[] = []
     for (const [key, value] of Object.entries(prefill)) {
+        // oxlint-disable-next-line react-doctor/js-index-maps
         const field = fields?.find((candidate) => candidate.name === key)
         const label = [...parents, field?.label ?? humanize(key)]
         if (isPlainObject(value)) {

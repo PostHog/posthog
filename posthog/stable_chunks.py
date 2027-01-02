@@ -44,6 +44,7 @@ class StableChunks:
     imports: dict[str, str]
     preload_js_urls: tuple[str, ...]
     authenticated_preload_js_urls: tuple[str, ...]
+    logged_out_preload_js_urls: tuple[str, ...]
     # The split eager stylesheets, in link order. Empty for a build that does not split its CSS.
     eager_css_urls: tuple[str, ...] = ()
     # The specifiers a logged-out page can reach. None for a build that does not scope its import map.
@@ -60,9 +61,9 @@ class StableChunks:
         # origin (get_js_url), so "<" must never reach the page unescaped.
         return import_map.replace("<", "\\u003c")
 
-    def preload_urls(self, include_authenticated_shell: bool) -> tuple[str, ...]:
-        urls = [*self.preload_js_urls, *(self.authenticated_preload_js_urls if include_authenticated_shell else ())]
-        return tuple(dict.fromkeys(urls))
+    def preload_urls(self, is_authenticated: bool) -> tuple[str, ...]:
+        session_urls = self.authenticated_preload_js_urls if is_authenticated else self.logged_out_preload_js_urls
+        return tuple(dict.fromkeys([*self.preload_js_urls, *session_urls]))
 
 
 def read_stable_chunks_manifest(manifest_path: str) -> Optional[StableChunks]:
@@ -79,6 +80,7 @@ def read_stable_chunks_manifest(manifest_path: str) -> Optional[StableChunks]:
         preload = manifest.get("preload", {})
         js = preload.get("js", [])
         authenticated_js = preload.get("authenticatedJs", [])
+        logged_out_js = preload.get("loggedOutJs", [])
         eager_css = manifest.get("eagerCss", [])
         logged_out_imports = manifest.get("loggedOutImports")
         if not (
@@ -87,8 +89,9 @@ def read_stable_chunks_manifest(manifest_path: str) -> Optional[StableChunks]:
             and all(isinstance(k, str) and isinstance(v, str) for k, v in imports.items())
             and isinstance(js, list)
             and isinstance(authenticated_js, list)
+            and isinstance(logged_out_js, list)
             and isinstance(eager_css, list)
-            and all(isinstance(url, str) for url in [*js, *authenticated_js, *eager_css])
+            and all(isinstance(url, str) for url in [*js, *authenticated_js, *logged_out_js, *eager_css])
             and (
                 logged_out_imports is None
                 or (
@@ -102,6 +105,7 @@ def read_stable_chunks_manifest(manifest_path: str) -> Optional[StableChunks]:
             imports=imports,
             preload_js_urls=tuple(js),
             authenticated_preload_js_urls=tuple(authenticated_js),
+            logged_out_preload_js_urls=tuple(logged_out_js),
             eager_css_urls=tuple(eager_css),
             logged_out_specifiers=frozenset(logged_out_imports) if logged_out_imports is not None else None,
         )

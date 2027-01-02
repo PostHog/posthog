@@ -4,36 +4,6 @@
   "description": "Person boolean ordered evaluation. Expected terminal fields are exhaustive. Hash evidence uses independent SHA-1 and binary64 arithmetic. White-box rows require a private primitive seam; eligibility and parser rows run at their own boundaries.",
   "cases": [
     {
-      "id": "v2_boolean.empty.null",
-      "family": "ordering",
-      "flag": {
-        "key": "example-display-key",
-        "name": "Example display name",
-        "active": true,
-        "deleted": false,
-        "requested": true
-      },
-      "config": {
-        "version": 2,
-        "return_type": "boolean",
-        "default_value": null,
-        "rules": []
-      },
-      "context": {
-        "identifier": "person-example",
-        "properties": {},
-        "properties_complete": true,
-        "timezone": "UTC",
-        "explicit_exact_matching": true,
-        "now": "2024-03-31T12:00:00Z"
-      },
-      "expected": {
-        "status": "success",
-        "value": null,
-        "reason": "no_rule_match"
-      }
-    },
-    {
       "id": "v2_boolean.empty.false",
       "family": "ordering",
       "flag": {
@@ -354,63 +324,6 @@
       }
     },
     {
-      "id": "v2_boolean.miss.continue",
-      "family": "ordering",
-      "flag": {
-        "key": "example-display-key",
-        "name": "Example display name",
-        "active": true,
-        "deleted": false,
-        "requested": true
-      },
-      "config": {
-        "version": 2,
-        "return_type": "boolean",
-        "default_value": null,
-        "rules": [
-          {
-            "id": "11111111-1111-4111-8111-111111111111",
-            "rule_type": "percentage_rollout",
-            "targeting": {
-              "properties": []
-            },
-            "value": true,
-            "rollout_percentage": 0,
-            "on_rollout_miss": "continue",
-            "assignment_algorithm": "sha1_60_v1",
-            "seed": "example-allocation",
-            "assign_by": "person"
-          },
-          {
-            "id": "22222222-2222-4222-8222-222222222222",
-            "rule_type": "targeted_release",
-            "targeting": {
-              "properties": []
-            },
-            "value": true
-          }
-        ]
-      },
-      "context": {
-        "identifier": "person-example",
-        "properties": {},
-        "properties_complete": true,
-        "timezone": "UTC",
-        "explicit_exact_matching": true,
-        "now": "2024-03-31T12:00:00Z"
-      },
-      "expected": {
-        "status": "success",
-        "value": true,
-        "reason": "targeting_match",
-        "rule": {
-          "id": "22222222-2222-4222-8222-222222222222",
-          "rule_type": "targeted_release",
-          "index": 1
-        }
-      }
-    },
-    {
       "id": "v2_boolean.miss.continue_false_default",
       "family": "ordering",
       "flag": {
@@ -464,63 +377,6 @@
           "id": "22222222-2222-4222-8222-222222222222",
           "rule_type": "targeted_release",
           "index": 1
-        }
-      }
-    },
-    {
-      "id": "v2_boolean.miss.return_default",
-      "family": "ordering",
-      "flag": {
-        "key": "example-display-key",
-        "name": "Example display name",
-        "active": true,
-        "deleted": false,
-        "requested": true
-      },
-      "config": {
-        "version": 2,
-        "return_type": "boolean",
-        "default_value": null,
-        "rules": [
-          {
-            "id": "11111111-1111-4111-8111-111111111111",
-            "rule_type": "percentage_rollout",
-            "targeting": {
-              "properties": []
-            },
-            "value": true,
-            "rollout_percentage": 0,
-            "on_rollout_miss": "return_default",
-            "assignment_algorithm": "sha1_60_v1",
-            "seed": "example-allocation",
-            "assign_by": "person"
-          },
-          {
-            "id": "22222222-2222-4222-8222-222222222222",
-            "rule_type": "targeted_release",
-            "targeting": {
-              "properties": []
-            },
-            "value": true
-          }
-        ]
-      },
-      "context": {
-        "identifier": "person-example",
-        "properties": {},
-        "properties_complete": true,
-        "timezone": "UTC",
-        "explicit_exact_matching": true,
-        "now": "2024-03-31T12:00:00Z"
-      },
-      "expected": {
-        "status": "success",
-        "value": null,
-        "reason": "rollout_miss",
-        "rule": {
-          "id": "11111111-1111-4111-8111-111111111111",
-          "rule_type": "percentage_rollout",
-          "index": 0
         }
       }
     },
@@ -652,7 +508,7 @@
       }
     },
     {
-      "id": "v2_boolean.miss.exhausted",
+      "id": "v2_boolean.miss.exhausted_false_default",
       "family": "ordering",
       "flag": {
         "key": "example-display-key",
@@ -664,7 +520,7 @@
       "config": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": [
           {
             "id": "11111111-1111-4111-8111-111111111111",
@@ -704,7 +560,7 @@
       },
       "expected": {
         "status": "success",
-        "value": null,
+        "value": false,
         "reason": "no_rule_match"
       }
     },
@@ -4629,7 +4485,7 @@
       }
     },
     {
-      "id": "v2_boolean.context.unneeded",
+      "id": "v2_boolean.context.unneeded_false_default",
       "family": "context",
       "flag": {
         "key": "example-display-key",
@@ -4641,7 +4497,7 @@
       "config": {
         "version": 2,
         "return_type": "boolean",
-        "default_value": null,
+        "default_value": false,
         "rules": []
       },
       "context": {
@@ -4654,7 +4510,7 @@
       },
       "expected": {
         "status": "success",
-        "value": null,
+        "value": false,
         "reason": "no_rule_match"
       }
     },
@@ -7412,6 +7268,248 @@
         "identifier": "person-example",
         "properties": {
           "color": "7"
+        },
+        "properties_complete": true,
+        "timezone": "UTC",
+        "explicit_exact_matching": true,
+        "now": "2024-03-31T12:00:00Z"
+      },
+      "expected": {
+        "status": "parse_error",
+        "kind": "malformed"
+      }
+    },
+    {
+      "id": "v2_boolean.parser.numeric_operator_infinity",
+      "family": "parser",
+      "flag": {
+        "key": "example-display-key",
+        "name": "Example display name",
+        "active": true,
+        "deleted": false,
+        "requested": true
+      },
+      "config": {
+        "version": 2,
+        "return_type": "boolean",
+        "default_value": false,
+        "rules": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "rule_type": "targeted_release",
+            "targeting": {
+              "properties": [
+                {
+                  "key": "color",
+                  "type": "person",
+                  "operator": "lt",
+                  "value": "Infinity",
+                  "negation": false
+                }
+              ]
+            },
+            "value": true
+          }
+        ]
+      },
+      "context": {
+        "identifier": "person-example",
+        "properties": {
+          "color": "7"
+        },
+        "properties_complete": true,
+        "timezone": "UTC",
+        "explicit_exact_matching": true,
+        "now": "2024-03-31T12:00:00Z"
+      },
+      "expected": {
+        "status": "parse_error",
+        "kind": "malformed"
+      }
+    },
+    {
+      "id": "v2_boolean.parser.numeric_operator_overflow",
+      "family": "parser",
+      "flag": {
+        "key": "example-display-key",
+        "name": "Example display name",
+        "active": true,
+        "deleted": false,
+        "requested": true
+      },
+      "config": {
+        "version": 2,
+        "return_type": "boolean",
+        "default_value": false,
+        "rules": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "rule_type": "targeted_release",
+            "targeting": {
+              "properties": [
+                {
+                  "key": "color",
+                  "type": "person",
+                  "operator": "lt",
+                  "value": "1e999",
+                  "negation": false
+                }
+              ]
+            },
+            "value": true
+          }
+        ]
+      },
+      "context": {
+        "identifier": "person-example",
+        "properties": {
+          "color": "7"
+        },
+        "properties_complete": true,
+        "timezone": "UTC",
+        "explicit_exact_matching": true,
+        "now": "2024-03-31T12:00:00Z"
+      },
+      "expected": {
+        "status": "parse_error",
+        "kind": "malformed"
+      }
+    },
+    {
+      "id": "v2_boolean.parser.numeric_operator_trailing_newline",
+      "family": "parser",
+      "flag": {
+        "key": "example-display-key",
+        "name": "Example display name",
+        "active": true,
+        "deleted": false,
+        "requested": true
+      },
+      "config": {
+        "version": 2,
+        "return_type": "boolean",
+        "default_value": false,
+        "rules": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "rule_type": "targeted_release",
+            "targeting": {
+              "properties": [
+                {
+                  "key": "color",
+                  "type": "person",
+                  "operator": "gt",
+                  "value": "5\n",
+                  "negation": false
+                }
+              ]
+            },
+            "value": true
+          }
+        ]
+      },
+      "context": {
+        "identifier": "person-example",
+        "properties": {
+          "color": "7"
+        },
+        "properties_complete": true,
+        "timezone": "UTC",
+        "explicit_exact_matching": true,
+        "now": "2024-03-31T12:00:00Z"
+      },
+      "expected": {
+        "status": "parse_error",
+        "kind": "malformed"
+      }
+    },
+    {
+      "id": "v2_boolean.parser.person_in_operator",
+      "family": "parser",
+      "flag": {
+        "key": "example-display-key",
+        "name": "Example display name",
+        "active": true,
+        "deleted": false,
+        "requested": true
+      },
+      "config": {
+        "version": 2,
+        "return_type": "boolean",
+        "default_value": false,
+        "rules": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "rule_type": "targeted_release",
+            "targeting": {
+              "properties": [
+                {
+                  "key": "color",
+                  "type": "person",
+                  "operator": "in",
+                  "value": [
+                    "blue"
+                  ],
+                  "negation": false
+                }
+              ]
+            },
+            "value": true
+          }
+        ]
+      },
+      "context": {
+        "identifier": "person-example",
+        "properties": {
+          "color": "blue"
+        },
+        "properties_complete": true,
+        "timezone": "UTC",
+        "explicit_exact_matching": true,
+        "now": "2024-03-31T12:00:00Z"
+      },
+      "expected": {
+        "status": "parse_error",
+        "kind": "malformed"
+      }
+    },
+    {
+      "id": "v2_boolean.parser.boolean_null_default",
+      "family": "parser",
+      "flag": {
+        "key": "example-display-key",
+        "name": "Example display name",
+        "active": true,
+        "deleted": false,
+        "requested": true
+      },
+      "config": {
+        "version": 2,
+        "return_type": "boolean",
+        "default_value": null,
+        "rules": [
+          {
+            "id": "11111111-1111-4111-8111-111111111111",
+            "rule_type": "targeted_release",
+            "targeting": {
+              "properties": [
+                {
+                  "key": "color",
+                  "type": "person",
+                  "operator": "exact",
+                  "value": "blue",
+                  "negation": false
+                }
+              ]
+            },
+            "value": true
+          }
+        ]
+      },
+      "context": {
+        "identifier": "person-example",
+        "properties": {
+          "color": "blue"
         },
         "properties_complete": true,
         "timezone": "UTC",

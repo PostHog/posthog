@@ -49,8 +49,11 @@ const CLOUDS = [
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
 
-const SETUP_PROMPT = 'Set up PostHog with https://posthog.com/install.sh'
-const EU_SETUP_PROMPT = `${SETUP_PROMPT}. My PostHog account is on the EU cloud.`
+const INSTALL_REQUEST = 'Set up PostHog with https://posthog.com/install.sh.'
+const ASK_BEFORE_REPLAY = 'Ask me before you turn on session replay.'
+const SETUP_PROMPT = `${INSTALL_REQUEST} ${ASK_BEFORE_REPLAY}`
+const EU_SETUP_PROMPT = `${INSTALL_REQUEST} My PostHog account is on the EU cloud. ${ASK_BEFORE_REPLAY}`
+const HOG_SETUP_MESSAGE = `Run \`hog setup\` to add PostHog to this app. Use my PostHog project {project_id}{cloud_note}. ${ASK_BEFORE_REPLAY}`
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
@@ -230,6 +233,7 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
         hog_prompt: setupPrompt(project),
+        hog_setup_message: hogSetupMessage(project),
         github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
         snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
         conversation_id: cardConversationId(state.requestContext),
@@ -294,6 +298,14 @@ function hogSteps(project: CachedProject): string {
 
 function setupPrompt(project: CachedProject): string {
     return projectCloud(project)?.region === 'eu' ? EU_SETUP_PROMPT : SETUP_PROMPT
+}
+
+function hogSetupMessage(project: CachedProject): string {
+    const cloud = projectCloud(project)
+    return formatPrompt(HOG_SETUP_MESSAGE, {
+        project_id: String(project.id),
+        cloud_note: cloud ? ` on ${cloud.label}` : '',
+    })
 }
 
 function projectCloud(project: CachedProject): (typeof CLOUDS)[number] | undefined {

@@ -29,6 +29,10 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
         return allResults
     }
 
+    protected override countsDispatch(invocation: CyclotronJobInvocationHogFlow): boolean {
+        return isStillOnSandboxEmailStep(invocation)
+    }
+
     private async runSandboxEmailStep(
         invocation: CyclotronJobInvocationHogFlow
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {

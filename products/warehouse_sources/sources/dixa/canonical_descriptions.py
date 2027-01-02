@@ -170,4 +170,49 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "isDeactivated": "Whether the organization deactivated the attribute.",
         },
     },
+    "queue_members": {
+        "description": "Membership of an agent or admin in a queue. One row per agent per queue.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/queues/getqueuesqueueidmembers",
+        "columns": {
+            "queue_id": "Identifier of the queue that the agent is a member of.",
+            "agentId": "Identifier of the agent or admin.",
+            "priority": "Priority of the agent in the queue.",
+        },
+    },
+    "contact_endpoints": {
+        "description": "An email address or phone number that the organization receives conversations on.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/contact-endpoints/getcontact-endpoints",
+        "columns": {
+            "id": "Identifier of the contact endpoint: its email address or phone number.",
+            "_type": "Type of the contact endpoint, either EmailEndpoint or TelephonyEndpoint.",
+            "name": "Name of the contact endpoint.",
+            "address": "Email address of an email endpoint.",
+            "senderOverride": "Email address that replaces the sender address on outbound email.",
+            "number": "Phone number of a telephony endpoint.",
+            "functionality": "Functions of a telephony endpoint: Sms, VoiceInbound or VoiceOutbound.",
+        },
+    },
+    "agent_presence": {
+        "description": "The presence status of each agent or admin at the time of the sync.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/agents/getagentspresence",
+        "columns": {
+            "userId": "Identifier of the agent or admin.",
+            "requestTime": "Time at which Dixa read the presence status.",
+            "lastSeen": "Time at which the agent or admin was last seen.",
+            "presenceStatus": "Presence status of the agent or admin, either Away or Working.",
+            "connectionStatus": "Connection status of the agent or admin, either Offline or Online.",
+            "activeChannels": "Channels that the agent or admin is available on.",
+        },
+    },
+    "business_hours_schedules": {
+        "description": "A business hours schedule, with its regular hours and its exceptions such as holidays.",
+        "docs_url": "https://docs.dixa.io/openapi/dixa-api/v1/business-hours/getbusiness-hoursschedulesscheduleiddefinition",
+        "columns": {
+            "id": "Unique identifier for the schedule.",
+            "name": "Name of the schedule.",
+            "timezone": "Time zone that the schedule uses.",
+            "businessHours": "Regular business hours for each day of the week, with their open intervals.",
+            "exceptions": "Exceptions to the regular hours, such as holidays, with their open intervals.",
+        },
+    },
 }

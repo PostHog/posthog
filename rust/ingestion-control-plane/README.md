@@ -60,7 +60,7 @@ Both etcd tools are disabled (their APIs return 503) unless `ETCD_ENDPOINTS` is 
 | `BROWSE_MAX_CONCURRENT` | `3` | Concurrent browse requests; more get 429 |
 | `POD_DISCOVERY_MODE` | `kubernetes` | `static` for local testing |
 | `STATIC_PODS` | `local=127.0.0.1:3301` | `name=host:port` pairs for static mode |
-| `POD_LABEL_SELECTORS` | `ingestion-analytics-main/app=ingestion-analytics-main,ingestion-analytics-async/app=ingestion-analytics-async` | One `namespace/key=value` per entry (each lane runs in its own namespace); bare `key=value` uses `K8S_NAMESPACE` |
+| `POD_LABEL_SELECTORS` | `ingestion-analytics-main/app=ingestion-analytics-main-consumer` | One `namespace/key=value` per entry (each lane runs in its own namespace); bare `key=value` uses `K8S_NAMESPACE` |
 | `K8S_NAMESPACE` | `posthog` | Default namespace for unqualified selector entries |
 | `DEBUG_PORT` | `3301` | Consumer debug API port (kubernetes mode) |
 | `DEBUG_API_SECRET` | empty | Sent as `X-Debug-Api-Secret` to the consumers' debug APIs; must match theirs |

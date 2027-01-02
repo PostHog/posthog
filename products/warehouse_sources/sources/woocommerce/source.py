@@ -82,6 +82,10 @@ class WooCommerceSource(
         return ExternalDataSourceType.WOOCOMMERCE
 
     @property
+    def connection_host_fields(self) -> list[str]:
+        return ["store_url"]
+
+    @property
     def webhook_template(self) -> Optional["HogFunctionTemplateDC"]:
         from products.warehouse_sources.sources.woocommerce.webhook_template import template  # noqa: PLC0415
 
@@ -125,6 +129,10 @@ class WooCommerceSource(
                 "The request to your WooCommerce store was blocked before it reached WooCommerce, "
                 "usually by a firewall or security plugin. Allow requests to the store's REST API "
                 "(/wp-json/wc/v3) and try again."
+            ),
+            "Couldn't resolve the host": (
+                "Your WooCommerce store URL could not be resolved via DNS. Check that it's spelled "
+                "correctly and is your store's public address, then reconnect."
             ),
         }
 

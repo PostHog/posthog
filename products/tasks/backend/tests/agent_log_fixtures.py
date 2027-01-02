@@ -103,8 +103,9 @@ def _pi_turn_completed_line(stop_reason: str = "stop") -> str:
     return _pi_event_line({"type": "turn_completed", "stopReason": stop_reason})
 
 
-def _refusal_line() -> str:
-    return json.dumps({"notification": {"result": {"stopReason": "refusal"}}})
+def _refusal_line(error_category: str | None = None) -> str:
+    meta = {"_meta": {"errorCategory": error_category}} if error_category else {}
+    return json.dumps({"notification": {"result": {"stopReason": "refusal", **meta}}})
 
 
 def _user_message_line(text: str) -> str:

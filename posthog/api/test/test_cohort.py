@@ -619,6 +619,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         assert cohort.filters is not None
         leaf = cohort.filters["properties"]["values"][0]["values"][0]
         self.assertEqual((leaf["key"], leaf["type"], leaf["operator"]), ("email", "person", "is_set"))
+        self.assertEqual(cohort.groups, [])
         self.assertEqual(
             cohort.condition_type,
             {
@@ -672,6 +673,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
         self.assertEqual(
             (leaf["key"], leaf["type"], leaf["operator"], leaf["value"]), ("name", "person", "exact", "Alice")
         )
+        self.assertEqual(cohort.groups, [])
 
     @parameterized.expand(
         [
@@ -2966,25 +2968,6 @@ email@example.org,
                                 "field": "name",
                                 "before": "whatever",
                                 "after": "woohoo",
-                            },
-                            {
-                                "type": "Cohort",
-                                "action": "changed",
-                                "field": "groups",
-                                "before": [
-                                    {
-                                        "days": None,
-                                        "count": None,
-                                        "label": None,
-                                        "end_date": None,
-                                        "event_id": None,
-                                        "action_id": None,
-                                        "properties": {"prop": "5"},
-                                        "start_date": None,
-                                        "count_operator": None,
-                                    }
-                                ],
-                                "after": [{"properties": {"prop": "6"}}],
                             },
                             {
                                 "type": "Cohort",
@@ -9787,8 +9770,10 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
         turned_on = self._switch(cohort, True)
+        recorded_recipient = Cohort.objects.get(id=cohort.id).realtime_ready_notify_user_id
         turned_off = self._switch(cohort, False)
 
+        assert recorded_recipient == self.user.id
         assert [(call.args[1], call.args[2]["cohort_id"]) for call in mock_report_user_action.call_args_list] == [
             ("cohort realtime enabled", cohort.pk),
             ("cohort realtime disabled", cohort.pk),
@@ -10043,7 +10028,11 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
         assert response.status_code == 201, response.json()
         assert response.json()["realtime_enabled"] is turned_on
-        assert Cohort.objects.get(id=response.json()["id"]).realtime_enabled is turned_on
+        created = Cohort.objects.get(id=response.json()["id"])
+        assert (created.realtime_enabled, created.realtime_ready_notify_user_id) == (
+            turned_on,
+            self.user.id if turned_on else None,
+        )
         assert self._limit_events(report_user_action) == (
             [{"limit": "cohorts", "allowed": 3, "used": 3, "source": "create"}] if already_on else []
         )

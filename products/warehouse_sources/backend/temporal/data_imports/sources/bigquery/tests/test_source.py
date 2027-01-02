@@ -684,6 +684,52 @@ def test_bigquery_select_clause_rejects_injection_attempts(malicious_column):
 
 
 @pytest.mark.parametrize(
+    "incremental_field,last_value,error",
+    [
+        ("x` FROM `other.private` --", None, InvalidIdentifierError),
+        ("x\\` FROM `other.private` --", None, InvalidIdentifierError),
+        ("col\x00null", None, InvalidIdentifierError),
+        ("", None, InvalidIdentifierError),
+        ("id", "0 OR TRUE", ValueError),
+    ],
+)
+def test_bigquery_get_query_rejects_unsafe_incremental_input(incremental_field, last_value, error):
+    bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
+    bq_table.schema = []
+    with pytest.raises(error) as exc_info:
+        _get_query(
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=last_value,
+            bq_table=bq_table,
+            incremental_field=incremental_field,
+            incremental_field_type=IncrementalFieldType.Integer,
+        )
+    non_retryable_errors = BigQuerySource().get_non_retryable_errors()
+    assert any(key in str(exc_info.value) for key in non_retryable_errors)
+
+
+@pytest.mark.parametrize(
+    "enabled_columns,select_clause",
+    [
+        (None, "*"),
+        (["id"], "`id`, `updated at`"),
+    ],
+)
+def test_bigquery_get_query_keeps_flexible_incremental_field_name(enabled_columns, select_clause):
+    bq_table = mock.MagicMock(dataset_id="ds", table_id="t")
+    bq_table.schema = []
+    query, _ = _get_query(
+        should_use_incremental_field=True,
+        db_incremental_field_last_value=None,
+        bq_table=bq_table,
+        incremental_field="updated at",
+        incremental_field_type=IncrementalFieldType.Integer,
+        enabled_columns=enabled_columns,
+    )
+    assert query == (f"SELECT {select_clause} FROM `ds`.`t` WHERE `updated at` > 0 ORDER BY `updated at` ASC")
+
+
+@pytest.mark.parametrize(
     "observed_error",
     [
         # Rotated/revoked service account private key.

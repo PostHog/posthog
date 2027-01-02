@@ -155,6 +155,27 @@ describe('workflowLogic auto-save', () => {
             expect(updateCalls).toBe(1)
         })
 
+        it('toasts a refused save in full but sends analytics no step names', async () => {
+            const detail = "An email in an arm of 'Welcome test' has click tracking off."
+            useMocks({ patch: { '/api/environments/:team_id/hog_flows/:id/': () => [400, { detail }] } })
+            showToasts()
+            const wasLoaded = posthog.__loaded
+            posthog.__loaded = true
+            const captureSpy = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
+
+            await expectLogic(logic, () =>
+                logic.actions.saveWorkflowPartial({ name: 'Renamed' })
+            ).toFinishAllListeners()
+
+            expect(await toastShown(`Save workflow failed: ${detail}`)).toBe('error-toast')
+            expect(
+                captureSpy.mock.calls.filter(([event]) => event === 'toast error').map(([, props]) => props?.message)
+            ).toEqual(['Save workflow failed'])
+            captureSpy.mockRestore()
+            posthog.__loaded = wasLoaded
+            cleanup()
+        })
+
         it('updates lastSavedAt on auto-save success', async () => {
             jest.useFakeTimers()
 

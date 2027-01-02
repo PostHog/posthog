@@ -1,7 +1,10 @@
-"""The model behind a resource kind, for a kind whose model lives in a sealed product.
+"""The model behind a resource kind, for the kinds whose product hands its model class to core.
 
-A sealed product names its model from its own `AppConfig.ready()`, so the visitors here never import
-the product's internals. This module stays light: products import it while Django sets up.
+A registration here gives core the product's model class, so core queries and writes the product's
+tables without an import that shows it. Hoglint's `model-registrations` rule blocks a new one, and
+`hoglint.ledger` keeps the existing ones as debt. For a new kind, put the visitor in the product: a
+subclass of `ResourceTransferVisitor` registers itself, so the model stays in its product.
+This module stays light: products import it while Django sets up.
 """
 
 from django.db import models

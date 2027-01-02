@@ -88,6 +88,7 @@ def test_generate_survey_translation_includes_button_labels_and_intro_screen(
                 "root": {
                     "submitButtonText": "Enviar",
                     "backButtonText": "Atras",
+                    "skipButtonText": "Omitir",
                     "introScreenHeader": "Hola",
                     "introScreenDescription": "Dos preguntas",
                     "introScreenButtonText": "Empezar",
@@ -104,6 +105,7 @@ def test_generate_survey_translation_includes_button_labels_and_intro_screen(
             "submitButtonText": "Submit",
             "allowGoBack": True,
             "backButtonText": "Back",
+            "skipButtonText": "Skip",
             "displayIntroScreen": True,
             "introScreenHeader": "Intro headline source",
             "introScreenDescription": "Intro description source",
@@ -124,6 +126,7 @@ def test_generate_survey_translation_includes_button_labels_and_intro_screen(
         "es": {
             "submitButtonText": "Enviar",
             "backButtonText": "Atras",
+            "skipButtonText": "Omitir",
             "introScreenHeader": "Hola",
             "introScreenDescription": "Dos preguntas",
             "introScreenButtonText": "Empezar",
@@ -132,6 +135,7 @@ def test_generate_survey_translation_includes_button_labels_and_intro_screen(
     assert {
         "translations.es.submitButtonText",
         "translations.es.backButtonText",
+        "translations.es.skipButtonText",
         "translations.es.introScreenHeader",
         "translations.es.introScreenDescription",
         "translations.es.introScreenButtonText",

@@ -306,12 +306,6 @@ class PersonHogServiceStub:
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionResponse.FromString,
             _registered_method=True,
         )
-        self.DeletePersons = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/DeletePersons",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.FromString,
-            _registered_method=True,
-        )
         self.DeletePersonsBatchForTeam = channel.unary_unary(
             "/personhog.service.v1.PersonHogService/DeletePersonsBatchForTeam",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsBatchForTeamRequest.SerializeToString,
@@ -328,18 +322,6 @@ class PersonHogServiceStub:
             "/personhog.service.v1.PersonHogService/GetPersonTombstones",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesRequest.SerializeToString,
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesResponse.FromString,
-            _registered_method=True,
-        )
-        self.AckPersonTombstones = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/AckPersonTombstones",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.FromString,
-            _registered_method=True,
-        )
-        self.ListPersonTombstoneQueue = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/ListPersonTombstoneQueue",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.FromString,
             _registered_method=True,
         )
         self.SplitPerson = channel.unary_unary(
@@ -370,12 +352,6 @@ class PersonHogServiceStub:
             "/personhog.service.v1.PersonHogService/ListPersonsForTeam",
             request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.SerializeToString,
             response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.FromString,
-            _registered_method=True,
-        )
-        self.RaisePersonVersionFloors = channel.unary_unary(
-            "/personhog.service.v1.PersonHogService/RaisePersonVersionFloors",
-            request_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.SerializeToString,
-            response_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.FromString,
             _registered_method=True,
         )
         self.RestorePersons = channel.unary_unary(
@@ -664,22 +640,10 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def DeletePersons(self, request, context):
-        """Person deletes
-        DeletePersons tombstones the persons and reports the versions written. A caller that
-        hard-deletes tombstoned persons must use DeleteTombstonedPersons instead, which re-checks
-        the tombstone under the row lock.
-        WARNING: This is a write operation on person data. It should route to the leader
-        once personhog-leader supports deletes. Currently routed through the replica
-        (which uses the primary Postgres pool) as a temporary measure.
-        TODO: Migrate routing to leader before personhog-leader goes live.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def DeletePersonsBatchForTeam(self, request, context):
-        """WARNING: Same routing caveat as DeletePersons above."""
+        """Person deletes. Live persons are deleted through the lifecycle service, which fences them on
+        their leaders; these calls touch only a deleted team's persons or tombstoned persons.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -688,7 +652,6 @@ class PersonHogServiceServicer:
         """Deletes only persons that are still tombstoned, and at or below their version bound when the
         request carries bounded_persons. Deletes a bounded number of rows per call; the caller resends
         pending uuids.
-        WARNING: Same routing caveat as DeletePersons above.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
@@ -700,37 +663,23 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def AckPersonTombstones(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
-    def ListPersonTombstoneQueue(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def SplitPerson(self, request, context):
         """Person split
-        WARNING: Same routing caveat as DeletePersons above — write operation on person data
-        routed through replica (primary pool) until leader supports transactional writes.
+        WARNING: Writes person data through the replica's primary pool, without the leader's lifecycle
+        fence.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
     def SetPersonDistinctIdVersionFloor(self, request, context):
-        """Undelete repair version resets. Same routing caveat as DeletePersons above."""
+        """Undelete repair version resets on distinct id rows."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
     def EnsurePersonVersionFloors(self, request, context):
-        """Version floors for the ClickHouse cleanup jobs.
-        The write goes to the primary: same routing caveat as DeletePersons above.
-        """
+        """Version floors for the ClickHouse cleanup jobs. Writes only tombstoned or absent persons."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -747,17 +696,11 @@ class PersonHogServiceServicer:
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
 
-    def RaisePersonVersionFloors(self, request, context):
-        """Writes for the person consistency repair. Raises and mapping writes claim lifecycle marks on
-        the persons they write; restores only insert absent persons. Versions only go up. Same routing
-        caveat as DeletePersons above.
-        """
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details("Method not implemented!")
-        raise NotImplementedError("Method not implemented!")
-
     def RestorePersons(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Writes for the person consistency repair. Mapping writes claim lifecycle marks on the persons
+        they write; restores only insert absent persons. Versions only go up. A live person's version
+        is raised through the leader with RaisePersonVersion.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details("Method not implemented!")
         raise NotImplementedError("Method not implemented!")
@@ -991,11 +934,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionResponse.SerializeToString,
         ),
-        "DeletePersons": grpc.unary_unary_rpc_method_handler(
-            servicer.DeletePersons,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.SerializeToString,
-        ),
         "DeletePersonsBatchForTeam": grpc.unary_unary_rpc_method_handler(
             servicer.DeletePersonsBatchForTeam,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsBatchForTeamRequest.FromString,
@@ -1010,16 +948,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.GetPersonTombstones,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesResponse.SerializeToString,
-        ),
-        "AckPersonTombstones": grpc.unary_unary_rpc_method_handler(
-            servicer.AckPersonTombstones,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.SerializeToString,
-        ),
-        "ListPersonTombstoneQueue": grpc.unary_unary_rpc_method_handler(
-            servicer.ListPersonTombstoneQueue,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.SerializeToString,
         ),
         "SplitPerson": grpc.unary_unary_rpc_method_handler(
             servicer.SplitPerson,
@@ -1045,11 +973,6 @@ def add_PersonHogServiceServicer_to_server(servicer, server):
             servicer.ListPersonsForTeam,
             request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.FromString,
             response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.SerializeToString,
-        ),
-        "RaisePersonVersionFloors": grpc.unary_unary_rpc_method_handler(
-            servicer.RaisePersonVersionFloors,
-            request_deserializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.FromString,
-            response_serializer=personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.SerializeToString,
         ),
         "RestorePersons": grpc.unary_unary_rpc_method_handler(
             servicer.RestorePersons,
@@ -2394,36 +2317,6 @@ class PersonHogService:
         )
 
     @staticmethod
-    def DeletePersons(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/DeletePersons",
-            personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.DeletePersonsResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
     def DeletePersonsBatchForTeam(
         request,
         target,
@@ -2502,66 +2395,6 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/GetPersonTombstones",
             personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_person__pb2.GetPersonTombstonesResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def AckPersonTombstones(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/AckPersonTombstones",
-            personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.AckPersonTombstonesResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def ListPersonTombstoneQueue(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/ListPersonTombstoneQueue",
-            personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.ListPersonTombstoneQueueResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -2712,36 +2545,6 @@ class PersonHogService:
             "/personhog.service.v1.PersonHogService/ListPersonsForTeam",
             personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamRequest.SerializeToString,
             personhog_dot_types_dot_v1_dot_person__pb2.ListPersonsForTeamResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True,
-        )
-
-    @staticmethod
-    def RaisePersonVersionFloors(
-        request,
-        target,
-        options=(),
-        channel_credentials=None,
-        call_credentials=None,
-        insecure=False,
-        compression=None,
-        wait_for_ready=None,
-        timeout=None,
-        metadata=None,
-    ):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            "/personhog.service.v1.PersonHogService/RaisePersonVersionFloors",
-            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsRequest.SerializeToString,
-            personhog_dot_types_dot_v1_dot_person__pb2.RaisePersonVersionFloorsResponse.FromString,
             options,
             channel_credentials,
             insecure,

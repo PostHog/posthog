@@ -5,9 +5,15 @@ from unittest.mock import MagicMock, Mock, patch
 
 from requests import HTTPError
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    scripted_network,
+)
 from products.warehouse_sources.sources.vitally._config import VitallyRegionConfig, VitallySourceConfig
-from products.warehouse_sources.sources.vitally.settings import CUSTOM_OBJECT_SCHEMA_PREFIX
+from products.warehouse_sources.sources.vitally.settings import CUSTOM_FIELD_MODELS, CUSTOM_OBJECT_SCHEMA_PREFIX
 from products.warehouse_sources.sources.vitally.source import VitallySource
 from products.warehouse_sources.sources.vitally.vitally import (
     VitallyPaginator,
@@ -271,6 +277,130 @@ class TestFullRefreshEndpoints:
         assert result.response is not None
         assert result.response.partition_keys == expected_partition_keys
         assert result.final_state == VitallyResumeConfig(completed=True)
+
+
+def _custom_fields_script(
+    traits: dict[tuple[str, str | None], ScriptedResponse],
+) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == "/resources/customObjects":
+            # Listed out of id order, so the test also covers the sorted scope order.
+            return ScriptedResponse(
+                json={"results": [OPPORTUNITY_DEFINITION, FEATURE_REQUEST_DEFINITION], "next": None}
+            )
+        assert request.path == "/resources/customFields"
+        scope = (request.param("model") or "", request.param("customObjectId"))
+        return traits.get(scope, ScriptedResponse(json=[]))
+
+    return respond
+
+
+ALL_CUSTOM_FIELD_SCOPES: list[tuple[str, str | None]] = [
+    *((model, None) for model in CUSTOM_FIELD_MODELS),
+    ("customObjects", OPPORTUNITY_DEFINITION["id"]),
+    ("customObjects", FEATURE_REQUEST_DEFINITION["id"]),
+]
+
+
+class TestCustomFields:
+    @pytest.mark.parametrize(
+        "resume_state, traits, expected_scopes, expected_rows",
+        [
+            pytest.param(
+                None,
+                {
+                    ("users", None): ScriptedResponse(
+                        json=[
+                            {"label": "Next step", "type": "textarea", "path": "vitally.custom.nextSteps"},
+                            {"label": "Plan", "type": "string", "path": "vitally.custom.plan"},
+                        ]
+                    ),
+                    ("team", None): ScriptedResponse(json=[{"label": "Region", "path": "vitally.custom.region"}]),
+                    ("customObjects", FEATURE_REQUEST_DEFINITION["id"]): ScriptedResponse(
+                        json=[{"label": "Plan", "path": "vitally.custom.plan"}]
+                    ),
+                    # A custom object deleted after it was listed is skipped, not a failed sync.
+                    ("customObjects", OPPORTUNITY_DEFINITION["id"]): ScriptedResponse(
+                        status=404, json={"error": "Not found"}
+                    ),
+                },
+                ALL_CUSTOM_FIELD_SCOPES,
+                [
+                    ("users::vitally.custom.nextSteps", "users", None),
+                    ("users::vitally.custom.plan", "users", None),
+                    ("team::vitally.custom.region", "team", None),
+                    (
+                        f"customObjects:{FEATURE_REQUEST_DEFINITION['id']}:vitally.custom.plan",
+                        "customObjects",
+                        FEATURE_REQUEST_DEFINITION["id"],
+                    ),
+                ],
+                id="reads_every_model_and_custom_object",
+            ),
+            pytest.param(
+                VitallyResumeConfig(cursor=str(len(CUSTOM_FIELD_MODELS) + 1)),
+                {
+                    ("users", None): ScriptedResponse(json=[{"label": "Plan", "path": "vitally.custom.plan"}]),
+                    ("customObjects", FEATURE_REQUEST_DEFINITION["id"]): ScriptedResponse(
+                        json={"results": [{"label": "Plan", "path": "vitally.custom.plan"}]}
+                    ),
+                },
+                ALL_CUSTOM_FIELD_SCOPES[len(CUSTOM_FIELD_MODELS) + 1 :],
+                [
+                    (
+                        f"customObjects:{FEATURE_REQUEST_DEFINITION['id']}:vitally.custom.plan",
+                        "customObjects",
+                        FEATURE_REQUEST_DEFINITION["id"],
+                    ),
+                ],
+                id="resume_starts_at_the_saved_scope",
+            ),
+        ],
+    )
+    def test_reads_custom_fields(
+        self,
+        resume_state: VitallyResumeConfig | None,
+        traits: dict[tuple[str, str | None], ScriptedResponse],
+        expected_scopes: list[tuple[str, str | None]],
+        expected_rows: list[tuple[str, str, str | None]],
+    ) -> None:
+        driver = SourceDriver(
+            VitallySource(),
+            VitallySourceConfig(secret_token="secret", region=VitallyRegionConfig(subdomain="", selection="EU")),
+        )
+
+        result = driver.run("Custom_Fields", _custom_fields_script(traits), resume_state=resume_state)
+
+        assert result.raised is None
+        trait_requests = [r for r in result.requests if r.path == "/resources/customFields"]
+        assert [(r.param("model"), r.param("customObjectId")) for r in trait_requests] == expected_scopes
+        assert [(row["trait_key"], row["model"], row["customObjectId"]) for row in result.rows] == expected_rows
+        assert result.final_state == VitallyResumeConfig(cursor=str(len(ALL_CUSTOM_FIELD_SCOPES)))
+        assert result.response is not None
+        assert result.response.primary_keys == ["trait_key"]
+        assert result.response.partition_keys is None
+
+    @pytest.mark.parametrize(
+        "failing_scope, status",
+        [
+            pytest.param(("users", None), 403, id="missing_scope_on_a_model"),
+            pytest.param(("users", None), 404, id="not_found_on_a_model"),
+            pytest.param(("customObjects", FEATURE_REQUEST_DEFINITION["id"]), 403, id="forbidden_custom_object"),
+        ],
+    )
+    def test_raises_on_http_error(self, failing_scope: tuple[str, str | None], status: int) -> None:
+        driver = SourceDriver(
+            VitallySource(),
+            VitallySourceConfig(secret_token="secret", region=VitallyRegionConfig(subdomain="", selection="EU")),
+        )
+
+        result = driver.run(
+            "Custom_Fields",
+            _custom_fields_script({failing_scope: ScriptedResponse(status=status, json={"error": "denied"})}),
+        )
+
+        assert isinstance(result.raised, HTTPError)
+        assert f"{status} Client Error" in str(result.raised)
 
 
 class TestGetCustomObjectRecordsResource:

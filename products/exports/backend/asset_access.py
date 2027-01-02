@@ -1,11 +1,14 @@
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING
 
+from django.db.models import Model
+
 from posthog.models import User
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.facade.contracts import SourceAccess
 from products.exports.backend.facade.exporters import is_product_export
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -29,18 +32,25 @@ def can_view_logs(user_access_control: "UserAccessControl") -> bool:
     return _can_view_resource(user_access_control, ResourceType.LOGS)
 
 
+def can_view_object(user_access_control: "UserAccessControl", obj: Model) -> bool:
+    """Whether the user of `user_access_control` may view `obj`, such as a dashboard or an insight."""
+    return _can_view(user_access_control, resource_for_object(obj, team=user_access_control.team))
+
+
 def _can_view_resource(user_access_control: "UserAccessControl", resource_type: ResourceType) -> bool:
     team = user_access_control.team
     if team is None:
         return False
+    return _can_view(user_access_control, Resource(type=resource_type, project_id=team.pk))
+
+
+def _can_view(user_access_control: "UserAccessControl", resource: Resource) -> bool:
     user = user_access_control.user
     # A synthetic principal has no user id; the SDK then reads the current request's principal.
     subject = Subject(user_id=user.pk) if isinstance(user, User) and user.pk is not None else None
     with authorization.authorization_session():
         authorization.reuse_current_rules(user_access_control)
-        return authorization.check(
-            resource=Resource(type=resource_type, project_id=team.pk), action=Action.VIEW, subject=subject
-        )
+        return authorization.check(resource=resource, action=Action.VIEW, subject=subject)
 
 
 def can_user_view_exported_asset(

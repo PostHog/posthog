@@ -92,6 +92,7 @@ export interface surveyProvenanceLogicActions {
                           introScreenDescription?: string
                           introScreenHeader?: string
                           name?: string
+                          skipButtonText?: string
                           submitButtonText?: string
                           thankYouMessageCloseButtonText?: string
                           thankYouMessageDescription?: string
@@ -149,6 +150,7 @@ export interface surveyProvenanceLogicActions {
                           introScreenDescription?: string
                           introScreenHeader?: string
                           name?: string
+                          skipButtonText?: string
                           submitButtonText?: string
                           thankYouMessageCloseButtonText?: string
                           thankYouMessageDescription?: string

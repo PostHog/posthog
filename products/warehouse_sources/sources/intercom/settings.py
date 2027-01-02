@@ -434,6 +434,71 @@ INTERCOM_ENDPOINTS: dict[str, IntercomEndpointConfig] = {
         sort_mode="desc",
         api_versions=("2.16", "2.17"),
     ),
+    "company_notes": IntercomEndpointConfig(
+        # Substream of `companies`: `GET /companies/{id}/notes` for each company the scroll
+        # returns. Like `company_segments`, there is no filter on either side, so this is full
+        # refresh. Each yielded note carries `company_id`.
+        name="company_notes",
+        path="",
+        data_selector="",
+        paginator_kind="substream",
+        parent_endpoint="companies",
+        primary_keys=["company_id", "id"],
+        page_size=60,
+        sort_mode=None,
+        api_versions=("2.15", "2.16", "2.17"),
+    ),
+    "brands": IntercomEndpointConfig(
+        # `GET /brands` — every brand of the workspace, including the default brand, whose id
+        # is the workspace id. Single unpaged list.
+        name="brands",
+        path="/brands",
+        data_selector="data",
+        paginator_kind="single",
+        partition_key="id",
+        partition_mode="md5",
+        partition_format=None,
+        api_versions=("2.15", "2.16", "2.17"),
+    ),
+    "away_status_reasons": IntercomEndpointConfig(
+        # `GET /away_status_reasons` — the reasons an admin can pick when away, deleted ones
+        # included. Single unpaged list, and the rows have no timestamps.
+        name="away_status_reasons",
+        path="/away_status_reasons",
+        data_selector="data",
+        paginator_kind="single",
+        partition_key="id",
+        partition_mode="md5",
+        partition_format=None,
+        api_versions=("2.15", "2.16", "2.17"),
+    ),
+    "office_hours_schedules": IntercomEndpointConfig(
+        # `GET /office_hours_schedules` — the workspace's office hours, with their open
+        # intervals. Single unpaged list.
+        name="office_hours_schedules",
+        path="/office_hours_schedules",
+        data_selector="data",
+        paginator_kind="single",
+        partition_key="id",
+        partition_mode="md5",
+        partition_format=None,
+        api_versions=("2.16", "2.17"),
+    ),
+    "office_hours_exceptions": IntercomEndpointConfig(
+        # Substream of `office_hours_schedules`: the dates (holidays and the like) that
+        # override each schedule's regular hours. Rows carry `office_hours_schedule_id`.
+        name="office_hours_exceptions",
+        path="",
+        data_selector="",
+        paginator_kind="substream",
+        parent_endpoint="office_hours_schedules",
+        primary_keys=["office_hours_schedule_id", "id"],
+        partition_key="id",
+        partition_mode="md5",
+        partition_format=None,
+        sort_mode=None,
+        api_versions=("2.16", "2.17"),
+    ),
 }
 
 ENDPOINTS = tuple(INTERCOM_ENDPOINTS.keys())

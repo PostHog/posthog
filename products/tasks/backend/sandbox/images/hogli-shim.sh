@@ -30,6 +30,7 @@ while [ "$dir" != "/" ]; do
                         "    uv sync" \
                         "    source .venv/bin/activate"
                 fi
+                printf '%s\n' "" "hogli did not run: $dir has no .venv. Run 'uv sync' there, then run the command again."
             } >&2
             exit 127
         fi

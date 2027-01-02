@@ -20,6 +20,7 @@ import { IconTextSize } from 'lib/lemon-ui/icons'
 import { EMPTY_COLUMN, UNSUBSCRIBE_LINE } from './emailCommands'
 import { STARTER_MENU } from './emailMenu'
 import { STARTER_SOCIAL_ICONS } from './emailSocialIcons'
+import type { EmailVariableSyntax } from './emailVariables'
 
 export interface EmailBlockOption {
     key: string
@@ -176,3 +177,10 @@ export const EMAIL_BLOCK_OPTIONS: EmailBlockOption[] = [
         content: UNSUBSCRIBE_LINE,
     },
 ]
+
+/** A Hog template has no unsubscribe link to point at. */
+export function blockOptionsFor(variableSyntax: EmailVariableSyntax): EmailBlockOption[] {
+    return variableSyntax === 'hog'
+        ? EMAIL_BLOCK_OPTIONS.filter((option) => option.key !== 'unsubscribe')
+        : EMAIL_BLOCK_OPTIONS
+}

@@ -2,7 +2,13 @@ import React, { useCallback, useMemo } from 'react'
 
 import { Chart } from '../../core/Chart'
 import { ChartErrorBoundary } from '../../core/ChartErrorBoundary'
-import { resolveCssColor } from '../../core/color-utils'
+import {
+    createShadeColors,
+    pickShadeScale,
+    resolveCssColor,
+    shadeLevel,
+    type ResolvedShadeScale,
+} from '../../core/color-utils'
 import { DEFAULT_CHART_COLORS, useResolvedChartTheme } from '../../core/theme'
 import type {
     AreaSelectData,
@@ -31,15 +37,11 @@ import {
 import {
     cellRect,
     computeHeatmapLayout,
-    createCellColorRamp,
     maxCellValue,
-    normalizeCount,
-    resolveColorScale,
     rowAtY,
     rowAtYClamped,
     type HeatmapColorScale,
     type HeatmapLayout,
-    type ResolvedHeatmapColorScale,
 } from './heatmap-layout'
 import { HeatmapCellLabels, type HeatmapCellLabelFormatter } from './HeatmapCellLabels'
 
@@ -63,7 +65,7 @@ interface HeatmapPrivate {
         cells: number[][]
         accent: string
         maxValue: number
-        colorScale: ResolvedHeatmapColorScale
+        colorScale: ResolvedShadeScale
         styles: HeatmapResolvedCellStyles
         highlightedColumns: number[]
     }
@@ -181,7 +183,7 @@ function drawStatic({ ctx, scales }: ChartDrawArgs): void {
     const rampFor = (color: string): ((t: number) => string) => {
         let ramp = ramps.get(color)
         if (!ramp) {
-            ramp = createCellColorRamp(color)
+            ramp = createShadeColors(color)
             ramps.set(color, ramp)
         }
         return ramp
@@ -205,7 +207,7 @@ function drawStatic({ ctx, scales }: ChartDrawArgs): void {
             if (!(value > 0) && !style?.filled) {
                 continue
             }
-            ctx.fillStyle = rampFor(style?.color ?? drawAccent)(normalizeCount(value, max, scale))
+            ctx.fillStyle = rampFor(style?.color ?? drawAccent)(shadeLevel(value, max, scale))
             ctx.fillRect(rect.x + gap / 2, rect.y + gap / 2, rect.width - gap, rect.height - gap)
         }
     }
@@ -295,7 +297,7 @@ function HeatmapInner({
     const columnKeys = useMemo<string[]>(() => xLabels.map((_, i) => `${i}`), [xLabels])
     const resolveColumnLabel = useCallback((key: string): string => xLabels[Number(key)] ?? key, [xLabels])
     const maxValue = useMemo(() => maxCellValue(grid), [grid])
-    const colorScale = useMemo(() => resolveColorScale(grid, requestedColorScale), [grid, requestedColorScale])
+    const colorScale = useMemo(() => pickShadeScale(grid.flat(), requestedColorScale), [grid, requestedColorScale])
 
     const cellStyle = config?.cellStyle
     // theme.colors is not read here, but a light/dark flip changes what each `var(--…)` cell color

@@ -71,6 +71,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         path="/metrics",
         data_selector="metrics",
     ),
+    "organizations": GlassfrogEndpointConfig(
+        name="organizations",
+        path="/organizations",
+        data_selector="organizations",
+    ),
     "people": GlassfrogEndpointConfig(
         name="people",
         path="/people",
@@ -107,6 +112,11 @@ GLASSFROG_ENDPOINTS: dict[str, GlassfrogEndpointConfig] = {
         path="/tensions",
         data_selector="tensions",
         partition_key="created_at",
+    ),
+    "triggers": GlassfrogEndpointConfig(
+        name="triggers",
+        path="/triggers",
+        data_selector="triggers",
     ),
 }
 

@@ -84,9 +84,15 @@ describe("RunBudgetGuard", () => {
   );
 
   test.each([
-    ["claude-fable-5-2", 48.2],
-    ["claude-fable-5-1", 61],
-  ])("prices %s at its own fable rates", (model, perMillionEach) => {
+    ["claude-fable-5-2", 58.2],
+    ["claude-fable-5-1", 72.75],
+    ["claude-opus-5-5", 29.2],
+    ["claude-sonnet-5-5", 14.6],
+    ["@cf/zai-org/glm-5.2", 7.46],
+    ["moonshotai/kimi-k3.1-pro", 14.2],
+    ["moonshotai/kimi-k3.1-pro-highspeed", 28.2],
+    ["deepseek-ai/deepseek-v4-flash-0731", 1.807],
+  ])("prices %s at its own rates", (model, perMillionEach) => {
     const cost = estimateMessageCostUsd(
       {
         id: "m1",
@@ -95,7 +101,7 @@ describe("RunBudgetGuard", () => {
           input_tokens: 1_000_000,
           output_tokens: 1_000_000,
           cache_read_input_tokens: 1_000_000,
-          cache_creation_input_tokens: 0,
+          cache_creation_input_tokens: 1_000_000,
         },
       },
       DEFAULT_MODEL_PRICES,
@@ -104,11 +110,9 @@ describe("RunBudgetGuard", () => {
   });
 
   test.each([
-    ["@cf/zai-org/glm-5.2", 5.94],
     ["zai-org/glm-5.3", 5.94],
     ["zai-org/glm-5.3-flash", 0.68],
     ["moonshotai/kimi-k3", 18.3],
-    ["deepseek-ai/deepseek-v4-flash-0731", 0.418],
     ["deepseek-ai/deepseek-v4.1-flash-1017", 1.507],
     ["deepseek-ai/deepseek-v4.1-flash-1017-fast", 3.014],
     ["claude-haiku-5-5", 3.05],

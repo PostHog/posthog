@@ -297,6 +297,7 @@ export async function writeStableChunks({
             preload: {
                 js: (preloadManifest?.js || []).map(toStableUrl),
                 authenticatedJs: (preloadManifest?.authenticatedJs || []).map(toStableUrl),
+                loggedOutJs: (preloadManifest?.loggedOutJs || []).map(toStableUrl),
             },
         }
         fs.writeFileSync(path.resolve(distDir, 'stable-chunks-manifest.json'), JSON.stringify(manifest))

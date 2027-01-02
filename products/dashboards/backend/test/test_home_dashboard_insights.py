@@ -34,24 +34,40 @@ class TestHomeDashboardInsights(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("the homepage dashboard", True, True, [("h1", None), ("h2", OVERRIDE)]),
-            ("the project dashboard without a homepage", False, True, [("p1", None), ("p2", OVERRIDE)]),
-            ("nothing without either", False, False, None),
+            ("the homepage dashboard", True, None, True, [("h1", None), ("h2", OVERRIDE)]),
+            ("the project dashboard without a homepage", False, None, True, [("p1", None), ("p2", OVERRIDE)]),
+            ("the user's own dashboard over the project's", False, "live", True, [("m1", None), ("m2", OVERRIDE)]),
+            (
+                "the project dashboard once the user's own is deleted",
+                False,
+                "deleted",
+                True,
+                [("p1", None), ("p2", OVERRIDE)],
+            ),
+            ("nothing without either", False, None, False, None),
         ]
     )
     def test_the_home_dashboard_lists_its_live_insights_in_layout_order(
         self,
         _name: str,
         homepage: bool,
+        personal: str | None,
         primary: bool,
         expected: list[tuple[str, dict[str, Any] | None]] | None,
     ) -> None:
         home = self._dashboard("Home", ["h1", "gone-h", "h2", "h3"])
         main = self._dashboard("Main", ["p1", "p2"])
-        if homepage:
-            UserHomeSettings.objects.create(
-                team=self.team, user=self.user, homepage={"pathname": f"/project/{self.team.id}/dashboard/{home.id}"}
-            )
+        mine = self._dashboard("Mine", ["m1", "m2"])
+        if personal == "deleted":
+            mine.deleted = True
+            mine.save()
+        UserHomeSettings.objects.create(
+            team=self.team,
+            user=self.user,
+            homepage={"pathname": f"/project/{self.team.id}/dashboard/{home.id}"} if homepage else {},
+            primary_dashboard=mine if personal else None,
+            primary_dashboard_is_personal=personal is not None,
+        )
         self.team.primary_dashboard = main if primary else None
         self.team.save()
 

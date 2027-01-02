@@ -6,7 +6,7 @@ import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { aiVisibilityEnginesLogic } from './aiVisibilityEnginesLogic'
 import { AiVisibilityEnginesTable } from './AiVisibilityEnginesTable'
 import { FREQUENCY_OPTIONS } from './engineFrequency'
-import { unavailableEngineReason } from './utils'
+import { settingsEngines, unavailableEngineReason } from './utils'
 
 export const FREQUENCY_TOOLTIP =
     'Every 72 hours checks a third of your prompts each day, and weekly a seventh, so every prompt gets one check per period.'
@@ -31,7 +31,7 @@ export const AiVisibilityEnginesSetting = (): JSX.Element => {
                 </AiVisibilityBanner>
             ) : null}
             <AiVisibilityEnginesTable
-                engines={enginesError ? [] : (engines ?? [])}
+                engines={enginesError ? [] : settingsEngines(engines ?? [])}
                 loading={enginesLoading}
                 frequencyOptions={FREQUENCY_OPTIONS}
                 frequencyTooltip={FREQUENCY_TOOLTIP}

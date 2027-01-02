@@ -211,8 +211,10 @@ export const insightQuery = (
           }
         : query
 
-const sourcesSql = (where: string, limit: number): string =>
-    `SELECT domain(url) AS domain,
+// A prompt's sources list each host, as its cited sites do. The set's list each registrable domain, as the overview
+// and the rankings do, so a page on docs.example.com counts for example.com.
+const sourcesSql = (where: string, limit: number, site: 'host' | 'registrable'): string =>
+    `SELECT ${site === 'host' ? 'domain(url)' : 'cutToFirstSignificantSubdomain(url)'} AS domain,
     uniq(id) AS answers,
     round(uniq(id) / ${answered(where)}, 3) AS share_of_answers,
     max(has(JSONExtract(target_urls, 'Array(String)'), url)) AS is_target
@@ -224,11 +226,11 @@ LIMIT ${limit}`
 
 /** Cited domains ranked by how many answers cited them, with the share of all answers that did. */
 export const promptSourcesQuery = (window: PromptReportWindow): DataTableNode =>
-    table(hogql(sourcesSql(WHERE, PROMPT_REPORT_TOP_SOURCES), window), PROMPT_SOURCE_COLUMNS)
+    table(hogql(sourcesSql(WHERE, PROMPT_REPORT_TOP_SOURCES, 'host'), window), PROMPT_SOURCE_COLUMNS)
 
 /** The same ranking across every prompt in the set. */
 export const promptSetSourcesQuery = (window: PromptSetWindow): DataTableNode =>
-    table(setHogql(sourcesSql(setWhere(window), PROMPT_SET_TOP_SOURCES), window), PROMPT_SOURCE_COLUMNS)
+    table(setHogql(sourcesSql(setWhere(window), PROMPT_SET_TOP_SOURCES, 'registrable'), window), PROMPT_SOURCE_COLUMNS)
 
 /** Cited URLs ranked by how many answers cited them. */
 export const promptCitationsQuery = (window: PromptReportWindow): DataTableNode =>

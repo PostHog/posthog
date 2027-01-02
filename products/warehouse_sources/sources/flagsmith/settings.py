@@ -198,6 +198,47 @@ FLAGSMITH_ENDPOINTS: dict[str, FlagsmithEndpointConfig] = {
         params={"page_size": 100},
         partition_key="created_at",
     ),
+    # Cohorts are externally synced audiences (CSV, Amplitude, Mixpanel), each backed by a managed
+    # segment. The listing is a plain JSON array. Cohorts are plan-gated, so accounts without them
+    # get an error on this table only.
+    "cohorts": FlagsmithEndpointConfig(
+        name="cohorts",
+        path="/environments/{parent}/cohorts/",
+        primary_keys=["id"],
+        parent="environment",
+        parent_field="_environment_api_key",
+        partition_key="created_at",
+    ),
+    # Experiments are a beta feature. An instance without experimentation turned on rejects the
+    # listing, so accounts without it get an error on this table only.
+    "experiments": FlagsmithEndpointConfig(
+        name="experiments",
+        path="/environments/{parent}/experiments/",
+        primary_keys=["id"],
+        parent="environment",
+        parent_field="_environment_api_key",
+        params={"page_size": 100},
+        partition_key="created_at",
+    ),
+    "release_pipelines": FlagsmithEndpointConfig(
+        name="release_pipelines",
+        path="/projects/{parent}/release-pipelines/",
+        primary_keys=["id"],
+        parent="project",
+        parent_field="_project_id",
+        params={"page_size": 100},
+    ),
+    # Custom metadata field definitions available in each project. include_organisation adds the
+    # organisation-level fields that the project does not override, so one organisation field
+    # appears once per project and the key includes the injected project id.
+    "metadata_fields": FlagsmithEndpointConfig(
+        name="metadata_fields",
+        path="/projects/{parent}/metadata/fields/",
+        primary_keys=["_project_id", "id"],
+        parent="project",
+        parent_field="_project_id",
+        params={"include_organisation": "true", "page_size": 100},
+    ),
     # Which identities fall into each segment, resolved per environment because segment rules are
     # evaluated against an environment's identities. Pages with an opaque body cursor.
     "segment_members": FlagsmithEndpointConfig(

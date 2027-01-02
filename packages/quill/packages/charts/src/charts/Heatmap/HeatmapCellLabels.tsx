@@ -1,17 +1,18 @@
 import React, { useMemo } from 'react'
 
 import { useChartLayout } from '../../core/chart-context'
-import { mixColors, prefersLightText, toSrgbColor } from '../../core/color-utils'
+import {
+    mixColors,
+    prefersLightText,
+    shadeLevel,
+    shadeOpacity,
+    toSrgbColor,
+    type ResolvedShadeScale,
+} from '../../core/color-utils'
 import { FONT_FAMILY, measureLabelWidth } from '../../utils/text-measure'
 import type { HeatmapCellDatum } from './Heatmap'
 import type { HeatmapResolvedCellStyles } from './heatmap-cells'
-import {
-    cellAlpha,
-    cellRect,
-    computeHeatmapLayout,
-    normalizeCount,
-    type ResolvedHeatmapColorScale,
-} from './heatmap-layout'
+import { cellRect, computeHeatmapLayout } from './heatmap-layout'
 
 /** Returning null or an empty string leaves the cell unlabelled. */
 export type HeatmapCellLabelFormatter = (cell: HeatmapCellDatum) => string | null
@@ -51,7 +52,7 @@ export interface HeatmapCellLabelsProps {
     cells: number[][]
     accent: string
     maxValue: number
-    colorScale: ResolvedHeatmapColorScale
+    colorScale: ResolvedShadeScale
     /** Resolved `config.cellStyle` output, so a label contrasts against the fill its own cell got. */
     styles: HeatmapResolvedCellStyles
     formatter: HeatmapCellLabelFormatter
@@ -93,7 +94,7 @@ export function HeatmapCellLabels({
                 if (!text || measureLabelWidth(text, LABEL_FONT) > maxTextWidth) {
                     continue
                 }
-                // The canvas paints the accent at `cellAlpha` over the plot background, and a
+                // The canvas paints the accent at `shadeOpacity` over the plot background, and a
                 // linear mix by that alpha is exactly that composite, so the text contrasts
                 // against the color the reader sees instead of the accent at full strength.
                 // An outlined cell has no fill, so it contrasts against the background.
@@ -103,7 +104,7 @@ export function HeatmapCellLabels({
                         ? mixColors(
                               background,
                               style?.color ? toSrgbColor(style.color) : fillAccent,
-                              cellAlpha(normalizeCount(value, maxValue, colorScale))
+                              shadeOpacity(shadeLevel(value, maxValue, colorScale))
                           )
                         : background
                 const rect = cellRect(layout, col, row)

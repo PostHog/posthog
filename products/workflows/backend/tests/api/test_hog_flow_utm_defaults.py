@@ -17,6 +17,7 @@ from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, fake_l
 from products.workflows.backend.facade.contracts import TeamUtmDefaults
 from products.workflows.backend.facade.writes import apply_email_utm_defaults
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
 from products.workflows.backend.models.team_workflows_config import TeamWorkflowsConfig
 from products.workflows.backend.models.workflow_proposal import WorkflowProposal
@@ -185,6 +186,20 @@ class TestHogFlowUtmDefaults(APIBaseTest):
             utm_params_from_default=["utm_medium", "utm_campaign", "utm_content"],
         )
         sent_broadcast = self._flow("Sent broadcast", HogFlow.State.ACTIVE, origin_product="broadcasts")
+        sent_broadcast_back_in_draft = self._flow(
+            "Sent, then drafted", HogFlow.State.DRAFT, origin_product="broadcasts"
+        )
+        HogFlowBatchJob.objects.bulk_create(
+            [
+                HogFlowBatchJob(
+                    team=self.team,
+                    hog_flow=sent_broadcast_back_in_draft,
+                    status="completed",
+                    filters={},
+                    variables={},
+                )
+            ]
+        )
         scheduled_broadcast = self._flow("Scheduled broadcast", HogFlow.State.ACTIVE, origin_product="broadcasts")
         HogFlowSchedule.objects.create(
             team=self.team,
@@ -192,6 +207,17 @@ class TestHogFlowUtmDefaults(APIBaseTest):
             rrule="FREQ=DAILY;COUNT=1",
             starts_at="2030-01-01T00:00:00Z",
             next_run_at=None,
+        )
+        sending_broadcast = self._flow("Recurring, mid-send", HogFlow.State.ACTIVE, origin_product="broadcasts")
+        HogFlowSchedule.objects.create(
+            team=self.team,
+            hog_flow=sending_broadcast,
+            rrule="FREQ=DAILY",
+            starts_at="2030-01-01T00:00:00Z",
+            next_run_at=None,
+        )
+        HogFlowBatchJob.objects.bulk_create(
+            [HogFlowBatchJob(team=self.team, hog_flow=sending_broadcast, status="active", filters={}, variables={})]
         )
         archived = self._flow("Archived", HogFlow.State.ARCHIVED)
         legacy_version = legacy_draft.version
@@ -226,7 +252,9 @@ class TestHogFlowUtmDefaults(APIBaseTest):
         assert HogFlow.objects.get(pk=legacy_draft.pk).version == legacy_version + 1
         assert self._email_config(custom_live)["utm_params"] == {"utm_source": "partner"}
         assert "utm_params" not in self._email_config(sent_broadcast)
+        assert "utm_params" not in self._email_config(sent_broadcast_back_in_draft)
         assert self._email_config(scheduled_broadcast)["utm_params"] == {"utm_source": "newsletter"}
+        assert "utm_params" not in self._email_config(sending_broadcast)
         assert "utm_params" not in self._email_config(archived)
 
     def test_apply_reaches_a_live_email_whose_sender_became_unverified(self) -> None:
@@ -412,15 +440,20 @@ class TestHogFlowUtmDefaults(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("archived", HogFlow.State.ARCHIVED, None),
-            ("sent broadcast", HogFlow.State.ACTIVE, HogFlow.OriginProduct.BROADCASTS),
-            ("deleted", None, None),
+            ("archived", HogFlow.State.ARCHIVED, None, False),
+            ("sent broadcast", HogFlow.State.ACTIVE, HogFlow.OriginProduct.BROADCASTS, False),
+            ("sent broadcast back in draft", HogFlow.State.DRAFT, HogFlow.OriginProduct.BROADCASTS, True),
+            ("deleted", None, None, False),
         ]
     )
     def test_apply_skips_a_workflow_that_left_scope_after_the_scan(
-        self, _name: str, status: str | None, origin_product: str | None
+        self, _name: str, status: str | None, origin_product: str | None, ran: bool
     ) -> None:
         flow = self._flow("Changed mid-batch", HogFlow.State.ACTIVE)
+        if ran:
+            HogFlowBatchJob.objects.bulk_create(
+                [HogFlowBatchJob(team=self.team, hog_flow=flow, status="completed", filters={}, variables={})]
+            )
         if status is None:
             flow.delete()
         else:

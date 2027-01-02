@@ -1,7 +1,7 @@
-"""Collects public web evidence about a partner's domain through Firecrawl, for Jev's second look.
+"""Collects public web evidence about a partner's domain through Firecrawl, for staff to read on the review.
 
 A fixed set of calls rather than an agent: one homepage scrape and three searches per review, so
-the cost of a review is known up front and the evidence Jev saw is stored whole on the review.
+the cost of a review is known up front and the evidence is stored whole on the review.
 """
 
 from typing import Any

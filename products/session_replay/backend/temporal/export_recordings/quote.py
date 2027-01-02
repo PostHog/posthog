@@ -14,8 +14,8 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.storage import object_storage
 
+from products.session_replay.backend.logic.playlist_filters import convert_playlist_to_recordings_query
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
-from products.session_replay.backend.playlist_filters import convert_playlist_to_recordings_query
 from products.session_replay.backend.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 from products.session_replay.backend.temporal.export_recordings.activities import (
     SESSION_EXPIRY_TIME_SQL,

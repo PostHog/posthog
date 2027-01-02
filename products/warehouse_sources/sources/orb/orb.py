@@ -165,7 +165,10 @@ def orb_source(
             job_id=job_id,
             db_incremental_field_last_value=None,
             parent_endpoint_extra={"data_selector": "data"},
-            child_endpoint_extra={"data_selector": "data"}
+            # Set the cursor paginator explicitly: the framework treats a path that ends in a
+            # placeholder, such as /licenses?subscription_id={subscription_id}, as a single entity
+            # and would read only its first page.
+            child_endpoint_extra={"data_selector": "data", "paginator": OrbCursorPaginator()}
             if cfg.paginated
             else {"data_selector": "data", "paginator": "single_page"},
             page_size_param="limit" if cfg.paginated else None,

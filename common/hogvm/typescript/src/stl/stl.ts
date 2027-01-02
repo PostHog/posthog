@@ -872,7 +872,7 @@ export const STL: Record<string, STLFunction> = {
                             }
                         }
                     } else {
-                        if (!(key in currentParsed)) {
+                        if (!Object.hasOwn(currentParsed, key)) {
                             return false
                         }
                         current = currentParsed[key]

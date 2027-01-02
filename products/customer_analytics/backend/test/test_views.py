@@ -63,6 +63,7 @@ from products.customer_analytics.backend.test.factories import (
     create_account,
     create_custom_property_definition,
     enroll_account,
+    saved_query_columns,
 )
 from products.event_definitions.backend.models import PropertyDefinition
 from products.notebooks.backend.facade.content import build_markdown_notebook_content
@@ -2795,7 +2796,10 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         self.endpoint = f"/api/projects/{self.team.id}/custom_property_sources/"
         saved_query_model = apps.get_model("data_modeling", "DataWarehouseSavedQuery")
         self.view = saved_query_model.objects.create(
-            team=self.team, name="billing_view", columns={"org_id": {}, "mrr": {}}
+            team=self.team,
+            name="billing_view",
+            query={"kind": "HogQLQuery", "query": "select 'acme' as org_id, '10' as mrr"},
+            columns=saved_query_columns(["org_id", "mrr"]),
         )
         self.definition = create_custom_property_definition(team_id=self.team.id, name="MRR")
 

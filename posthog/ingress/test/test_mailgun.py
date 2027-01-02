@@ -4,8 +4,15 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, SimpleTestCase
 
 from parameterized import parameterized
+from structlog.testing import capture_logs
 
-from posthog.ingress.mailgun.provider import FILES_KEY, MAX_FILES, MailgunProvider, build_mailgun_provider
+from posthog.ingress.mailgun.provider import (
+    FILES_KEY,
+    MAX_DELIVERY_BYTES,
+    MAX_FILES,
+    MailgunProvider,
+    build_mailgun_provider,
+)
 from posthog.ingress.mailgun.testing import signed_mailgun_fields
 from posthog.ingress.providers import InvalidPayload
 from posthog.ingress.verify.schemes import VerificationOutcome
@@ -66,6 +73,32 @@ class TestMailgunProvider(SimpleTestCase):
 
         (delivery,) = provider.deliveries(request, payload, {})
         self.assertEqual(delivery.delivery_id, fields["token"])
+
+    @parameterized.expand(
+        [
+            ("over_the_limit", str(MAX_DELIVERY_BYTES + 1), True),
+            ("missing", None, False),
+            ("zero", "0", False),
+        ]
+    )
+    def test_a_signed_form_without_an_acceptable_content_length_is_refused(
+        self, _name: str, content_length: str | None, logged: bool
+    ) -> None:
+        request = RequestFactory().post(
+            URL,
+            data=urlencode({**signed_mailgun_fields(SIGNING_KEY), "body-plain": "hello"}),
+            content_type=FORM_CONTENT_TYPE,
+        )
+        if content_length is None:
+            del request.META["CONTENT_LENGTH"]
+        else:
+            request.META["CONTENT_LENGTH"] = content_length
+
+        with capture_logs() as logs:
+            outcome = _provider().verify(request).outcome
+
+        self.assertEqual(outcome, VerificationOutcome.INVALID)
+        self.assertEqual([entry["event"] for entry in logs], ["mailgun_delivery_length_refused"] if logged else [])
 
     @parameterized.expand(
         [("inbound", "message_received"), ("outbound", "message_sent"), ("capture", "message_received")]

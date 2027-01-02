@@ -687,7 +687,7 @@ jobs:
               id: dockerhub
               env:
                   DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USER }}
-                  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+                  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
               run: |
                   if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
                       echo "available=true" >> "$GITHUB_OUTPUT"
@@ -699,7 +699,7 @@ jobs:
               uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
-                  password: ${{ secrets.DOCKERHUB_TOKEN }}
+                  password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
             - name: Start Docker services
               shell: bash

@@ -87,12 +87,13 @@ def _build_base_params(
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
 ) -> dict[str, Any]:
-    """Build the static query params shared across pages (Sort + optional FromTS window).
+    """Build the static query params shared across pages (the endpoint's static filters, Sort and
+    an optional FromTS window).
 
     The FromTS value is fixed for the whole sync, so it's a plain static param rather than
     the framework's per-page incremental machinery.
     """
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = dict(config.params)
     if config.sort:
         params["Sort"] = config.sort
 

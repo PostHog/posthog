@@ -69,7 +69,7 @@ export function like(
 export function getNestedValue(obj: any, chain: any[], nullish = false): any {
     if (typeof obj === 'object' && obj !== null) {
         for (const key of chain) {
-            if (nullish && obj === null) {
+            if ((nullish && obj === null) || typeof obj === 'function') {
                 return null
             }
             // if obj is a map
@@ -121,8 +121,17 @@ export function setNestedValue(obj: any, chain: any[], value: any): void {
     }
 }
 
+const isSavedDateTime = (x: Record<string, any>): boolean =>
+    Object.hasOwn(x, '__hogDateTime__') &&
+    !!x.__hogDateTime__ &&
+    typeof x.dt === 'number' &&
+    (x.zone === undefined || typeof x.zone === 'string')
+
+const isSavedDate = (x: Record<string, any>): boolean =>
+    Object.hasOwn(x, '__hogDate__') && !!x.__hogDate__ && [x.year, x.month, x.day].every(Number.isInteger)
+
 // Recursively convert objects to maps
-export function convertJSToHog(x: any, found?: Map<any, any>): any {
+export function convertJSToHog(x: any, found?: Map<any, any>, restore?: (x: Record<string, any>) => unknown): any {
     if (!found) {
         found = new Map()
     }
@@ -132,57 +141,64 @@ export function convertJSToHog(x: any, found?: Map<any, any>): any {
     if (Array.isArray(x)) {
         const obj: any[] = []
         found.set(x, obj)
-        x.forEach((v) => obj.push(convertJSToHog(v, found)))
+        x.forEach((v) => obj.push(convertJSToHog(v, found, restore)))
         found.delete(x)
         return obj
     } else if (typeof x === 'object' && x !== null) {
-        if (x.__hogDateTime__) {
+        if (isSavedDateTime(x)) {
             return toHogDateTime(x.dt, x.zone)
-        } else if (x.__hogDate__) {
+        } else if (isSavedDate(x)) {
             return toHogDate(x.year, x.month, x.day)
-        } else if (x.__hogClosure__ || x.__hogCallable__) {
-            return x
+        }
+        const restored = restore?.(x)
+        if (restored) {
+            return restored
         }
         const map = new Map()
         found.set(x, map)
-        for (const key in x) {
-            map.set(key, convertJSToHog(x[key], found))
+        for (const key of Object.keys(x)) {
+            map.set(key, convertJSToHog(x[key], found, restore))
         }
         found.delete(x)
         return map
+    } else if (typeof x === 'function') {
+        return null
     }
     return x
 }
 
-export function convertHogToJS(x: any, found?: Map<any, any>): any {
+function setDataProperty(obj: Record<string, any>, key: unknown, value: any): void {
+    const name = String(key)
+    if (name !== '__proto__') {
+        obj[name] = value
+    }
+}
+
+export function convertHogToJS(x: any, found?: Map<any, any>, isFunction?: (holder: object) => boolean): any {
     if (!found) {
         found = new Map()
     }
+    const keeps = (key: unknown): boolean => String(key) !== '__hogClosure__' || !isFunction || isFunction(x)
     if (found.has(x)) {
         return found.get(x)
     }
     if (x instanceof Map) {
         const obj: Record<string, any> = {}
         found.set(x, obj)
-        x.forEach((value, key) => {
-            obj[key] = convertHogToJS(value, found)
-        })
+        x.forEach((value, key) => keeps(key) && setDataProperty(obj, key, convertHogToJS(value, found, isFunction)))
         found.delete(x)
         return obj
     } else if (typeof x === 'object' && Array.isArray(x)) {
         const obj: any[] = []
         found.set(x, obj)
-        x.forEach((v) => obj.push(convertHogToJS(v, found)))
+        x.forEach((v) => obj.push(convertHogToJS(v, found, isFunction)))
         found.delete(x)
         return obj
     } else if (typeof x === 'object' && x !== null) {
-        if (x.__hogDateTime__ || x.__hogDate__ || x.__hogClosure__ || x.__hogCallable__) {
-            return x
-        }
         const obj: Record<string, any> = {}
         found.set(x, obj)
-        for (const key in x) {
-            obj[key] = convertHogToJS(x[key], found)
+        for (const key of Object.keys(x).filter(keeps)) {
+            setDataProperty(obj, key, convertHogToJS(x[key], found, isFunction))
         }
         found.delete(x)
         return obj

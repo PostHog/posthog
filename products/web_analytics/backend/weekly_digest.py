@@ -1,9 +1,12 @@
-from collections.abc import Iterable
-from datetime import datetime
+import time
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
+from functools import partial
 from typing import TypeVar
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 import structlog
 
@@ -11,12 +14,14 @@ from posthog.schema import (
     CacheMissResponse,
     CompareFilter,
     DateRange,
+    HogQLFilters,
     ProductKey,
     QueryStatusResponse,
     WebAnalyticsOrderByDirection,
     WebAnalyticsOrderByFields,
     WebGoalsQuery,
     WebGoalsQueryResponse,
+    WebOverviewItem,
     WebOverviewQuery,
     WebOverviewQueryResponse,
     WebStatsBreakdown,
@@ -28,14 +33,24 @@ from posthog.hogql import ast
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
-from posthog.clickhouse.query_tagging import tag_queries
+from posthog.clickhouse.client import sync_execute
+from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags_context
+from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
+from posthog.exceptions import ClickHouseAtCapacity
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models import Team
+from posthog.models.event.new_events_schema import events_read_settings, events_read_table, use_new_events_schema
 from posthog.models.user import User
-from posthog.tasks.email_utils import compute_week_over_week_change
+from posthog.tasks.email_utils import (
+    apply_digest_selection,
+    compute_week_over_week_change,
+    needs_digest_selection,
+    pick_digest_project,
+    save_digest_selection,
+)
 
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.web_goals import NoActionsError, WebGoalsQueryRunner
@@ -44,6 +59,11 @@ from products.web_analytics.backend.hogql_queries.web_overview import WebOvervie
 logger = structlog.get_logger(__name__)
 
 DEFAULT_DIGEST_EXECUTION_MODE = ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+DIGEST_PROJECT_SETTING_KEY = "web_analytics_weekly_digest_project_enabled"
+VISITOR_COUNTS_MAX_EXECUTION_TIME_SECONDS = 120
+VISITOR_RANKING_DAYS = 7
+TRAFFIC_LOOKBACK_DAYS = 17
+MAX_CAPACITY_RETRIES = 2
 
 DIGEST_METRIC_NOTES = [
     "Visitors, sessions, bounce rate and session duration count only sessions that contain at least one "
@@ -102,44 +122,41 @@ def _require_digest_response(
     return response
 
 
+def _period(team: Team, date_from: str, date_to: str) -> dict[str, datetime]:
+    return {
+        "date_from": datetime.fromisoformat(date_from).replace(tzinfo=team.timezone_info),
+        "date_to": datetime.fromisoformat(date_to).replace(tzinfo=team.timezone_info),
+    }
+
+
 def _default_overview() -> dict:
     return {
         "visitors": {"current": 0, "previous": None, "change": None},
         "pageviews": {"current": 0, "previous": None, "change": None},
         "sessions": {"current": 0, "previous": None, "change": None},
-        "bounce_rate": {"current": 0.0, "previous": None, "change": None},
+        "bounce_rate": {"current": 0, "previous": None, "change": None},
         "avg_session_duration": {"current": "0s", "previous": "0s", "change": None},
     }
 
 
-def get_overview_for_team(
-    team: Team,
-    days: int = 7,
-    compare: bool = True,
-    *,
-    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
-    user: User | None = None,
-    bypass_warehouse_access_control: bool = False,
-) -> dict:
-    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
-    result = _default_overview()
-
-    query = WebOverviewQuery(
+def overview_query(team: Team, days: int, compare: bool = True) -> WebOverviewQuery:
+    return WebOverviewQuery(
         dateRange=_digest_date_range_filter(days),
         compareFilter=CompareFilter(compare=compare),
         filterTestAccounts=_filter_test_accounts(team),
         properties=[],
     )
-    runner = WebOverviewQueryRunner(
-        team=team, query=query, bypass_warehouse_access_control=bypass_warehouse_access_control
-    )
-    response = _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
-    if response.dateFrom and response.dateTo:
-        # A cached response can come from an earlier day, so keep the period that the numbers cover.
-        result["date_from"] = datetime.fromisoformat(response.dateFrom).replace(tzinfo=team.timezone_info)
-        result["date_to"] = datetime.fromisoformat(response.dateTo).replace(tzinfo=team.timezone_info)
 
-    items_by_key = {item.key: item for item in response.results}
+
+def overview_from_items(
+    team: Team, items: Iterable[WebOverviewItem], *, date_from: str | None, date_to: str | None, compare: bool
+) -> dict:
+    result = _default_overview()
+    if date_from and date_to:
+        # A cached response can come from an earlier day, so keep the period that the numbers cover.
+        result.update(_period(team, date_from, date_to))
+
+    items_by_key = {item.key: item for item in items}
 
     for key, output_key, higher_is_better in [
         ("visitors", "visitors", True),
@@ -185,6 +202,27 @@ def get_overview_for_team(
         }
 
     return result
+
+
+def get_overview_for_team(
+    team: Team,
+    days: int = 7,
+    compare: bool = True,
+    *,
+    execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
+    user: User | None = None,
+    bypass_warehouse_access_control: bool = False,
+) -> dict:
+    tag_queries(product=ProductKey.WEB_ANALYTICS, team_id=team.pk, name="weekly_digest:web_overview")
+    runner = WebOverviewQueryRunner(
+        team=team,
+        query=overview_query(team, days, compare),
+        bypass_warehouse_access_control=bypass_warehouse_access_control,
+    )
+    response = _require_digest_response(runner.run(execution_mode=execution_mode, user=user))
+    return overview_from_items(
+        team, response.results, date_from=response.dateFrom, date_to=response.dateTo, compare=compare
+    )
 
 
 def _format_duration(seconds: float | None) -> str:
@@ -249,6 +287,10 @@ def get_top_pages(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return top_pages_from_rows(response.results)
+
+
+def top_pages_from_rows(rows: Iterable[Sequence]) -> list[dict]:
     return [
         {
             "host": "",
@@ -256,7 +298,7 @@ def get_top_pages(
             "visitors": row[1][0],
             "change": compute_week_over_week_change(row[1][0], row[1][1], higher_is_better=True),
         }
-        for row in response.results
+        for row in rows
     ]
 
 
@@ -282,13 +324,17 @@ def get_top_sources(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return top_sources_from_rows(response.results)
+
+
+def top_sources_from_rows(rows: Iterable[Sequence]) -> list[dict]:
     return [
         {
             "name": row[0] or "",
             "visitors": row[1][0],
             "change": compute_week_over_week_change(row[1][0], row[1][1], higher_is_better=True),
         }
-        for row in response.results
+        for row in rows
         if row[0]
     ]
 
@@ -374,14 +420,16 @@ def _zero_traffic_status(team: Team, date_from: datetime, date_to: datetime) -> 
     return DigestDataStatus.NO_SESSIONS
 
 
-def get_digest_metadata(team: Team, overview: dict, days: int = 7) -> dict:
+def get_digest_metadata(team: Team, overview: dict, days: int = 7, *, probe_sessions: bool = True) -> dict:
     date_range = _digest_date_range(team, days)
     date_from = overview.get("date_from", date_range.date_from())
     date_to = overview.get("date_to", date_range.date_to())
     if overview["sessions"]["current"] or overview["pageviews"]["current"]:
         data_status = DigestDataStatus.OK
-    else:
+    elif probe_sessions:
         data_status = _zero_traffic_status(team, date_from, date_to)
+    else:
+        data_status = DigestDataStatus.UNKNOWN
 
     filter_test_accounts = _filter_test_accounts(team)
     return {
@@ -402,6 +450,7 @@ def build_team_digest(
     execution_mode: ExecutionMode = DEFAULT_DIGEST_EXECUTION_MODE,
     user: User | None = None,
     bypass_warehouse_access_control: bool = False,
+    probe_sessions: bool = True,
 ) -> dict:
     overview = get_overview_for_team(
         team,
@@ -436,15 +485,149 @@ def build_team_digest(
         bypass_warehouse_access_control=bypass_warehouse_access_control,
     )
 
+    return assemble_team_digest(
+        team,
+        overview,
+        top_pages=top_pages,
+        top_sources=top_sources,
+        goals=goals,
+        days=days,
+        probe_sessions=probe_sessions,
+    )
+
+
+def assemble_team_digest(
+    team: Team,
+    overview: dict,
+    *,
+    top_pages: list[dict],
+    top_sources: list[dict],
+    goals: list[dict],
+    days: int,
+    probe_sessions: bool,
+) -> dict:
     return {
         "team": team,
         **overview,
         "top_pages": top_pages,
         "top_sources": top_sources,
         "goals": goals,
-        "metadata": get_digest_metadata(team, overview, days=days),
-        "dashboard_url": f"{settings.SITE_URL}/project/{team.pk}/web?utm_source=web_analytics_weekly_digest&utm_medium=email",
+        "metadata": get_digest_metadata(team, overview, days=days, probe_sessions=probe_sessions),
+        "dashboard_url": _dashboard_url(team),
     }
+
+
+def _dashboard_url(team: Team) -> str:
+    return f"{settings.SITE_URL}/project/{team.pk}/web?utm_source=web_analytics_weekly_digest&utm_medium=email"
+
+
+def build_zero_traffic_digest(team: Team, days: int = 7) -> dict:
+    date_range = _digest_date_range(team, days)
+    return assemble_team_digest(
+        team,
+        {**_default_overview(), **_period(team, date_range.date_from_str, date_range.date_to_str)},
+        top_pages=[],
+        top_sources=[],
+        goals=get_goals_for_team(team, days=days, bypass_warehouse_access_control=True),
+        days=days,
+        probe_sessions=False,
+    )
+
+
+def get_visitor_counts(team_ids: Collection[int]) -> dict[int, int]:
+    team_ids_by_schema: dict[bool, list[int]] = {}
+    for team_id in team_ids:
+        team_ids_by_schema.setdefault(use_new_events_schema(team_id), []).append(team_id)
+    counts: dict[int, int] = {}
+    for new_schema, schema_team_ids in team_ids_by_schema.items():
+        counts.update(_visitor_counts_from_table(schema_team_ids, new_schema))
+    return counts
+
+
+VISITOR_COUNTS_SQL = """
+SELECT team_id, uniqIf(distinct_id, timestamp >= %(ranking_since)s)
+FROM {events_table}
+WHERE team_id IN %(team_ids)s
+  AND event IN ('$pageview', '$screen')
+  AND timestamp >= %(traffic_since)s
+GROUP BY team_id
+"""
+
+
+FILTERED_VISITOR_COUNT_QUERY = """
+SELECT uniq(distinct_id)
+FROM events
+WHERE event IN ('$pageview', '$screen')
+  AND timestamp >= {since}
+  AND {filters}
+"""
+
+
+def get_filtered_visitor_count(team: Team) -> int:
+    with tags_context(
+        product=Product.WEB_ANALYTICS,
+        feature=Feature.DIGEST,
+        name="weekly_digest:filtered_visitor_count",
+        team_id=team.pk,
+    ):
+        response = execute_hogql_query(
+            query=FILTERED_VISITOR_COUNT_QUERY,
+            team=team,
+            placeholders={"since": ast.Constant(value=timezone.now() - timedelta(days=VISITOR_RANKING_DAYS))},
+            filters=HogQLFilters(filterTestAccounts=True),
+            workload=Workload.OFFLINE,
+        )
+    return int(response.results[0][0] or 0) if response.results else 0
+
+
+def _visitor_counts_from_table(team_ids: list[int], new_schema: bool) -> dict[int, int]:
+    now = timezone.now()
+    with tags_context(
+        product=Product.WEB_ANALYTICS, feature=Feature.DIGEST, name="weekly_digest:visitor_counts", team_id=None
+    ):
+        rows = sync_execute(
+            VISITOR_COUNTS_SQL.format(events_table=events_read_table(new_schema)),
+            {
+                "team_ids": team_ids,
+                "ranking_since": now - timedelta(days=VISITOR_RANKING_DAYS),
+                "traffic_since": now - timedelta(days=TRAFFIC_LOOKBACK_DAYS),
+            },
+            workload=Workload.OFFLINE,
+            team_id=team_ids[0],
+            settings={
+                **events_read_settings(new_schema),
+                "max_execution_time": VISITOR_COUNTS_MAX_EXECUTION_TIME_SECONDS,
+            },
+        )
+    return dict(rows)
+
+
+@frozen(frozen=False)
+class CapacityRetryBudget:
+    seconds_left: float
+
+    def take(self, seconds: float) -> bool:
+        if seconds > self.seconds_left:
+            return False
+        self.seconds_left -= seconds
+        return True
+
+
+T = TypeVar("T")
+
+
+def with_capacity_retry(run: Callable[[], T], budget: CapacityRetryBudget | None) -> T:
+    attempt = 0
+    while True:
+        try:
+            return run()
+        except ClickHouseAtCapacity as e:
+            attempt += 1
+            delay = e.wait * attempt
+            if budget is None or attempt > MAX_CAPACITY_RETRIES or not budget.take(delay):
+                raise
+            logger.info("WA digest query hit ClickHouse capacity, retrying", attempt=attempt, delay=delay)
+            time.sleep(delay)
 
 
 @frozen
@@ -453,15 +636,50 @@ class TeamDigestBuild:
     failed_teams: list[Team]
 
 
-def build_team_digests(teams: Iterable[Team]) -> TeamDigestBuild:
+def ranking_visitor_counts(
+    teams: Iterable[Team], visitor_counts: dict[int, int], retry_budget: CapacityRetryBudget | None
+) -> dict[int, int]:
+    ranked = dict(visitor_counts)
+    for team in teams:
+        if not (_filter_test_accounts(team) and team.test_account_filters and visitor_counts.get(team.id, 0) > 0):
+            continue
+        try:
+            ranked[team.id] = with_capacity_retry(partial(get_filtered_visitor_count, team), retry_budget)
+        except Exception as e:
+            logger.warning(
+                "wa digest filtered visitor count failed, ranking by all visitors", team_id=team.id, error=str(e)
+            )
+            capture_exception(e, {"team_id": team.id})
+    return ranked
+
+
+def _build_scheduled_digest(team: Team, *, zero_traffic: bool, probe_sessions: bool) -> dict:
+    if zero_traffic:
+        return build_zero_traffic_digest(team)
+    # The scheduled digest has no acting user, and it emits team-wide aggregates that recipients
+    # only receive for projects they can access. Without the bypass, a test-account or action
+    # filter that reads a warehouse join fails closed and the team section is lost.
+    return build_team_digest(team, bypass_warehouse_access_control=True, probe_sessions=probe_sessions)
+
+
+def build_team_digests(
+    teams: Iterable[Team],
+    *,
+    zero_traffic_team_ids: Collection[int] = frozenset(),
+    probe_sessions: bool = True,
+    retry_budget: CapacityRetryBudget | None = None,
+) -> TeamDigestBuild:
     digests: dict[int, dict] = {}
     failed_teams: list[Team] = []
     for team in teams:
+        build = partial(
+            _build_scheduled_digest,
+            team,
+            zero_traffic=team.id in zero_traffic_team_ids,
+            probe_sessions=probe_sessions,
+        )
         try:
-            # The scheduled digest has no acting user, and it emits team-wide aggregates that recipients
-            # only receive for projects they can access. Without the bypass, a test-account or action
-            # filter that reads a warehouse join fails closed and the team section is lost.
-            digests[team.id] = build_team_digest(team, bypass_warehouse_access_control=True)
+            digests[team.id] = with_capacity_retry(build, retry_budget)
         except Exception as e:
             logger.warning("WA digest could not build a team section", team_id=team.id, error=str(e))
             capture_exception(e, {"team_id": team.id})
@@ -471,16 +689,32 @@ def build_team_digests(teams: Iterable[Team]) -> TeamDigestBuild:
     return TeamDigestBuild(digests=digests, failed_teams=failed_teams)
 
 
-def auto_select_project_for_user(user: User, team_traffic_data: dict[int, dict]) -> bool:
-    """For first-time users who have no WA digest project settings, auto-select the project with the most visitors.
+def needs_project_selection(user: User, *, org_team_ids: Collection[int]) -> bool:
+    return needs_digest_selection(user, DIGEST_PROJECT_SETTING_KEY, org_team_ids)
 
-    Returns True if settings were updated (caller should refresh_from_db).
+
+def choose_project_for_user(
+    user: User,
+    visitor_counts: dict[int, int],
+    *,
+    visit_days: Mapping[int, int],
+    org_team_ids: Collection[int],
+) -> int | None:
+    """For users who have no WA digest project enabled in this organization, choose the project they opened web analytics in on the most days, then the one with the most visitors.
+
+    The choice is applied to the loaded user only. `save_project_selection` stores it.
     """
-    from posthog.tasks.email_utils import auto_select_digest_project
-
-    return auto_select_digest_project(
-        user=user,
-        team_data=team_traffic_data,
-        setting_key="web_analytics_weekly_digest_project_enabled",
-        sort_key=lambda d: d.get("visitors", {}).get("current", 0),
+    team_id = pick_digest_project(
+        user,
+        {team_id: (visit_days.get(team_id, 0), visitors) for team_id, visitors in visitor_counts.items()},
+        DIGEST_PROJECT_SETTING_KEY,
+        sort_key=lambda ranking: ranking,
+        org_team_ids=org_team_ids,
     )
+    if team_id is not None:
+        apply_digest_selection(user, DIGEST_PROJECT_SETTING_KEY, team_id)
+    return team_id
+
+
+def save_project_selection(user: User, team_id: int, *, org_team_ids: Collection[int]) -> bool:
+    return save_digest_selection(user, DIGEST_PROJECT_SETTING_KEY, team_id, org_team_ids)

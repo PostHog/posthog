@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.amplitude.settings import (
     AMPLITUDE_ENDPOINTS,
     AMPLITUDE_EXPERIMENT_HOSTS,
     AMPLITUDE_HOSTS,
+    AVERAGE_SESSION_LENGTH_ENDPOINT,
     COMPOSITION_ENDPOINT,
     COMPOSITION_PROPERTIES,
     DASHBOARD_LOOKBACK_DAYS,
@@ -30,6 +31,8 @@ from products.warehouse_sources.sources.amplitude.settings import (
     RETENTION_START_EVENT,
     REVENUE_LTV_ENDPOINT,
     REVENUE_LTV_METRICS,
+    USER_COUNT_METRICS,
+    USER_COUNTS_ENDPOINT,
     AmplitudeApi,
     AmplitudeEndpointConfig,
 )
@@ -449,6 +452,12 @@ def _parse_chart_date(label: Any, end: date) -> date:
         return date.fromisoformat(label)
     except ValueError:
         pass
+    # The sessions charts label each day with a midnight datetime, such as "2026-09-08T00:00:00",
+    # which date.fromisoformat refuses.
+    try:
+        return datetime.fromisoformat(label).date()
+    except ValueError:
+        pass
     for fmt in _CHART_DATE_FORMATS:
         try:
             return datetime.strptime(label, fmt).date()
@@ -644,6 +653,50 @@ def _get_revenue_ltv_rows(
         resumable_source_manager.safe_point()
 
 
+def _iter_daily_series(data: dict[str, Any], end: date) -> Iterator[tuple[date, Any]]:
+    # We send no segments or group by, so `series[0]` holds one value per date in `xValues`.
+    series = data.get("series")
+    values = series[0] if isinstance(series, list) and series and isinstance(series[0], list) else []
+    x_values = data.get("xValues")
+    for label, value in zip(x_values if isinstance(x_values, list) else [], values):
+        yield _parse_chart_date(label, end), value
+
+
+def _get_user_counts_rows(
+    api_key: str,
+    secret_key: str,
+    region: str,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[AmplitudeResumeConfig],
+) -> Iterator[dict[str, Any]]:
+    window = _dashboard_window()
+    host = _host(region)
+    headers = _auth_headers(api_key, secret_key)
+    session = make_tracked_session()
+
+    for metric in USER_COUNT_METRICS:
+        data = _fetch_chart(session, host, headers, config, logger, params={**window.params, "m": metric, "i": "1"})
+        for day, users in _iter_daily_series(data, window.end):
+            yield {"date": day, "metric": metric, "users": users}
+        resumable_source_manager.safe_point()
+
+
+def _get_average_session_length_rows(
+    api_key: str,
+    secret_key: str,
+    region: str,
+    config: AmplitudeEndpointConfig,
+    logger: FilteringBoundLogger,
+) -> Iterator[dict[str, Any]]:
+    window = _dashboard_window()
+    data = _fetch_chart(
+        make_tracked_session(), _host(region), _auth_headers(api_key, secret_key), config, logger, window.params
+    )
+    for day, seconds in _iter_daily_series(data, window.end):
+        yield {"date": day, "average_length_seconds": seconds}
+
+
 def _get_rows(
     api_key: str,
     secret_key: str,
@@ -672,6 +725,10 @@ def _get_rows(
         yield from _get_composition_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
     elif endpoint == REVENUE_LTV_ENDPOINT:
         yield from _get_revenue_ltv_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
+    elif endpoint == USER_COUNTS_ENDPOINT:
+        yield from _get_user_counts_rows(api_key, secret_key, region, config, logger, resumable_source_manager)
+    elif endpoint == AVERAGE_SESSION_LENGTH_ENDPOINT:
+        yield from _get_average_session_length_rows(api_key, secret_key, region, config, logger)
     elif config.requires_management_api_key:
         yield from _get_experiment_management_rows(management_api_key, region, config, logger, resumable_source_manager)
     elif config.fanout is not None:

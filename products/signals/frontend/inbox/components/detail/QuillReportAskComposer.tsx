@@ -20,6 +20,7 @@ export function QuillReportAskComposer({ reportId }: { reportId: string }): JSX.
     const { askAboutReport, setDraft } = useActions(logic)
     const { isDiscussing, isCreatingPr, aiConsentDisabledReason } = useValues(inboxTaskKickoffLogic)
     const textAreaRef = useRef<HTMLTextAreaElement>(null)
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [filledFrom, setFilledFrom] = useState<string | null>(null)
     // A suggestion can ask for an action, and only an action-capable report carries actions out.
     const suggestions =

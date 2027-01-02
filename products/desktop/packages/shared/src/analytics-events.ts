@@ -138,12 +138,20 @@ export interface UserIdentifyProperties {
   project_id?: string;
   region?: string;
 }
+/**
+ * PostHog AI on the web sends the agent-run events below with the same names and
+ * properties, plus `surface: "web"`. Desktop events carry the `team: "posthog-code"`
+ * super property instead, so either property tells the two apart.
+ */
+export type AgentRunSurface = "web";
+
 export interface TaskRunStartedProperties {
   task_id: string;
   execution_type: ExecutionType;
   model?: string;
   initial_mode?: string;
   adapter?: string;
+  surface?: AgentRunSurface;
 }
 
 export interface TaskRunCompletedProperties {
@@ -168,11 +176,24 @@ export interface TaskRunStoppedProperties {
   prompts_sent?: number;
 }
 
+/** `new` is a direct send, `queued` drains a message held while the agent worked, `steer` interrupts the turn. */
+export type PromptSendType = "new" | "queued" | "steer";
+
+/** Coarse file kind only. File names and contents never go into analytics. */
+export type PromptAttachmentType = "image" | "pdf" | "csv" | "text" | "other";
+
 export interface PromptSentProperties {
   task_id: string;
   is_initial: boolean;
   execution_type: ExecutionType;
   prompt_length_chars: number;
+  send_type: PromptSendType;
+  attachment_count: number;
+  /** Distinct kinds among the attachments, sorted. */
+  attachment_types: PromptAttachmentType[];
+  /** Older steer marker, kept for existing insights. Prefer `send_type`. */
+  is_steer?: boolean;
+  surface?: AgentRunSurface;
 }
 
 /** Sentiment captured by the thumbs under an agent turn. */
@@ -510,6 +531,7 @@ export interface SessionConfigChangedProperties {
   category: string;
   from_value: string;
   to_value: string;
+  surface?: AgentRunSurface;
 }
 
 export interface ModelSwitchWarningShownProperties {

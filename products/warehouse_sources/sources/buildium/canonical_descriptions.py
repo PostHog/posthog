@@ -160,4 +160,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "Configuration": "Field type and settings of the custom field.",
         },
     },
+    "rent_schedules": {
+        "description": "Recurring rent charges applied to each lease ledger every rent cycle. A lease has more than one schedule when its rent terms change.",
+        "docs_url": "https://developer.buildium.com/#operation/ExternalApiLeaseRent_GetRentPaged",
+        "columns": {
+            "id": "Identifier for this rent schedule.",
+            "lease_id": "Lease that the rent applies to.",
+            "start_date": "Date the rent schedule starts.",
+            "end_date": "Date the rent schedule ends.",
+            "total_amount": "Total rent amount charged each cycle.",
+            "rent_cycle": "How often the rent is charged.",
+            "charges": "Charges that make up the rent, each with its ledger account and amount.",
+        },
+    },
+    "bill_payments": {
+        "description": "Payments made against each bill. A payment that settles several bills has one row for each bill.",
+        "docs_url": "https://developer.buildium.com/#operation/ExternalApiBillPaymentsRead_GetBillPayments",
+        "columns": {
+            "_bills_id": "Bill that the payment row was read for.",
+            "id": "Identifier for this bill payment.",
+            "bank_account_id": "Bank account the payment was made from.",
+            "entry_date": "Date the payment was made.",
+            "paid_bill_ids": "Bills the payment was applied to.",
+            "lines": "Payment line items.",
+        },
+    },
+    "tasks": {
+        "description": "Tasks and requests of every type: contact requests, owner requests, resident requests, and to-dos. Holds only the fields common to all types.",
+        "docs_url": "https://developer.buildium.com/#operation/ExternalApiTasks_GetAllTasks",
+        "columns": {
+            "id": "Identifier for this task.",
+            "task_type": "Type of the task.",
+            "task_status": "Current status of the task.",
+            "priority": "Priority of the task.",
+            "assigned_to_user_id": "Staff user assigned to the task.",
+            "due_date": "Date the task is due.",
+            "last_updated_date_time": "Time of the most recent task update.",
+        },
+    },
+    "task_history": {
+        "description": "History records for each task, one for each update, such as a status, priority, or assignee change.",
+        "docs_url": "https://developer.buildium.com/#operation/ExternalApiTaskHistory_GetTaskHistories",
+        "columns": {
+            "_tasks_id": "Task that the history record belongs to.",
+            "id": "Identifier for this task history record.",
+            "task_status": "Task status after this update.",
+            "message": "Description of the task update.",
+            "assigned_to_user_id": "Staff user assigned to the task after this update.",
+        },
+    },
 }

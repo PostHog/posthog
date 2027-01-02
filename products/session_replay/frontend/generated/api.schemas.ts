@@ -7,69 +7,48 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
-/**
- * Read-only serializer for Integration info embedded in external references
- */
-export interface SessionRecordingExternalReferenceIntegrationApi {
-    readonly id: number
-    /** The provider of the integration, for example 'github'. */
-    readonly kind: string
-    readonly display_name: string
+export interface SessionRecordingExternalReferenceCreateApi {
+    /** The id of a Linear, GitHub, GitLab or Jira integration of this project. */
+    integration_id: number
+    /** The session id of the recording to link. */
+    session_recording_id: string
+    /** The issue to create, in the provider's shape: a title and a description or body, plus the repository (GitHub), team (Linear) or project_key (Jira). A timestamp in seconds links the issue to that moment of the recording. */
+    config: unknown
 }
 
 /**
- * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
+ * Provider details: the repository for GitHub, the project for Jira.
  */
 export type SessionRecordingExternalRefApiMetadata = { [key: string]: string }
 
 /**
- * Serializer for linking session recordings to external issue trackers.
- * Reuses error tracking's integration infrastructure
+ * Read-only serializer for Integration info embedded in external references
+ */
+export interface SessionRecordingExternalReferenceIntegrationApi {
+    /** The integration's id. */
+    readonly id: number
+    /** The provider of the integration, for example 'github'. */
+    readonly kind: string
+    /** The integration's name as shown in PostHog. */
+    readonly display_name: string
+}
+
+/**
+ * An issue in an external tracker that links to a session recording.
  */
 export interface SessionRecordingExternalRefApi {
+    /** The link's id. */
     readonly id: string
+    /** The issue tracker integration, or null when it was removed. */
     readonly integration: SessionRecordingExternalReferenceIntegrationApi | null
-    integration_id: number
-    config: unknown
-    session_recording_id: string
+    /** The issue's URL in the tracker. */
     readonly external_url: string
+    /** The issue's title. */
     readonly title: string
-    /** Get the external issue ID (e.g., POST-123) from the issue tracker */
+    /** The issue's id in the tracker, for example POST-123. */
     readonly issue_id: string
-    /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
+    /** Provider details: the repository for GitHub, the project for Jira. */
     readonly metadata: SessionRecordingExternalRefApiMetadata
-}
-
-export interface PaginatedSessionRecordingExternalRefListApi {
-    count: number
-    /** @nullable */
-    next?: string | null
-    /** @nullable */
-    previous?: string | null
-    results: SessionRecordingExternalRefApi[]
-}
-
-/**
- * Get provider-specific metadata (e.g. repository for GitHub, project for Jira)
- */
-export type PatchedSessionRecordingExternalRefApiMetadata = { [key: string]: string }
-
-/**
- * Serializer for linking session recordings to external issue trackers.
- * Reuses error tracking's integration infrastructure
- */
-export interface PatchedSessionRecordingExternalRefApi {
-    readonly id?: string
-    readonly integration?: SessionRecordingExternalReferenceIntegrationApi | null
-    integration_id?: number
-    config?: unknown
-    session_recording_id?: string
-    readonly external_url?: string
-    readonly title?: string
-    /** Get the external issue ID (e.g., POST-123) from the issue tracker */
-    readonly issue_id?: string
-    /** Get provider-specific metadata (e.g. repository for GitHub, project for Jira) */
-    readonly metadata?: PatchedSessionRecordingExternalRefApiMetadata
 }
 
 /**
@@ -488,17 +467,6 @@ export interface SessionRecordingBulkDeleteResponseApi {
     failed_ids: string[]
 }
 
-export type SessionRecordingExternalReferencesListParams = {
-    /**
-     * Number of results to return per page.
-     */
-    limit?: number
-    /**
-     * The initial index from which to return the results.
-     */
-    offset?: number
-}
-
 export type SessionRecordingPlaylistsListParams = {
     created_by?: number
     /**
@@ -515,6 +483,35 @@ export type SessionRecordingPlaylistsListParams = {
 
 export type SessionRecordingsListParams = {
     /**
+     * Action filters, as a list of action filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    actions?: string
+    /**
+     * Console log filters, as a list of log entry property filters. Send it JSON-encoded.
+     * @minLength 1
+     */
+    console_log_filters?: string
+    /**
+     * Only recordings that started at or after this time: an ISO 8601 timestamp or a relative offset like '-7d'. Defaults to '-3d'.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * Only recordings that started at or before this time: an ISO 8601 timestamp or a relative offset.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Event filters, as a list of event filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    events?: string
+    /**
+     * Leave out recordings from the project's internal and test users.
+     */
+    filter_test_accounts?: boolean
+    /**
      * Number of results to return per page.
      */
     limit?: number
@@ -522,6 +519,36 @@ export type SessionRecordingsListParams = {
      * The initial index from which to return the results.
      */
     offset?: number
+    /**
+     * How the filters combine: 'AND' (default) or 'OR'.
+     * @minLength 1
+     */
+    operand?: string
+    /**
+     * Field to sort by, such as 'start_time' (default), 'duration', 'active_seconds' or 'console_error_count'.
+     * @minLength 1
+     */
+    order?: string
+    /**
+     * 'DESC' (default) or 'ASC'.
+     * @minLength 1
+     */
+    order_direction?: string
+    /**
+     * Only recordings of this person.
+     * @minLength 1
+     */
+    person_uuid?: string
+    /**
+     * Property filters the recordings must match, as a list of property filter objects. Send it JSON-encoded.
+     * @minLength 1
+     */
+    properties?: string
+    /**
+     * Only these session IDs, as a list of strings. Send it JSON-encoded.
+     * @minLength 1
+     */
+    session_ids?: string
 }
 
 export type SessionRecordingsConsoleLogsRetrieveParams = {

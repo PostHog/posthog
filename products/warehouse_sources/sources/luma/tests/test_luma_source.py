@@ -47,24 +47,34 @@ class TestLumaSource:
 
     @parameterized.expand(
         [
-            ("calendar_key_rejected", 403, "Requires a Luma organization API key"),
-            ("calendar_key_bad_request", 400, "Requires a Luma organization API key"),
-            ("organization_key", 200, None),
-            ("transient_failure", 500, None),
+            (f"{endpoint}_{case}", endpoint, path, status, expected_reason_prefix)
+            for endpoint, path in [
+                ("calendars", "/v1/organizations/calendars/list"),
+                ("organization_events", "/v1/organizations/events/list"),
+            ]
+            for case, status, expected_reason_prefix in [
+                ("calendar_key_rejected", 403, "Requires a Luma organization API key"),
+                ("calendar_key_bad_request", 400, "Requires a Luma organization API key"),
+                ("organization_key", 200, None),
+                ("transient_failure", 500, None),
+            ]
         ]
     )
     def test_endpoint_permissions_probe_organization_endpoints(
-        self, _name: str, status: int, expected_reason_prefix: str | None
+        self, _name: str, endpoint: str, path: str, status: int, expected_reason_prefix: str | None
     ) -> None:
         with mock.patch(
             "products.warehouse_sources.sources.luma.source.check_access",
             return_value=(status, None),
         ) as mock_check:
-            permissions = self.source.get_endpoint_permissions(self.config, self.team_id, ["calendars", "events"])
+            permissions = self.source.get_endpoint_permissions(
+                self.config, self.team_id, [endpoint, "events", "calendar_coupons"]
+            )
 
-        mock_check.assert_called_once_with("luma-key", "/v1/organizations/calendars/list")
+        mock_check.assert_called_once_with("luma-key", path)
         assert permissions["events"] is None
-        reason = permissions["calendars"]
+        assert permissions["calendar_coupons"] is None
+        reason = permissions[endpoint]
         if expected_reason_prefix is None:
             assert reason is None
         else:

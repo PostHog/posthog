@@ -111,7 +111,7 @@ def clear_endpoint_materialization_cache(
 
 def _serving_state(endpoint: Endpoint, version: EndpointVersion, is_ready: bool) -> MaterializedServingState:
     saved_query = version.saved_query
-    if not is_ready or saved_query is None:
+    if not is_ready or saved_query is None or not saved_query.is_materialized:
         return MaterializedServingState.not_ready()
     return serving_state_for_version(
         version,
@@ -160,7 +160,12 @@ def _load_and_cache_materialization_state(
         return state
 
     saved_query = endpoint_version.saved_query
-    if not endpoint_version.is_materialized or saved_query is None or saved_query.table_id is None:
+    if (
+        not endpoint_version.is_materialized
+        or saved_query is None
+        or not saved_query.is_materialized
+        or saved_query.table_id is None
+    ):
         state = MaterializedServingState.not_ready()
     else:
         # Same test the execution service applies: a live table plus a completed run. A

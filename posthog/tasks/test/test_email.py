@@ -1,3 +1,4 @@
+import re
 import html
 import uuid
 import hashlib
@@ -20,8 +21,9 @@ from parameterized import parameterized
 
 from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
+from posthog.helpers.email_utils import sanitize_email_string
 from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
-from posthog.models import Comment, Organization, Team, User
+from posthog.models import Comment, Organization, PersonalAPIKey, Team, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.messaging import MessagingRecord, get_email_hashes
 from posthog.models.organization import OrganizationMembership
@@ -50,6 +52,7 @@ from posthog.tasks.email import (
     send_member_join,
     send_new_ticket_notification,
     send_password_reset,
+    send_personal_api_key_exposed,
     send_personal_api_keys_changed_by_org_admin,
     send_posthog_ai_access_request,
     send_project_secret_api_key_exposed,
@@ -2369,6 +2372,92 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         send_posthog_ai_access_request(organization_id=str(org.id), requesting_user_id=owner.id)
 
         assert len(mocked_email_messages) == 0
+
+    @parameterized.expand(
+        [
+            (
+                "default_text",
+                "phx_...abcd",
+                {},
+                "Your personal API key Leaked key with value phx_...abcd was publicly exposed. Found in a repo.",
+                "personal_api_key_exposed",
+                True,
+            ),
+            (
+                "custom_text",
+                "phx_...abcd",
+                {"exposure_text": "was used by someone else."},
+                "Your personal API key Leaked key with value phx_...abcd was used by someone else. Found in a repo.",
+                "personal_api_key_rolled",
+                False,
+            ),
+            (
+                "no_mask",
+                None,
+                {},
+                "Your personal API key Leaked key was publicly exposed. Found in a repo.",
+                "personal_api_key_exposed",
+                True,
+            ),
+            (
+                "custom_text_no_mask",
+                None,
+                {"exposure_text": "was used by someone else."},
+                "Your personal API key Leaked key was used by someone else. Found in a repo.",
+                "personal_api_key_rolled",
+                False,
+            ),
+        ]
+    )
+    def test_send_personal_api_key_exposed(
+        self,
+        MockEmailMessage: MagicMock,
+        _name: str,
+        old_mask_value: str | None,
+        kwargs: dict[str, str],
+        expected_sentence: str,
+        expected_template_name: str,
+        expected_use_http: bool,
+    ) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+        key = PersonalAPIKey.objects.create(user=self.user, label="Leaked key", secure_value="sha256$abc")
+
+        send_personal_api_key_exposed(self.user.id, key.id, old_mask_value, "Found in a repo.", **kwargs)
+
+        assert len(mocked_email_messages) == 1
+        message = mocked_email_messages[0]
+        assert message.send.call_count == 1
+        assert [dest["raw_email"] for dest in message.to] == [self.user.email]
+        body_text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", message.html_body)).split())
+        assert expected_sentence in body_text
+        assert message.properties["exposure_text"] == kwargs.get("exposure_text", "was publicly exposed.")
+        # Workflows renders the template it holds and ignores the text, so only the default text may go that way.
+        assert (message.template_name, message.use_http) == (expected_template_name, expected_use_http)
+
+    @parameterized.expand(
+        [("default_text", {}), ("custom_text", {"exposure_text": "was found in a file on files.example.com."})]
+    )
+    def test_personal_api_key_exposed_email_does_not_link_url_shaped_text(
+        self, MockEmailMessage: MagicMock, _name: str, kwargs: dict[str, str]
+    ) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+        label = "Visit evil.example.com"
+        more_info = "It was listed at https://paste.example.com/abc."
+        key = PersonalAPIKey.objects.create(user=self.user, label=label, secure_value="sha256$abc")
+
+        send_personal_api_key_exposed(self.user.id, key.id, None, more_info, **kwargs)
+
+        message = mocked_email_messages[0]
+        body_text = html.unescape(re.sub(r"<[^>]+>", " ", message.html_body))
+        for linkable in ("evil.example.com", "https://paste.example.com", "files.example.com"):
+            assert linkable not in body_text
+        assert "evil.\u200bexample.\u200bcom" in body_text
+        assert "paste.\u200bexample.\u200bcom" in body_text
+        # The Workflows path sanitizes the properties itself, and must get the same values as before.
+        assert message.properties["label"] == sanitize_email_string(label)
+        assert message.properties["more_info"] == sanitize_email_string(more_info)
+        exposure_text = kwargs.get("exposure_text", "was publicly exposed.")
+        assert message.properties["exposure_text"] == sanitize_email_string(exposure_text)
 
     def test_send_project_secret_api_key_exposed(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)

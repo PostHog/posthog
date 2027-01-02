@@ -758,6 +758,19 @@ export const WebAnalyticsAchievementsRecordInteractionBody = /* @__PURE__ */ zod
 })
 
 /**
+ * Idempotently records that the requesting user opened Web analytics today (team-local date) and, unless recompute_achievements is false, refreshes the user's per-user achievement tracks. Intended to be called once per session.
+ * @summary Record a Web analytics visit
+ */
+export const webAnalyticsAchievementsRecordVisitBodyRecomputeAchievementsDefault = true
+
+export const WebAnalyticsAchievementsRecordVisitBody = /* @__PURE__ */ zod.object({
+    recompute_achievements: zod
+        .boolean()
+        .default(webAnalyticsAchievementsRecordVisitBodyRecomputeAchievementsDefault)
+        .describe("Whether to refresh the user's achievement tracks after recording the visit. Defaults to true."),
+})
+
+/**
  * Add one bot rule to the project. A rule combines one or more single-property conditions with AND or OR. A pattern is rejected if it cannot run, because a broken rule would break every query that classifies traffic for the project.
  * @summary Create a custom bot rule
  */

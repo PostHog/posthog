@@ -1,6 +1,8 @@
 from typing import Any, cast
 
 from rest_framework import mixins, serializers, viewsets
+from rest_framework.permissions import SAFE_METHODS
+from rest_framework.request import Request
 
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -10,6 +12,7 @@ from products.data_modeling.backend.facade.models import Edge, NodeType
 from products.data_modeling.backend.presentation.views.metric_visibility import (
     DELETE_DENIED,
     EDIT_DENIED,
+    READ_DENIED,
     MetricNodeVisibilityMixin,
 )
 
@@ -86,14 +89,21 @@ class EdgeViewSet(
     def get_serializer_class(self) -> type[serializers.Serializer]:
         return EdgeSummarySerializer if self.action == "list" else EdgeSerializer
 
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        if request.method in SAFE_METHODS:
+            self._require_warehouse_access(level="viewer", message=READ_DENIED)
+        elif request.method == "DELETE":
+            self._require_warehouse_access(level="editor", message=DELETE_DENIED)
+        else:
+            self._require_warehouse_access(level="editor", message=EDIT_DENIED)
+
     def perform_update(self, serializer: serializers.BaseSerializer) -> None:
-        self._require_warehouse_access(level="editor", message=EDIT_DENIED)
         edge = cast(Edge, serializer.instance)
         self._require_view_edit_access(edge.source.saved_query, edge.target.saved_query)
         serializer.save()
 
     def perform_destroy(self, instance: Edge) -> None:
-        self._require_warehouse_access(level="editor", message=DELETE_DENIED)
         self._require_view_edit_access(instance.source.saved_query, instance.target.saved_query)
         if instance.target.belongs_to_managed_viewset:
             raise serializers.ValidationError("Edges into views PostHog manages cannot be deleted.")

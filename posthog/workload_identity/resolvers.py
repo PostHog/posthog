@@ -116,7 +116,7 @@ def _public(repository: str, deadline: float) -> ResolvedWorkloadSubject:
     try:
         response = github_request(
             "GET",
-            f"https://api.github.com/repos/{repository}",
+            f"/repos/{repository}",
             source=EGRESS_SOURCE,
             headers=headers,
             priority=Priority.NORMAL,

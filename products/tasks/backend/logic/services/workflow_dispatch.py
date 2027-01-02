@@ -31,6 +31,7 @@ from products.tasks.backend.task_run_sync import sync_task_statuses_on_commit
 from products.tasks.backend.temporal.process_task.workflow import PendingFollowup
 
 DISPATCH_PAYLOAD_VERSION = 1
+SCHEDULED_ARTIFACT_PREPARATION_GRACE = timedelta(minutes=5)
 
 
 @frozen
@@ -173,6 +174,8 @@ def _prepare_scheduled_dispatch(
     existing_dispatch: tuple[str, str] | None,
     now: datetime,
 ) -> TaskWorkflowDispatch | None:
+    if "pending_artifact_retention" in task_run.state:
+        raise ValueError("Scheduled attachment preparation did not finish")
     options = _scheduled_dispatch_options(task_run)
     if options is None:
         raise ValueError("Invalid scheduled dispatch options")
@@ -220,6 +223,10 @@ def materialize_due_scheduled_task_runs(batch_size: int) -> int:
                 status=TaskRun.Status.NOT_STARTED,
                 environment=TaskRun.Environment.CLOUD,
                 scheduled_at__lte=now,
+            )
+            .filter(
+                ~Q(state__has_key="pending_artifact_retention")
+                | Q(created_at__lte=now - SCHEDULED_ARTIFACT_PREPARATION_GRACE)
             )
             .select_related("team", "task")
             .only(

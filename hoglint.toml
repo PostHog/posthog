@@ -82,14 +82,16 @@ oracles              = ["registry", "migration-loader"]
 # Functions that install a callback into another package: a call or decorator naming one is an
 # `installs` edge. Exact names; add a new hook here. `callables` names the arguments that hand the
 # hook a callable (keyword and position); Hoglint watches the module that defines it and what its
-# body imports. The other arguments are data.
+# body imports. `app_label` and `model_name` name the arguments of a hook that takes a model by its
+# Django label, so the call registers that model like a model class argument does. The other
+# arguments are data.
 hooks = [
   { name = "ee.hogai.artifacts.handlers.base.register_handler", callables = ["handler_class", 0] },
   { name = "posthog.admin.console.registry.console.register_moved_action", callables = ["resolver", 3] },
   { name = "posthog.admin.console.registry.console.register_moved_page", callables = [] },
   { name = "posthog.admin.inline_registry.register_admin_inline", callables = ["inline_cls", 1] },
   { name = "posthog.admin.register_all_admin", callables = [] },
-  { name = "posthog.api.file_system.deletion.register_file_system_type", callables = ["queryset_modifier", 6] },
+  { name = "posthog.api.file_system.deletion.register_file_system_type", callables = ["queryset_modifier", 6], app_label = ["app_label", 1], model_name = ["model_name", 2] },
   { name = "posthog.api.file_system.deletion.register_post_delete_hook", callables = ["hook", 1] },
   { name = "posthog.api.file_system.deletion.register_post_restore_hook", callables = ["hook", 1] },
   { name = "posthog.api.file_system.deletion.register_pre_delete_hook", callables = ["hook", 1] },
@@ -232,6 +234,14 @@ lifecycle = "on-demand"
 loader    = "posthog.products.load_product_modules"
 module    = "products/{product}/backend/facade/today_highlights.py"
 attribute = "HIGHLIGHT_SOURCES"
+lifecycle = "on-demand"
+
+# The dashboards run_widgets action reads each product's rate limits on its own widget types when it
+# first runs a widget.
+[registries.widget_rate_limits]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/widget_rate_limits.py"
+attribute = "WIDGET_RATE_LIMITS"
 lifecycle = "on-demand"
 
 [registries.data_catalog_digest]

@@ -85,6 +85,7 @@ from products.signals.backend.facade.source_scouts import (
     SOURCE_TEMPLATE_HASH_METADATA_KEY,
     SOURCE_TEMPLATE_METADATA_KEY,
 )
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.hybrid_search import (
     SearchMode as SearchMode,
     SemanticSearchUnavailable as SemanticSearchUnavailable,
@@ -148,6 +149,7 @@ from products.signals.backend.scout_harness.workflow_runs import (
     # rule, the workflow cooldown, single-flight, dispatch) happens here.
     start_workflow_scout_run as start_workflow_scout_run,
 )
+from products.signals.backend.scout_skill_variant_access import skill_variant_for_run
 from products.signals.backend.signal_metadata import SourceSliceSignalStats, fetch_signal_stats_for_source_slice
 from products.signals.backend.spend import complete_signal_pipeline, finalized_signal_ids, signal_id_for
 from products.signals.backend.spend_billing import system_source_exempt
@@ -372,6 +374,58 @@ def get_scout_trial_skill_override(*, team_id: int, task_id: uuid.UUID, token_id
     if launch.skill_name != run.skill_name or launch.skill_version != run.skill_version:
         return None
     return ScoutTrialSkill(name=launch.skill_name, version=launch.skill_version, body=launch.skill_body)
+
+
+@frozen
+class ScoutSkillVariantFile:
+    path: str
+    content: str = dataclasses.field(repr=False)
+    sha256: str
+    size: int
+    line_count: int
+    char_count: int
+
+
+@frozen
+class ScoutRunSkillVariant:
+    name: str
+    version: int
+    # None keeps the stored body.
+    body: str | None = dataclasses.field(repr=False)
+    # Each file replaces the stored file at its path, or adds a file the stored row does not have.
+    files: tuple[ScoutSkillVariantFile, ...] = dataclasses.field(repr=False)
+
+    def file_content(self, path: str) -> str | None:
+        return next((file.content for file in self.files if file.path == path), None)
+
+
+def get_scout_run_skill_variant(
+    *, team_id: int, task_id: uuid.UUID, token_id: uuid.UUID, skill_name: str
+) -> ScoutRunSkillVariant | None:
+    """The skill body experiment text a scout run's sandbox token reads for `skill_name`, or None.
+
+    None means the caller serves the stored row. Serve a variant only on the row at its `version`.
+    """
+    run_variant = skill_variant_for_run(team_id=team_id, task_id=task_id, token_id=token_id, skill_name=skill_name)
+    if run_variant is None:
+        return None
+    variant = run_variant.variant
+    return ScoutRunSkillVariant(
+        name=variant.skill_name,
+        version=run_variant.skill_version,
+        body=variant.body,
+        files=tuple(
+            ScoutSkillVariantFile(
+                path=file.path,
+                content=file.content,
+                sha256=file.sha256,
+                size=file.size,
+                line_count=file.line_count,
+                char_count=file.char_count,
+            )
+            for file in variant.files
+        ),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1060,6 +1114,7 @@ async def emit_signal(
     sync_with_source: bool = False,
     source_match_signal_id: str | None = None,
     source_match_report_id: str | None = None,
+    observed_at: datetime | None = None,
 ) -> bool:
     """
     Emit a signal for grouping and potential report generation, fire-and-forget.
@@ -1133,7 +1188,14 @@ async def emit_signal(
     is_enabled = await database_sync_to_async(SignalSourceConfig.is_source_enabled, thread_sensitive=False)(
         team.id, source_product, source_type
     )
-    if not is_enabled:
+    if observed_at is not None and timezone.is_naive(observed_at):
+        observed_at = observed_at.replace(tzinfo=UTC)
+    stale_before_activation = False
+    if is_enabled and observed_at is not None and observed_at <= timezone.now() - SIGNAL_BACKLOG_WINDOW:
+        from products.signals.backend.github_disconnect import predates_signal_activation  # noqa: PLC0415
+
+        stale_before_activation = await database_sync_to_async(predates_signal_activation)(team, observed_at)
+    if not is_enabled or stale_before_activation:
         if signal_id:
             await database_sync_to_async(complete_signal_pipeline)(
                 team_id=team.id, signal_id=signal_id, billing_exempt=system_source_exempt(source_product)
@@ -1247,6 +1309,7 @@ async def emit_signal(
         sync_with_source=sync_with_source,
         source_match_signal_id=source_match_signal_id,
         source_match_report_id=source_match_report_id,
+        observed_at=(observed_at or timezone.now()).isoformat(),
     )
 
     # Ensure the buffer workflow is running (idempotent)

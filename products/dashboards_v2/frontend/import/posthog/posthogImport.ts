@@ -4,16 +4,20 @@ import {
     type GridTab,
     type SavedFilter,
     type Tile,
+    columnWidthPx,
+    spanPx,
 } from '../../dashboard/document/dashboardTypes'
 import { timeFilter } from '../../filters/time/timeFilterSpec'
 import type { TimeRange } from '../../filters/time/timeRangeSchema'
 import {
     VARIABLE_FILTER_TYPE,
     type VariableFilterConfig,
+    refersTo,
     variableNameProblem,
 } from '../../filters/variable/variableFilterSpec'
 import type { ChartConfig } from '../../panels/chart/chartSpec'
 import type { SavedPanel } from '../../panels/core/panelSchema'
+import { markdownSpec } from '../../panels/markdown/markdownSpec'
 import { MAX_QUERY_TEXT } from '../../query/querySchema'
 import {
     type ImportResult,
@@ -59,10 +63,10 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
     Metric: { type: 'metric' },
     ActionsTable: { type: 'table' },
     ActionsPie: { type: 'pie' },
-    ActionsDonut: { type: 'pie' },
+    ActionsDonut: { type: 'donut' },
     ActionsProportionBar: { type: 'proportion' },
     TwoDimensionalHeatmap: { type: 'heatmap' },
-    CalendarHeatmap: { type: 'heatmap' },
+    CalendarHeatmap: { type: 'calendar-heatmap' },
     BoxPlot: { type: 'box-plot' },
     SlopeGraph: { type: 'slope' },
     ScatterPlot: { type: 'scatter' },
@@ -71,7 +75,6 @@ const VIZ_BY_DISPLAY: Record<string, ChartConfig['viz']> = {
 // The query batch endpoint has no frames for a trends query drawn these ways, so the chart could only show an error.
 const UNFRAMED_TRENDS_DISPLAYS: Record<string, string> = {
     TwoDimensionalHeatmap: 'heatmaps of trends',
-    CalendarHeatmap: 'calendar heatmaps',
     BoxPlot: 'box plots of trends',
     SlopeGraph: 'slope graphs of trends',
     ScatterPlot: 'scatter plots of trends',
@@ -188,47 +191,194 @@ function chartViz(query: Json): { viz: ChartConfig['viz']; lossy?: string } {
     return { viz: { type: 'table' }, lossy: shownAs(`chart for ${inline(source?.kind)}`, 'a table') }
 }
 
-function markdownPanel(body: string): SavedPanel {
-    const heading = LEADING_HEADING.exec(body)
-    const rest = heading ? body.slice(heading[0].length) : ''
-    const title = heading ? heading[1].replace(/[ \t#]+$/, '') : ''
-    if (title && rest.trim()) {
-        return { type: 'markdown', title, config: { text: rest }, appearance: TEXT_APPEARANCE }
-    }
-    return { type: 'markdown', config: { text: body }, appearance: TEXT_APPEARANCE }
+// A text tile has no header, so a leading heading stays in the text, where it renders as a heading block.
+function markdownPanel(text: string): SavedPanel {
+    return { type: 'markdown', config: { text }, appearance: TEXT_APPEARANCE }
 }
 
+function headingTitle(body: string): string {
+    const heading = LEADING_HEADING.exec(body)
+    return heading ? heading[1].replace(/[\s#]+$/, '') : ''
+}
+
+// Estimates of what a text tile draws, from `MarkdownPanel.css` and the small card's padding. Update them when that
+// CSS changes. A tile is sized for a board this wide.
+const TEXT_BOARD_PX = 1280
+const TEXT_PADDING_PX = 24
+const TEXT_LINE_PX = 20
+const TEXT_CHAR_PX = 7
+const TEXT_BLOCK_GAP_PX = 7
+const HEADING_SCALE: Record<number, number> = { 1: 1.5, 2: 1.25, 3: 1.1 }
+
+function textRows(text: string, columns: number): number {
+    const widthPx = spanPx(columns, columnWidthPx(TEXT_BOARD_PX, GRID.columns)) - TEXT_PADDING_PX
+    let px = TEXT_PADDING_PX
+    let blocks = 0
+    for (const line of text.split('\n')) {
+        if (!line.trim()) {
+            continue
+        }
+        const level = /^\s*(#{1,6})[ \t]/.exec(line)?.[1].length ?? 0
+        const scale = HEADING_SCALE[level] ?? 1
+        const chars = Math.max(1, Math.floor(widthPx / (TEXT_CHAR_PX * scale)))
+        px += Math.ceil(line.trim().length / chars) * TEXT_LINE_PX * scale
+        blocks++
+    }
+    px += Math.max(0, blocks - 1) * TEXT_BLOCK_GAP_PX
+    return Math.max(markdownSpec.size.minH ?? 1, Math.ceil((px + GRID.gapPx) / V2_ROW_PX))
+}
+
+/** A SQL variable's saved definition, as the `insight_variables` API returns it. */
+export interface SqlVariableDefinition {
+    id: string
+    name: string
+    code_name?: string | null
+    type: 'String' | 'Number' | 'Boolean' | 'List' | 'Date'
+    default_value?: unknown
+    values?: unknown
+    is_multi?: boolean
+    values_query?: string | null
+    values_query_connection_id?: string | null
+}
+
+/** A variable as a v1 dashboard or a tile's query saves it. `isNull` binds no value. */
+type SavedVariable = { variableId?: unknown; code_name?: unknown; value?: unknown; isNull?: unknown }
+
+/** `set` is the dashboard's own entry for the variable, and `saved` the entries of the tiles that name it. */
+type UsedVariable = { id: string; name: string; set?: SavedVariable; saved: SavedVariable[] }
+
+function savedVariables(variables: unknown): { id: string; name: string; variable: SavedVariable }[] {
+    if (!variables || typeof variables !== 'object') {
+        return []
+    }
+    return Object.entries<SavedVariable | null>(variables as Record<string, SavedVariable | null>)
+        .map(([key, variable]) => ({
+            id: String(variable?.variableId ?? key),
+            name: String(variable?.code_name ?? ''),
+            variable: variable ?? {},
+        }))
+        .filter(({ name }) => name)
+}
+
+/** The SQL variables the dashboard sets or a tile's query names, as v1 lists them above the dashboard. */
+function usedVariables(root: Json): UsedVariable[] {
+    const used = new Map<string, UsedVariable>()
+    const entry = (id: string, name: string): UsedVariable => {
+        const found = used.get(id) ?? { id, name, saved: [] }
+        used.set(id, found)
+        return found
+    }
+    for (const { id, name, variable } of savedVariables(root.variables)) {
+        entry(id, name).set = variable
+    }
+    for (const tile of root.tiles) {
+        const query = tile?.insight?.query
+        const node = insightSource(query)
+        // A tile kept as a note shows none of its values, so its saved picks stay out of the board's defaults.
+        if (typeof node?.query !== 'string' || unsupportedQuery(query, displayOf(query))) {
+            continue
+        }
+        for (const { id, name, variable } of savedVariables(node.variables)) {
+            if (refersTo(node.query, name)) {
+                entry(id, name).saved.push(variable)
+            }
+        }
+    }
+    return [...used.values()]
+}
+
+/** Saved values as the text a board filter holds, or undefined for none. A list option can be `{ value, label }`. */
+function texts(raw: unknown): string[] | undefined {
+    if (raw === undefined || raw === null) {
+        return undefined
+    }
+    return (Array.isArray(raw) ? raw : [raw]).map((item: Json) =>
+        String(item && typeof item === 'object' ? (item.value ?? item.label) : item)
+    )
+}
+
+/** What a dashboard's or a tile's entry binds, or undefined when it leaves the variable to its default. */
+function savedValues(entry: SavedVariable): string[] | undefined {
+    return entry.isNull ? [] : texts(entry.value)
+}
+
+/** The value a variable starts with: the dashboard's, or else the one its tiles were saved with, or else its default. */
+function startingValues({ set, saved }: UsedVariable, definition: SqlVariableDefinition | undefined): string[] {
+    // An empty default means none, where an empty text a dashboard or a tile saved is a value.
+    const defaults = (texts(definition?.default_value) ?? []).filter(Boolean)
+    if (set && ('value' in set || set.isNull)) {
+        return savedValues(set) ?? defaults
+    }
+    const perTile = saved.map((entry) => savedValues(entry) ?? defaults)
+    // Tiles saved with different values each keep their own until a viewer picks one, as they do on the v1 dashboard.
+    const tilesDisagree = new Set(perTile.map((values) => JSON.stringify(values))).size > 1
+    if (tilesDisagree) {
+        return []
+    }
+    return perTile[0] ?? defaults
+}
+
+function variableSource(
+    definition: SqlVariableDefinition | undefined,
+    values: string[]
+): Partial<VariableFilterConfig> {
+    if (definition?.type === 'Boolean') {
+        return { source: 'custom', options: ['true', 'false'], valueType: 'boolean' }
+    }
+    if (definition?.type === 'Number') {
+        return { valueType: 'number' }
+    }
+    if (definition?.type !== 'List') {
+        return {}
+    }
+    // The board runs an options query against PostHog, so one on a warehouse connection keeps its fixed list.
+    if (definition.values_query && !definition.values_query_connection_id) {
+        return { source: 'query', query: definition.values_query }
+    }
+    // A value saved before the list was edited stays an option, so a viewer can pick it again.
+    const options = [...new Set([...(texts(definition.values) ?? []), ...values])].filter(Boolean)
+    return options.length > 0 ? { source: 'custom', options } : {}
+}
+
+// TODO(2026-12-07): a converted SQL tile still declares its variables by ID, so it needs the project's stored SQL
+// variables when it runs. Rewrite these tiles to name `{variables.x}` alone, so a board runs without them.
 function variableFilters(
-    variables: Json,
+    root: Json,
+    definitions: SqlVariableDefinition[],
     report: ReturnType<typeof reportBuilder>
 ): { filters: SavedFilter[]; imported: ImportedVariable[] } {
     const filters: SavedFilter[] = []
     const imported: ImportedVariable[] = []
-    for (const variable of Object.values<Json>(variables && typeof variables === 'object' ? variables : {})) {
-        const name = String(variable?.code_name ?? '')
-        if (!name) {
-            continue
+    const byId = new Map(definitions.map((definition) => [definition.id, definition]))
+    const byCodeName = new Map(definitions.map((definition) => [definition.code_name, definition]))
+    for (const variable of usedVariables(root)) {
+        const { id, name, set } = variable
+        const definition = byId.get(id) ?? byCodeName.get(name)
+        // An empty text can't be a number, so a Number variable saved empty starts with no value.
+        const values = startingValues(variable, definition).filter((value) => value || definition?.type !== 'Number')
+        if (set?.isNull) {
+            report.note(
+                `The SQL variable ${inline(name)} was set to no value, which a board filter can't hold, so each chart uses its own saved value.`
+            )
         }
-        const raw = variable.isNull ? undefined : variable.value
-        let values: string[] = []
-        if (Array.isArray(raw)) {
-            values = raw.map(String)
-        } else if (raw !== undefined && raw !== null) {
-            values = [String(raw)]
-        }
-        // Board variables hold text, and HogQL would bind a number or boolean sent as text as a string.
-        const typed = [raw].flat().some((value) => typeof value === 'number' || typeof value === 'boolean')
-        const problem = typed ? 'typed' : variableNameProblem(name, filters)
+        const problem = variableNameProblem(name, filters)
         if (problem) {
             report.note(`The SQL variable ${inline(name)} couldn't become a filter, so queries use its saved value.`)
         } else {
+            const multi = values.length > 1 || (definition?.type === 'List' && definition.is_multi)
             const config: VariableFilterConfig = {
                 name,
                 source: 'textbox',
-                ...(values.length > 1 ? { multi: true } : {}),
+                ...variableSource(definition, values),
+                ...(multi ? { multi: true } : {}),
                 ...(values.length > 0 ? { default: { values } } : {}),
             }
-            filters.push({ id: `variable-${name}`, type: VARIABLE_FILTER_TYPE, label: name, config })
+            filters.push({
+                id: `variable-${name}`,
+                type: VARIABLE_FILTER_TYPE,
+                label: definition?.name || name,
+                config,
+            })
         }
         imported.push({
             name,
@@ -269,6 +419,8 @@ interface ConvertedTile {
     from: string
     status: TileStatus
     reasons: string[]
+    /** The Markdown of a text tile, which sizes it. */
+    text?: string
 }
 
 function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): ConvertedTile {
@@ -277,6 +429,7 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
     let panel: Tile['panel']
     let title = ''
     let from = 'unknown'
+    let text: string | undefined
 
     if (tile.insight) {
         const insight = tile.insight
@@ -312,10 +465,10 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         }
     } else if (tile.text) {
         from = 'text'
-        const body = String(tile.text.body ?? '')
-        panel = markdownPanel(body)
-        title = panel.title ?? ''
-        if (body.includes('![')) {
+        text = String(tile.text.body ?? '').replace(/\r\n?/g, '\n')
+        panel = markdownPanel(text)
+        title = headingTitle(text)
+        if (text.includes('![')) {
             status = 'partial'
             reasons.push("Images in text cards may not show on boards. Check the tile's text.")
         }
@@ -325,12 +478,8 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         const label = String(tile.button_tile.text || url).replace(/\s+/g, ' ')
         title = label
         if (SAFE_URL.test(url)) {
-            const text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
-            panel = {
-                type: 'markdown',
-                config: { text },
-                appearance: TEXT_APPEARANCE,
-            }
+            text = `[${label.replace(/([\\[\]<>])/g, '\\$1')}](<${url.replace(/>/g, '%3E').replace(/\\/g, '%5C')}>)`
+            panel = markdownPanel(text)
         } else {
             status = 'unsupported'
             reasons.push("Its link isn't a web address or a PostHog path, so it isn't kept as a link.")
@@ -345,14 +494,14 @@ function convertTile(tile: Json, report: ReturnType<typeof reportBuilder>): Conv
         panel = notePanel(title, `**Not supported yet:** the \`${inline(widgetType)}\` widget`, [])
     }
 
-    return { panel, title, from, status, reasons }
+    return { panel, title, from, status, reasons, text }
 }
 
 /**
  * A PostHog dashboard, as the dashboards API returns it, as a board. Each insight becomes a chart running the insight's
  * query inline, so later edits to the insight don't reach the board. Text cards and buttons become markdown.
  */
-export function importPostHog(input: unknown): ImportResult {
+export function importPostHog(input: unknown, sqlVariables: SqlVariableDefinition[]): ImportResult {
     const root = input as Json
     if (!root || typeof root !== 'object' || !Array.isArray(root.tiles)) {
         throw new Error("This isn't a PostHog dashboard.")
@@ -374,6 +523,7 @@ export function importPostHog(input: unknown): ImportResult {
         place: V1Place
         id: string
         panel: Tile['panel']
+        text?: string
     }
     const groups = new Map<string | null, Converted[]>()
 
@@ -383,11 +533,11 @@ export function importPostHog(input: unknown): ImportResult {
             place = { x: 0, y: bottom, ...DEFAULT_SIZE }
             bottom += DEFAULT_SIZE.h
         }
-        const { panel, title, from, status, reasons } = convertTile(tile, report)
+        const { panel, title, from, status, reasons, text } = convertTile(tile, report)
         const id = nextId(title || from)
         report.tile({ tileId: id, title, from, status, reasons })
         const key = typeof tile.group_key === 'string' && tile.group_key ? tile.group_key : null
-        groups.set(key, [...(groups.get(key) ?? []), { place, id, panel }])
+        groups.set(key, [...(groups.get(key) ?? []), { place, id, panel, text }])
     }
 
     const groupMeta: Json = root.customization?.groups ?? {}
@@ -395,8 +545,15 @@ export function importPostHog(input: unknown): ImportResult {
         const title = groupMeta?.[key]?.title
         return typeof title === 'string' && title ? title : `Group ${index}`
     }
+    // v1 cards are often far taller than their text. A card is never made taller than on v1, where it scrolled.
     const tilesAt = (items: Converted[], top: number): Tile[] =>
-        items.map((item) => importedTile(item.id, boardPlace(item.place, top), item.panel))
+        items.map((item) => {
+            const place = boardPlace(item.place, top)
+            if (item.text !== undefined) {
+                place.h = Math.min(place.h, textRows(item.text, place.w))
+            }
+            return importedTile(item.id, place, item.panel)
+        })
     const topOf = (items: Converted[]): number => Math.min(...items.map((item) => item.place.y))
 
     // v1 shows ungrouped tiles after every group.
@@ -431,7 +588,7 @@ export function importPostHog(input: unknown): ImportResult {
         tabs.push({ id: tabId('Overview'), title: 'Overview', tiles })
     }
 
-    const { filters: variables, imported } = variableFilters(root.variables, report)
+    const { filters: variables, imported } = variableFilters(root, sqlVariables, report)
     report.report.variables = imported
     const leftOut = Object.keys(filters)
         .filter((key) => !DATE_KEYS.has(key) && hasValue(filters[key]))

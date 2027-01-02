@@ -54,7 +54,11 @@ from products.data_modeling.backend.facade.api import (
     watched_node_ids,
     write_node_description,
 )
-from products.data_modeling.backend.facade.contracts import NodeDescription, NodeDescriptionTarget
+from products.data_modeling.backend.facade.contracts import (
+    ENDPOINT_VIEW_REFUSAL,
+    NodeDescription,
+    NodeDescriptionTarget,
+)
 from products.data_modeling.backend.facade.models import (
     SAVED_QUERY_NODE_TYPES,
     DataModelingJob,
@@ -69,6 +73,7 @@ from products.data_modeling.backend.presentation.views.edge import EdgeSerialize
 from products.data_modeling.backend.presentation.views.metric_visibility import (
     DELETE_DENIED,
     EDIT_DENIED,
+    READ_DENIED,
     TABLE_EDIT_DENIED,
     MetricNodeVisibilityMixin,
 )
@@ -246,7 +251,7 @@ class NodeSerializer(serializers.ModelSerializer):
         write_only=True,
         required=False,
         help_text="How often this view refreshes. 'never' clears the cadence, and with it the pin. "
-        "Read the stored cadence back from `sync_interval`. Only views and endpoints the team owns accept it.",
+        "Read the stored cadence back from `sync_interval`. Only views the team owns accept it. An endpoint sets its own cadence.",
     )
     pinned = DeclaredPinField(
         required=False,
@@ -460,6 +465,8 @@ class NodeSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Nodes of views PostHog manages cannot be modified.")
         if self.instance is not None and self.instance.type == NodeType.METRIC:
             raise serializers.ValidationError("Metric nodes are maintained by the data catalog.")
+        if self.writes_cadence(attrs) and self.instance is not None and self.instance.belongs_to_endpoint:
+            raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
         if self.writes_cadence(attrs) and (self.instance is None or self.instance.saved_query_id is None):
             raise serializers.ValidationError("Only views and endpoints have a cadence to set.")
         if (
@@ -562,11 +569,6 @@ def _log_cadence_change(
 
 class NodePagination(BoundedPageNumberPagination):
     page_size = 1000
-
-
-# Nodes expose warehouse view/table names, types, edges, and the error that suspended a
-# materialization, so reading them needs the same warehouse access as reading the views themselves.
-_READ_DENIED = "Reading data models requires data warehouse read access."
 
 
 # TODO: consolidate graph traversal logic. similar implementations exist in:
@@ -730,7 +732,7 @@ class NodeViewSet(
     @action(methods=["GET"], detail=True)
     def frequency_bounds(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         """The cadences this view could refresh at, and what pinning it to each one would delay downstream."""
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         node = self.get_object()
         resolved = saved_query_target_bounds(self.team_id, node.saved_query_id) if node.saved_query_id else None
         if resolved is None:
@@ -774,6 +776,8 @@ class NodeViewSet(
             raise serializers.ValidationError("A view PostHog manages reads from this node, so it can't be deleted.")
         if instance.type == NodeType.METRIC:
             raise serializers.ValidationError("Metric nodes are deleted by deleting their metric.")
+        if instance.belongs_to_endpoint:
+            raise serializers.ValidationError(ENDPOINT_VIEW_REFUSAL)
         delete_node(instance.team_id, instance.pk)
 
     def safely_get_object(self, queryset: models.QuerySet) -> Node:
@@ -817,11 +821,11 @@ class NodeViewSet(
         ]
     )
     def retrieve(self, request, *args, **kwargs):
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         return super().retrieve(request, *args, **kwargs)
 
     def list(self, request, *args, **kwargs):
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
 
         queryset = self.filter_queryset(self.get_queryset())
         page = self.paginate_queryset(queryset)
@@ -980,7 +984,7 @@ class NodeViewSet(
         """How many of the models the list shows have failed their last run or are suspended."""
         count = failing_model_count(self.team, self.user_access_control)
         if count is None:
-            raise PermissionDenied(_READ_DENIED)
+            raise PermissionDenied(READ_DENIED)
         return response.Response(NodeAttentionCountSerializer({"count": count}).data)
 
     @extend_schema(
@@ -1051,7 +1055,7 @@ class NodeViewSet(
     @action(methods=["POST"], detail=True)
     def watch(self, req: request.Request, *args, **kwargs) -> response.Response:
         """Get failure notifications for this node. Watching a node you already watch changes nothing."""
-        self._require_warehouse_access(level="viewer", message=_READ_DENIED)
+        self._require_warehouse_access(level="viewer", message=READ_DENIED)
         node = self.get_object()
         self._require_node_read_access(node)
         return self._set_node_watching(node, req, watching=True)

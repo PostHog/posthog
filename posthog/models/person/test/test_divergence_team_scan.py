@@ -20,8 +20,8 @@ from parameterized import parameterized
 from posthog.models.person.divergence import team_scan
 from posthog.models.person.divergence.inspection import hash_distinct_id
 from posthog.models.person.test.divergence_fixtures import DivergenceFixturesMixin
-from posthog.models.person.util import tombstone_persons_in_postgres
 from posthog.personhog_client.fake_client import get_active_fake
+from posthog.test.persons import tombstone_person
 
 
 def _report(scan_dir: Path) -> dict[str, tuple[Any, ...]]:
@@ -50,7 +50,7 @@ class TestTeamScan(DivergenceFixturesMixin, ClickhouseTestMixin, BaseTest):
         stale = self._pg_person(version=1)
         self._ch_person(str(stale.uuid), 40, {"email": "old@example.com"})
         deleted = self._pg_person(version=2)
-        tombstone_persons_in_postgres(self.team.pk, [deleted.uuid])
+        tombstone_person(self.team.pk, deleted.uuid)
         self._ch_person(str(deleted.uuid), 7, {"email": "old@example.com"})
         # Ghost A's only ids moved to B in Postgres: fold A into B.
         new_owner = self._pg_person(version=1, distinct_ids=["moved"])

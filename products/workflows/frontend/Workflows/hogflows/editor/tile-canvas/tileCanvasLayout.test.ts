@@ -342,6 +342,42 @@ describe('layoutTileCanvas', () => {
         expect(stopIfStale).toHaveBeenCalledTimes(1)
     })
 
+    it.each([
+        ['an empty second arm, stored in path order', 1, false],
+        ['an empty second arm, stored out of path order', 1, true],
+        ['an empty first arm, stored in path order', 0, false],
+        ['an empty first arm, stored out of path order', 0, true],
+    ])('keeps the arms of a split in path order with %s beside an open arm', async (_, emptyIndex, reversed) => {
+        const arms: HogFlowEdge[] = [0, 1].map((index) => ({
+            from: 'ab',
+            to: index === emptyIndex ? 'exit' : 'a1',
+            type: 'branch',
+            index,
+        }))
+        const abTest: FlowGraph = {
+            actions: [
+                step('trigger', 'trigger'),
+                { ...step('ab', 'ab_test'), config: { arms: [{ key: 'control' }, { key: 'holdout', holdout: true }] } },
+                step('a1'),
+                step('a2'),
+                step('exit', 'exit'),
+            ] as HogFlowAction[],
+            edges: [
+                { from: 'trigger', to: 'ab', type: 'continue' },
+                ...(reversed ? [...arms].reverse() : arms),
+                { from: 'a1', to: 'a2', type: 'continue' },
+                { from: 'a2', to: 'exit', type: 'continue' },
+            ],
+        }
+        const abGroups = computePathGroups(abTest)
+        const { layout, edges } = await layOut(abTest, abGroups, [abGroups[0].id])
+        const startX = (index: number): number =>
+            layout.edges[edges.find((edge) => edge.source === 'ab' && edge.id.includes(`branch ${index}`))!.id]
+                .points[0].x
+
+        expect(startX(0)).toBeLessThan(startX(1))
+    })
+
     it('gives a path no more room for a name longer than its label shows', () => {
         const named = (label: string): number =>
             pathFrameSpecs([{ ...outerArms[0], label }], [outerArms[0].id], [])[0].minWidth

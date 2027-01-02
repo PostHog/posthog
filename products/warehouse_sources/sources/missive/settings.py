@@ -32,6 +32,8 @@ class MissiveEndpointConfig:
     # For a fan-out child: the endpoint whose rows it iterates, and the column that carries the parent id.
     parent: Parent | None = None
     parent_id_column: str | None = None
+    # A parent count column. A parent whose count is 0 has no rows, so the run sends no request for it.
+    parent_count_field: str | None = None
     # Copy the variant params onto each row, so the row records which pass read it.
     variant_columns: bool = False
     # Columns set to None on rows that lack them. A deleted contact comes back with only `id` and
@@ -114,6 +116,19 @@ MISSIVE_ENDPOINTS: dict[str, MissiveEndpointConfig] = {
             parent_id_column="conversation_id",
             incremental_fields=[_unix_field("created_at")],
             merge_only=True,
+            partition_key="created_at",
+        ),
+        MissiveEndpointConfig(
+            name="drafts",
+            path="/conversations/{id}/drafts",
+            data_key="drafts",
+            pagination=Pagination.UNTIL,
+            page_size=10,
+            cursor_field="delivered_at",
+            parent=Parent.CONVERSATIONS,
+            parent_id_column="conversation_id",
+            parent_count_field="drafts_count",
+            # Full refresh only: a sent or deleted draft leaves the list, and a full refresh drops its row.
             partition_key="created_at",
         ),
         MissiveEndpointConfig(

@@ -484,6 +484,14 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         arrivedAt: (globals: HogFunctionInvocationGlobals) => Date,
         batches: number
     ): Promise<void> {
+        const deactivated = this.organizationAdmission.deactivatedTeams(
+            invocationGlobals.map((g) => g.project?.id),
+            'hog_flow_trigger'
+        )
+        invocationGlobals = invocationGlobals.filter((g) => !deactivated.has(g.project?.id))
+        if (!invocationGlobals.length) {
+            return
+        }
         // A grouped lookup carries several batches, so its filter check gets the budget of each.
         const filterBudgetMs = FILTER_FIRST_BUDGET_MS * batches
         // The lookups take the earliest arrival, then each candidate keeps only the events that beat it.

@@ -91,6 +91,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import (
+    JobContext,
+    current_job_context,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 from products.warehouse_sources_queue.backend.core.batch_consumer import CoalescingDeclined
@@ -547,6 +551,48 @@ class TestProcessMessageOwnershipGate:
             process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
 
         mock_analytics.capture.assert_not_called()
+
+
+class TestSyncLogAttribution:
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_load_runs_under_the_job_context_of_its_sync(
+        self,
+        _close: MagicMock,
+        mock_job_model: MagicMock,
+        _helper_cls: MagicMock,
+        _already: MagicMock,
+        _analytics: MagicMock,
+    ) -> None:
+        # The job's ids differ from the queue message's, so the test shows which record the context reads.
+        job = MagicMock(id="job-from-db", team_id=2, workflow_run_id="wf-run-1")
+        job.schema.id = "schema-from-db"
+        job.schema.source_id = "source-from-db"
+        job.schema.source.source_type = "Postgres"
+        mock_job_model.objects.prefetch_related.return_value.get.return_value = job
+        seen: list[JobContext | None] = []
+
+        def verify_ownership() -> None:
+            seen.append(current_job_context())
+            raise _LeaseLost()
+
+        with pytest.raises(_LeaseLost):
+            process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
+
+        assert seen == [
+            JobContext(
+                team_id=2,
+                source_type="Postgres",
+                external_data_source_id="source-from-db",
+                external_data_schema_id="schema-from-db",
+                external_data_job_id="job-from-db",
+                workflow_run_id="wf-run-1",
+            )
+        ]
+        assert current_job_context() is None
 
 
 class TestMarkJobCompleted:
@@ -1814,6 +1860,102 @@ class TestDuckLakeRegistrationTrigger:
         assert client.start_workflow.call_count == 1
         started = [c for c in mock_logger.info.call_args_list if c.args[0] == "ducklake_registration_workflow_started"]
         assert [c.kwargs["registration_allowed"] for c in started] == [expected_logged]
+
+    @parameterized.expand(
+        [
+            ("flag_on", True, None, ["primary", "gigahog"]),
+            ("flag_off", False, None, ["primary"]),
+            ("flag_unanswered", None, None, ["primary"]),
+            ("shadow_already_started", True, WorkflowAlreadyStartedError("wf-id", "wf-type"), ["primary", "gigahog"]),
+            ("shadow_start_fails", True, RuntimeError("no temporal"), ["primary", "gigahog"]),
+        ]
+    )
+    @patch(f"{_TRIGGERS}.capture_exception")
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_a_flagged_organization_also_starts_a_gigahog_shadow_run(
+        self,
+        _name: str,
+        flag: bool | None,
+        shadow_error: Exception | None,
+        expected_starts: list[str],
+        mock_connect: AsyncMock,
+        mock_teams: MagicMock,
+        _mock_capture: MagicMock,
+    ) -> None:
+        async def start_workflow(_run: Any, inputs: Any, **kwargs: Any) -> None:
+            if inputs.destination == "gigahog" and shadow_error is not None:
+                raise shadow_error
+
+        client = MagicMock()
+        client.start_workflow = AsyncMock(side_effect=start_workflow)
+        mock_connect.return_value = client
+        signal = MagicMock()
+        signal.sync_type = "incremental"
+        signal.cdc_write_mode = None
+        signal.team_id = 1
+        signal.job_id = "job-1"
+        signal.schema_id = str(uuid.uuid4())
+
+        with (
+            patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed"),
+            patch(
+                "products.managed_warehouse.backend.facade.access.data_imports_gigahog_shadow_enabled",
+                return_value=flag,
+            ),
+        ):
+            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+
+        starts = [
+            ("gigahog" if call.args[1].destination == "gigahog" else "primary", call.kwargs["id"])
+            for call in client.start_workflow.call_args_list
+        ]
+        assert [kind for kind, _ in starts] == expected_starts
+        mock_teams.only.assert_called_once()
+        primary_id = f"ducklake-register-data-imports-1-{signal.schema_id}"
+        assert [workflow_id for _, workflow_id in starts] == [primary_id, f"{primary_id}-gigahog"][: len(starts)]
+
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_the_gigahog_imports_flag_alone_starts_no_shadow_run(
+        self, mock_connect: AsyncMock, _mock_teams: MagicMock
+    ) -> None:
+        client = MagicMock()
+        client.start_workflow = AsyncMock(return_value=None)
+        mock_connect.return_value = client
+        signal = MagicMock()
+        signal.sync_type = "incremental"
+        signal.cdc_write_mode = None
+        signal.team_id = 1
+        signal.job_id = "job-1"
+        signal.schema_id = str(uuid.uuid4())
+
+        with (
+            patch("products.managed_warehouse.backend.facade.access.data_imports_registration_allowed"),
+            patch(
+                "products.managed_warehouse.backend.backfill_trino.get_feature_flag_or_none",
+                side_effect=lambda key, *args, **kwargs: key == "managed-warehouse-gigahog-imports",
+            ) as flag_read,
+        ):
+            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+
+        assert [call.args[1].destination for call in client.start_workflow.call_args_list] == [None]
+        assert [call.kwargs["only_evaluate_locally"] for call in flag_read.call_args_list] == [True]
+
+    @patch("posthog.models.Team.objects")
+    @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
+    def test_cdc_finals_start_no_gigahog_shadow_run(self, mock_connect: AsyncMock, _mock_teams: MagicMock) -> None:
+        signal = MagicMock()
+        signal.sync_type = "cdc"
+        signal.cdc_write_mode = None
+
+        with patch(
+            "products.managed_warehouse.backend.facade.access.data_imports_gigahog_shadow_enabled", return_value=True
+        ) as flag:
+            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+
+        flag.assert_not_called()
+        mock_connect.assert_not_called()
 
 
 class TestPostImportTrigger:

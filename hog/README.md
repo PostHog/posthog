@@ -443,6 +443,7 @@ hog never detects a source folder, so it uploads source code only from a folder 
 
 - `bundle` keys each file by the package it declares, because Kotlin allows a folder that doesn't match the package. It skips hidden folders, `node_modules`, test source sets such as `src/test` and `src/jvmTest`, and `build`, `target` and `out` folders next to a build file or `src` folder. Two different files with the same package and file name are left out with a warning, because a stack frame can't tell them apart.
 - The bundle ID comes from the files alone, so the same sources give the same ID in every build, checkout folder and release, and an unchanged bundle uploads nothing. The bundle uploads without a release.
+- `--mapping <file>` puts the ProGuard or R8 mapping of an obfuscated build into the bundle, so PostHog deobfuscates each frame before it shows its code. The mapping goes into the bundle ID, so write `posthog-meta.properties` into the jar after ProGuard. A file that is not a mapping, or a mapping larger than the 512 MB PostHog reads, fails the command.
 - `--meta-out <folder>` writes `posthog-meta.properties` after a successful upload, with the bundle ID as `io.posthog.proguard.mapid` and the release ID as `io.posthog.release.id`. Package it on the classpath, and the PostHog server SDK sends both with each exception. hog removes the file from an earlier run first, so a failed upload never leaves an old ID behind. A dry run leaves the file as it is.
 
 ```bash
@@ -450,6 +451,8 @@ hog error-tracking bundle src/main/java src/main/kotlin --output-dir build/posth
 hog error-tracking upload build/posthog --meta-out build/generated/posthog
 # or both in one step
 hog error-tracking process src/main/java src/main/kotlin --kind jvm --meta-out build/generated/posthog
+# an obfuscated build, after ProGuard
+hog error-tracking process src/main/java --kind jvm --mapping build/proguard/mapping.txt --meta-out build/posthog
 ```
 
 React Native with Hermes takes three steps, because the Hermes build runs between them:
@@ -472,6 +475,7 @@ hog uploads the same bytes and content hashes as posthog-cli, so either CLI can 
 - `posthog-cli sourcemap`, `hermes`, `proguard`, `dsym` and `symbol-sets upload` are `hog error-tracking`, with paths as arguments instead of `--directory` and `--path`
 - hog reads dSYM bundles itself, so it needs neither Xcode's `dwarfdump` nor `lipo`, and uploads dSYMs from Linux too
 - `--include-source` reads a binary's DWARF itself, with the same rules as posthog-cli, to bundle the source files it names. Where posthog-cli crashes on a malformed binary, hog uploads it without sources
+- `--source-root <folder>` with `--include-source` bundles only the source files inside that folder, as in posthog-cli. For Flutter `.symbols` files, pass your app's `lib` folder to leave out the Flutter SDK's sources.
 - native releases come from the flags, `posthog.json` or git, as in `posthog-cli symbol-sets upload`. hog doesn't read the release from the dSYM's `Info.plist`, as `posthog-cli dsym upload` does
 - `upload` sends only Hermes maps it detects. posthog-cli treats every JSON file in the folder as a map, and fails when it finds Metro's map there
 - hog walks folders in sorted order and skips `node_modules`, `.git` and symlinks, so two machines visit the same files in the same order

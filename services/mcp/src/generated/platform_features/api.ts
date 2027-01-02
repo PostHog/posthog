@@ -709,14 +709,14 @@ export const CommentsLinkSlackThreadCreateBody = () => zod.object({
 })
 
 /**
- * Get the authenticated user's pinned sidebar tabs and configured homepage for the current team. Pass `@me` as the UUID.
+ * Get the authenticated user's pinned sidebar tabs, configured homepage and Today dashboard for the current team. Pass `@me` as the UUID.
  */
 export const UserHomeSettingsRetrieveParams = () => zod.object({
     uuid: zod.string(),
 })
 
 /**
- * Update the authenticated user's pinned sidebar tabs and/or homepage for the current team. Pass `@me` as the UUID. Send `tabs` to replace the pinned tab list, `homepage` to set the home destination (any PostHog URL — dashboard, insight, search results, scene). Either field may be omitted to leave it unchanged; sending `homepage: null` or `{}` clears the homepage.
+ * Update the authenticated user's pinned sidebar tabs, homepage and/or Today dashboard for the current team. Pass `@me` as the UUID. Send `tabs` to replace the pinned tab list, `homepage` to set the home destination (any PostHog URL — dashboard, insight, search results, scene), and `primary_dashboard` to choose the user's own Today dashboard. Any field may be omitted to leave it unchanged; sending `homepage: null` or `{}` clears the homepage.
  */
 export const UserHomeSettingsPartialUpdateParams = () => zod.object({
     uuid: zod.string(),
@@ -861,5 +861,11 @@ export const UserHomeSettingsPartialUpdateBody = () => zod.object({
         .optional()
         .describe(
             "Tab descriptor for the user's chosen home page — the destination opened when they click the PostHog logo or hit `\/`. Set to a tab descriptor to pick a homepage, send `null` or `{}` to clear it and fall back to the project default."
+        ),
+    primary_dashboard: zod
+        .number()
+        .nullish()
+        .describe(
+            "ID of the dashboard on the user's Today page in the current project. Setting it, or sending `null` for no dashboard, applies to this user only and replaces the project's `primary_dashboard` for them. The dashboard must belong to the current project and be visible to the user."
         ),
 })

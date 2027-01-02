@@ -51,6 +51,7 @@ from products.batch_exports.backend.temporal.destinations.redshift_batch_export 
     is_s3_read_access_denied,
     upload_manifest_file,
 )
+from products.batch_exports.backend.temporal.pipeline.transformer import RedshiftQueryStreamTransformer
 from products.batch_exports.backend.temporal.temporary_file import remove_escaped_whitespace_recursive
 from products.batch_exports.backend.tests.temporal.utils.s3 import delete_all_from_s3
 
@@ -486,6 +487,43 @@ async def test_copy_rejects_inline_aws_keys(field_name: str):
         await resolve(inputs)
 
     assert "secret" not in str(exc_info.value)
+
+
+async def test_redshift_query_stream_transformer_removes_nul_bytes(redshift_config, setup_postgres_test_db):
+    schema = pa.schema([("event", pa.string()), ("elements", pa.list_(pa.string()))])
+    record_batch = pa.RecordBatch.from_pylist([{"event": "page\x00view", "elements": ["a\x00", "b"]}], schema=schema)
+
+    async def record_batches():
+        yield record_batch
+
+    client = RedshiftClient(
+        user=redshift_config["user"],
+        password=redshift_config["password"],
+        host=redshift_config["host"],
+        port=redshift_config["port"],
+        database=redshift_config["database"],
+        ssl_mode="prefer",
+    )
+    async with client.connect():
+        async with client.connection.cursor() as cursor:
+            await cursor.execute("CREATE TEMPORARY TABLE nul_bytes (event VARCHAR(200), elements VARCHAR(200)[])")
+
+        transformer = RedshiftQueryStreamTransformer(
+            schema=schema,
+            redshift_table="nul_bytes",
+            redshift_schema=None,
+            table_columns=["event", "elements"],
+            known_json_columns=set(),
+            redshift_client=client,
+        )
+        query = b"".join([chunk.data async for chunk in transformer.iter(record_batches())])
+
+        async with client.connection.cursor() as cursor:
+            await cursor.execute(query)
+            await cursor.execute("SELECT event, elements FROM nul_bytes")
+            rows = await cursor.fetchall()
+
+    assert rows == [("pageview", ["a", "b"])]
 
 
 async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres_test_db):

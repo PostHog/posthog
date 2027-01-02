@@ -76,6 +76,7 @@ class CDCSlotCleanupWorkflow(PostHogWorkflow):
         from products.warehouse_sources.backend.temporal.data_imports.cdc.activities import (
             cleanup_orphan_slots_activity,
         )
+        from products.warehouse_sources.backend.temporal.data_imports.cdc.metrics import record_sweep_completed
 
         await workflow.execute_activity(
             cleanup_orphan_slots_activity,
@@ -87,3 +88,4 @@ class CDCSlotCleanupWorkflow(PostHogWorkflow):
                 maximum_attempts=2,
             ),
         )
+        record_sweep_completed()

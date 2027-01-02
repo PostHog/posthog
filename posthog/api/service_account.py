@@ -25,9 +25,12 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.utils import action
 from posthog.auth import SessionAuthentication
+from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.two_factor_session import enforce_credential_two_factor
 from posthog.ip_restrictions import enforce_credential_ip_restrictions
 from posthog.models import OrganizationMembership, PersonalAPIKey, User
+from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+from posthog.models.activity_logging.signal_handlers import organization_membership_context
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminReadPermissions, TimeSensitiveActionPermission
 from posthog.service_accounts import operations
@@ -184,6 +187,8 @@ class ServiceAccountViewSet(
         "update_api_key",
         "delete_api_key",
         "roll_api_key",
+        "disable",
+        "enable",
     ]
     queryset = OrganizationMembership.objects.none()
     serializer_class = ServiceAccountSerializer
@@ -196,7 +201,7 @@ class ServiceAccountViewSet(
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         queryset = operations.service_accounts(self.organization)
-        if self.action in {"create_api_key", "update_api_key", "delete_api_key", "roll_api_key"}:
+        if self.action in {"create_api_key", "update_api_key", "delete_api_key", "roll_api_key", "disable", "enable"}:
             queryset = queryset.select_for_update(of=("self", "user"), no_key=True)
         return queryset
 
@@ -322,5 +327,58 @@ class ServiceAccountViewSet(
     @validated_request(ServiceAccountWriteSerializer, responses={200: ServiceAccountSerializer})
     def partial_update(self, request: ValidatedRequest, **kwargs) -> Response:
         membership = self.get_object()
+        previous_name = membership.user.first_name
         membership = operations.rename_service_account(membership, name=request.validated_data["name"])
+        if membership.user.first_name != previous_name:
+            self._log_account_activity(
+                membership,
+                "renamed",
+                changes=[
+                    Change(
+                        type="OrganizationMembership",
+                        action="changed",
+                        field="name",
+                        before=previous_name,
+                        after=membership.user.first_name,
+                    )
+                ],
+            )
         return Response(self.get_serializer(membership).data)
+
+    @validated_request(responses={200: ServiceAccountSerializer})
+    @action(methods=["POST"], detail=True)
+    @transaction.atomic
+    def disable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        membership = self.get_object()
+        operations.set_service_account_active(membership, is_active=False)
+        self._log_account_activity(membership, "disabled")
+        return Response(self.get_serializer(membership).data)
+
+    @validated_request(responses={200: ServiceAccountSerializer})
+    @action(methods=["POST"], detail=True)
+    @transaction.atomic
+    def enable(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        membership = self.get_object()
+        operations.set_service_account_active(membership, is_active=True)
+        self._log_account_activity(membership, "enabled")
+        return Response(self.get_serializer(membership).data)
+
+    def _log_account_activity(
+        self, membership: OrganizationMembership, activity: str, changes: list[Change] | None = None
+    ) -> None:
+        # These changes live on the account's user row, which the membership activity log does not watch, so the
+        # action records them under the membership with the same context.
+        log_activity(
+            organization_id=membership.organization_id,
+            team_id=None,
+            user=cast(User, self.request.user),
+            was_impersonated=is_impersonated(self.request),
+            item_id=membership.id,
+            scope="OrganizationMembership",
+            activity=activity,
+            detail=Detail(
+                name=membership.user.first_name,
+                changes=changes,
+                context=organization_membership_context(membership),
+            ),
+        )

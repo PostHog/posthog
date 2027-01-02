@@ -1336,24 +1336,28 @@ class TestStatusByCommit:
         assert all(str(finalized.id) not in call.kwargs["target_url"] for call in sender.call_args_list)
 
     @pytest.mark.parametrize(
-        ("mode", "gate", "after", "expected", "stale_count"),
+        ("mode", "gate", "after", "expected", "stale"),
         [
-            pytest.param(BaselineMode.LEDGER, RunGate.COMMIT_STATUS, _no_push, STALE_ONE, 1, id="stale_approval"),
-            pytest.param(BaselineMode.LEDGER, RunGate.CI_JOB, _no_push, STALE_ONE, 1, id="run_made_in_shadow_mode"),
+            pytest.param(
+                BaselineMode.LEDGER, RunGate.COMMIT_STATUS, _no_push, STALE_ONE, ["Button"], id="stale_approval"
+            ),
+            pytest.param(
+                BaselineMode.LEDGER, RunGate.CI_JOB, _no_push, STALE_ONE, ["Button"], id="run_made_in_shadow_mode"
+            ),
             pytest.param(
                 BaselineMode.SHADOW,
                 RunGate.CI_JOB,
                 _no_push,
                 _verdict("success", "Visual changes approved"),
-                0,
+                [],
                 id="shadow_mode",
             ),
             pytest.param(
-                BaselineMode.LEDGER, RunGate.COMMIT_STATUS, _push_again, STALE_ONE, 0, id="superseded_by_a_newer_push"
+                BaselineMode.LEDGER, RunGate.COMMIT_STATUS, _push_again, STALE_ONE, [], id="superseded_by_a_newer_push"
             ),
         ],
     )
-    def test_a_finalized_run_on_a_moved_baseline(self, repo, sender, mode, gate, after, expected, stale_count) -> None:
+    def test_a_finalized_run_on_a_moved_baseline(self, repo, sender, mode, gate, after, expected, stale) -> None:
         run = _finalized_run_on_a_moved_baseline(repo, gate)
         set_baseline_mode(repo, mode, status_gate=True)
         after(repo, run)
@@ -1361,7 +1365,12 @@ class TestStatusByCommit:
         commit_status.publish(repo, run.commit_sha, run.run_type)
 
         assert _posted(sender) == [(self.GATING, expected.state, expected.description)]
-        assert api.get_run(run.id).stale_approval_count == stale_count
+        read = api.get_run(run.id)
+        assert (read.stale_approval_count, read.stale_approval_identifiers, read.stale_approvals_block_finalize) == (
+            len(stale),
+            stale,
+            bool(stale),
+        )
 
     def test_the_recheck_posts_what_its_dry_run_shows_for_a_stale_approval_in_shadow_mode(
         self, repo, sender, mocker

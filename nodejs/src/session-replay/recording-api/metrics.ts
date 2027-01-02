@@ -1,6 +1,6 @@
 import { Counter, Gauge, Histogram } from 'prom-client'
 
-export type ClickHousePasswordFallbackReason = 'unreadable' | 'empty' | 'expired'
+import { ClickHousePasswordFallbackReason } from '~/common/clickhouse-credential'
 
 export class RecordingApiMetrics {
     private static readonly getBlockDuration = new Histogram({

@@ -676,6 +676,31 @@ describe('infiniteListLogic', () => {
         )
     })
 
+    it('reports each property list load with its phase and whether the cache answered it', async () => {
+        const captureSpy = jest.spyOn(posthog, 'capture')
+        logic = logicWith({
+            listGroupType: TaxonomicFilterGroupType.EventProperties,
+            taxonomicGroupTypes: [TaxonomicFilterGroupType.EventProperties],
+        })
+        await expectLogic(logic).toDispatchActions(['loadRemoteItemsSuccess'])
+        for (const query of ['misc', 'misc-1', 'misc']) {
+            await expectLogic(logic, () => logic.actions.setSearchQuery(query)).toDispatchActions([
+                'loadRemoteItemsSuccess',
+            ])
+        }
+
+        const loads = captureSpy.mock.calls
+            .filter(([event]) => event === 'taxonomy list loaded')
+            .map(([, props]) => props)
+        expect(loads).toEqual([
+            expect.objectContaining({ picker: 'taxonomic_filter', kind: 'event', phase: 'open', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'miss' }),
+            expect.objectContaining({ phase: 'search', cache: 'hit' }),
+        ])
+        captureSpy.mockRestore()
+    })
+
     describe('unmounting clears the shared api cache', () => {
         it('does not keep serving a cached response after the list unmounts', async () => {
             let requestCount = 0

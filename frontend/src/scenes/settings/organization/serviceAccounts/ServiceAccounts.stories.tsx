@@ -1,12 +1,12 @@
 import { Meta, StoryObj } from '@storybook/react'
-import { within } from '@testing-library/dom'
+import { waitFor, within } from '@testing-library/dom'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 import { mswDecorator } from '~/mocks/browser'
 
-import { userEvent } from 'storybook/test'
+import { expect, userEvent } from 'storybook/test'
 
 import { QuillServiceAccountPage } from './QuillServiceAccountPage'
 import { ServiceAccountPage } from './ServiceAccountPage'
@@ -55,7 +55,11 @@ const meta: Meta<typeof ServiceAccountsTable> = {
                     },
                 ],
             },
-            post: { '/api/organizations/:organization_id/service_accounts/': [201, account] },
+            post: {
+                '/api/organizations/:organization_id/service_accounts/': [201, account],
+                '/api/organizations/:organization_id/service_accounts/:id/disable/': { ...account, is_active: false },
+                '/api/organizations/:organization_id/service_accounts/:id/enable/': account,
+            },
         }),
     ],
 }
@@ -78,6 +82,14 @@ export const QuillDetails: Story = {
     parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
 }
 export const QuillCreate: Story = { ...Create, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
+export const Rename: Story = {
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Actions for Build runner' }))
+        await userEvent.click(await within(document.body).findByText('Rename', { exact: true }))
+        await within(document.body).findByRole('dialog')
+    },
+}
+export const QuillRename: Story = { ...Rename, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const Empty: Story = {
     decorators: [
         mswDecorator({ get: { '/api/organizations/:organization_id/service_accounts/': { results: [], next: null } } }),
@@ -128,3 +140,25 @@ export const DeleteKey: Story = {
 export const QuillEditKey: Story = { ...EditKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
 export const QuillRollKey: Story = { ...RollKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
 export const QuillDeleteKey: Story = { ...DeleteKey, render: QuillDetails.render, parameters: QuillDetails.parameters }
+
+export const ChangeAccountStatus: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        const page = within(canvasElement)
+        for (const action of ['Disable', 'Enable']) {
+            await userEvent.click(await page.findByRole('switch', { name: 'Service account enabled' }))
+            const dialog = await within(document.body).findByRole('dialog')
+            await userEvent.click(await within(dialog).findByRole('button', { name: action }))
+            await waitFor(() => expect(dialog).not.toBeInTheDocument())
+            await page.findByRole('switch', {
+                name: 'Service account enabled',
+                checked: action === 'Enable',
+            })
+        }
+    },
+}
+export const QuillChangeAccountStatus: Story = {
+    ...ChangeAccountStatus,
+    render: QuillDetails.render,
+    parameters: QuillDetails.parameters,
+}

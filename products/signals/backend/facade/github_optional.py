@@ -1,4 +1,6 @@
-from products.signals.backend.github_optional import ResearchAccessPolicy
+from products.signals.backend.github_optional import RepositoryAccessTemporarilyUnavailable, ResearchAccessPolicy
+
+__all__ = ["RepositoryAccessTemporarilyUnavailable", "github_optional_pilot_enabled", "pilot_repository_integration_id"]
 
 
 def github_optional_pilot_enabled(team_id: int) -> bool:

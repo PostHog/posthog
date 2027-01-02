@@ -13,7 +13,7 @@ from rest_framework.exceptions import APIException, NotFound
 
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
 from posthog.egress.limiter.policies import Priority, RatePolicy, register_policy
-from posthog.egress.logodev.transport import LogoDevEgressBudgetExhausted, logodev_request
+from posthog.egress.logodev.transport import LogoDevEgressBudgetExhausted, LogoDevHost, logodev_request
 
 ICON_CACHE_SECONDS = 60 * 60 * 24
 
@@ -86,7 +86,7 @@ def _parse_search_results(payload: object, icon_url_base: str) -> list[dict[str,
         if not isinstance(domain, str) or not isinstance(name, str):
             continue
         domain = domain.lower()
-        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.match(domain):
+        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.fullmatch(domain):
             continue
         results.append({"id": domain, "name": name, "url": f"{icon_url_base}{domain}"})
 
@@ -123,7 +123,8 @@ class CDPIconsService:
             # NORMAL: a typeahead search degrades to no results when the shared budget is tight.
             res = logodev_request(
                 "GET",
-                "https://api.logo.dev/search",
+                "/search",
+                host=LogoDevHost.API,
                 source="cdp_icons",
                 priority=Priority.NORMAL,
                 headers={"Authorization": f"Bearer {secret_key}"},
@@ -166,7 +167,7 @@ class CDPIconsService:
         # must never reach logo.dev nor mint a 24h entry in the shared cache. Domains are
         # case-insensitive, so lowercase first or each case variant would cache separately.
         domain = id.lower()
-        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.match(domain):
+        if len(domain) > _MAX_DOMAIN_LENGTH or not _DOMAIN_RE.fullmatch(domain):
             raise NotFound()
 
         publishable_key = settings.LOGO_DEV_PUBLISHABLE_KEY
@@ -204,7 +205,8 @@ class CDPIconsService:
             # stop upstream fetches rather than being advisory, so this lane is sheddable too.
             res = logodev_request(
                 "GET",
-                f"https://img.logo.dev/{domain}",
+                f"/{domain}",
+                host=LogoDevHost.IMG,
                 source="cdp_icons",
                 priority=Priority.NORMAL,
                 params=params,

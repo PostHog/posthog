@@ -1,5 +1,6 @@
 import { getEdgeId } from '../../edgeId'
 import { MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT } from '../../steps/components/HogFlowDuration'
+import type { ABTestDraftConfig } from '../../steps/types'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
 import { isWindowDay } from './stepPresentation'
 import { ActionOf } from './stepValues'
@@ -262,7 +263,10 @@ function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): 
 }
 
 /** The A/B test is judged once the longer branch's waits and the goal window have passed for each person. */
-export function abTestJudgingWindow(workflow: FlowGraph, step: ActionOf<'ab_test'>): ABTestJudgingWindow {
+export function abTestJudgingWindow(
+    workflow: FlowGraph,
+    step: { id: string; config: ABTestDraftConfig }
+): ABTestJudgingWindow {
     const armWaits = step.config.arms.map((_, index) => branchWaitSeconds(workflow, step.id, index))
     const goalWindow = step.config.metric === 'clicks' ? CLICK_WINDOW : step.config.goal?.window
     const goalSeconds = durationSeconds(goalWindow ?? AB_TEST_GOAL_WINDOW, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT)

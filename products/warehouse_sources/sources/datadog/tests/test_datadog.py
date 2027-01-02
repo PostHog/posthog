@@ -199,6 +199,14 @@ class TestBuildInitialParams:
                 },
                 ["sort", "filter[from]"],
             ),
+            # Case pages start at 1, and the ascending created_at sort needs sort[asc] beside it.
+            (
+                "cases",
+                True,
+                datetime(2026, 1, 1, tzinfo=UTC),
+                {"page[number]": 1, "page[size]": 100, "sort": "created_at", "sort[asc]": "true"},
+                ["filter", "filter[from]"],
+            ),
             # The endpoint 400s with no params unless start_month/start_date is sent; a bare
             # first sync (no incremental state) must still seed start_month from the lookback.
             (
@@ -544,3 +552,29 @@ class TestHostsPagination:
         assert result.paths == ["/api/v1/hosts", "/api/v1/hosts"]
         assert result.params("start") == ["0", "2"]
         assert result.params("count") == ["2", "2"]
+
+
+class TestPageNumberPagination:
+    @pytest.mark.parametrize(
+        ("endpoint", "path", "expected_pages"),
+        [
+            # Case Management numbers its pages from 1, so page 0 would read page 1 twice.
+            ("cases", "/api/v2/cases", ["1", "2"]),
+            ("roles", "/api/v2/roles", ["0", "1"]),
+        ],
+    )
+    def test_walk_reads_until_a_short_page(self, endpoint: str, path: str, expected_pages: list[str]) -> None:
+        small_pages = dataclasses.replace(DATADOG_ENDPOINTS[endpoint], page_size=2)
+        with mock.patch.dict(DATADOG_ENDPOINTS, {endpoint: small_pages}):
+            result = _driver().run(
+                endpoint,
+                [
+                    ScriptedResponse(json={"data": [{"id": "a", "attributes": {}}, {"id": "b", "attributes": {}}]}),
+                    ScriptedResponse(json={"data": [{"id": "c", "attributes": {}}]}),
+                ],
+            )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["a", "b", "c"]
+        assert result.paths == [path, path]
+        assert result.params("page[number]") == expected_pages

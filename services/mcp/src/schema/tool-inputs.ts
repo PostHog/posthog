@@ -4,6 +4,7 @@ import {
     AiObservabilityOfflineExperimentsUploadCreateBody,
     aiObservabilityOfflineExperimentsUploadCreateBodyItemsMax,
     aiObservabilityOfflineExperimentsUploadCreateBodyResultsMax,
+    LlmPromptsListQueryParams,
 } from '../generated/ai_observability/api'
 import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
@@ -564,6 +565,10 @@ export const PromptListInputSchema = z.object({
         .describe(
             "Controls how much prompt content is included in list results. 'full' includes the full prompt, 'preview' includes a short prompt_preview, and 'none' omits prompt content entirely."
         ),
+    // Without these, the parsed params drop limit and offset before the request, so an
+    // agent could never read past the first page of prompts.
+    limit: LlmPromptsListQueryParams().shape.limit,
+    offset: LlmPromptsListQueryParams().shape.offset,
 })
 
 export const FeedbackSubmitSchema = z
@@ -1971,4 +1976,64 @@ export const ScannerUpdateRecordingsFilterSchema = ScannerRecordingsFilterFields
 
 export const ScannerEstimateRecordingsFilterSchema = ScannerRecordingsFilterFields.optional().describe(
     'Which recordings to count, as a `RecordingsQuery`. Omit every filter to count every recording. The date range is ignored, because the estimate counts a recent window (`window_days` in the response) and scales it to 30 days.'
+)
+
+// Mirrors `AnyScannerConfig` in products/replay_vision/backend/api/schema_fields.py, strict so no variant strips another's keys.
+const ScannerConfigPrompt = z.string().min(1).max(20000).describe('What the scanner looks for, in plain language.')
+const ScannerSummaryLength = z.enum(['short', 'medium', 'long']).optional().describe('How long the summary runs.')
+
+const ScannerConfigFields = z.union([
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        experiment_id: z.number().int().min(1).describe('The experiment the scanner watches.'),
+        variants: z.array(z.string()).min(1).nullish().describe('Variant keys to watch; null watches every variant.'),
+        balance_variants: z
+            .boolean()
+            .optional()
+            .describe('Sample each watched variant about evenly instead of in proportion to its rollout.'),
+        start_on_launch: z
+            .boolean()
+            .optional()
+            .describe('Save disabled on a draft experiment and turn on when it launches.'),
+        length: ScannerSummaryLength,
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        scale: z
+            .strictObject({
+                min: z.number().describe('Lowest score; must be below `max`.'),
+                max: z.number().describe('Highest score.'),
+                label: z.string().nullish().describe('What the score measures, e.g. `buying intent`.'),
+            })
+            .describe('The range scores fall in.'),
+    }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        tags: z
+            .array(z.string().max(100))
+            .min(1)
+            .max(100)
+            .describe('The categories to pick from, unique after slugifying.'),
+        multi_label: z.boolean().optional().describe('Allow more than one category per session. Defaults to true.'),
+        allow_freeform_tags: z
+            .boolean()
+            .optional()
+            .describe('Let the model add its own tags alongside the fixed categories.'),
+    }),
+    z.strictObject({ prompt: ScannerConfigPrompt, length: ScannerSummaryLength }),
+    z.strictObject({
+        prompt: ScannerConfigPrompt,
+        allow_inconclusive: z
+            .boolean()
+            .optional()
+            .describe("Let the model answer `inconclusive` when the session can't settle the question."),
+    }),
+])
+
+export const ScannerConfigInputSchema = ScannerConfigFields.describe(
+    'Type-specific configuration, shaped by `scanner_type`: monitors take `prompt` and optional `allow_inconclusive`, classifiers add `tags`, scorers add `scale`, summarizers add optional `length`, and experiment scanners add `experiment_id`. Unknown keys are rejected.'
+)
+
+export const ScannerUpdateConfigInputSchema = ScannerConfigFields.optional().describe(
+    "The configuration that replaces the scanner's current one, shaped by its `scanner_type`. It is not merged, so send every key you want to keep."
 )

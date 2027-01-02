@@ -30,7 +30,13 @@ import { VisualReviewTabs } from '../components/VisualReviewTabs'
 import { VisualReviewTrail } from '../components/VisualReviewTrail'
 import type { SnapshotApi } from '../generated/api.schemas'
 import { repoFullNameFromParams, runPath, splitRepoFullName } from '../lib/repoPaths'
-import { type DecisionFilter, type FinalizeButtonCopy, countChanges, personName } from '../lib/reviewDecisions'
+import {
+    type DecisionFilter,
+    type FinalizeButtonCopy,
+    countChanges,
+    personName,
+    staleApprovalsText,
+} from '../lib/reviewDecisions'
 import { QuillFinalizeRunActions } from './QuillFinalizeRunActions'
 import { VisualReviewRunSceneLogicProps, visualReviewRunSceneLogic } from './visualReviewRunSceneLogic'
 
@@ -640,7 +646,16 @@ export function VisualReviewRunScene(): JSX.Element {
 
             {run.stale_approval_count > 0 && (
                 <LemonBanner type="warning" className="mb-4">
-                    {`The baseline of ${run.stale_approval_count} accepted ${run.stale_approval_count === 1 ? 'snapshot' : 'snapshots'} changed after ${run.stale_approval_count === 1 ? 'it was' : 'they were'} accepted. Update the branch from the default branch to get a new run, then review it.`}
+                    <p className="mb-1">
+                        {staleApprovalsText(run.stale_approval_count, run.stale_approvals_block_finalize)}
+                    </p>
+                    <ul className="list-disc pl-5" data-attr="visual-review-stale-approvals">
+                        {run.stale_approval_identifiers.map((identifier) => (
+                            <li key={identifier}>
+                                <code>{identifier}</code>
+                            </li>
+                        ))}
+                    </ul>
                 </LemonBanner>
             )}
 

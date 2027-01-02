@@ -15,6 +15,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any, Final
+from uuid import UUID
 
 from django.db.models import Q
 
@@ -23,7 +24,9 @@ from pydantic import ValidationError
 
 from posthog.dataclasses import frozen
 from posthog.models import Team
+from posthog.models.organization import OrganizationMembership
 
+from products.access_control.backend.facade.api import organization_role_names
 from products.alerts_platform.backend.facade.api import due_checks, slot_of
 from products.alerts_platform.backend.facade.contracts import (
     AlertDeliveryRequest,
@@ -60,6 +63,7 @@ from products.alerts_platform.backend.facade.scheduling import (
 from products.error_tracking.backend.facade.contracts import LifecycleFilterOutcome
 from products.error_tracking.backend.logic.alerts import AlertValidationError, compile_alert_filters
 from products.error_tracking.backend.logic.assignees import assignee_property
+from products.error_tracking.backend.logic.issue_changes import AssigneeRef
 from products.error_tracking.backend.logic.lifecycle_events import status_label
 from products.error_tracking.backend.models import ErrorTrackingIssueChange, ErrorTrackingIssueFingerprintV2
 from products.error_tracking.backend.platform_alerts.source_config import (
@@ -67,9 +71,12 @@ from products.error_tracking.backend.platform_alerts.source_config import (
     ErrorTrackingPlatformAlertTrigger,
 )
 from products.error_tracking.backend.platform_alerts.wording import (
+    ASSIGNEE_NAME_DETAIL,
     FINGERPRINT_DETAIL,
     ISSUE_ID_LABEL,
     ISSUE_NAME_LABEL,
+    MAX_METADATA_NAME_CHARS,
+    SEVERITY_DETAIL,
     TRIGGER_LABEL,
     alert_url,
 )
@@ -163,6 +170,13 @@ class _ExceptionRef:
     issue: _IssueRef
 
 
+@frozen
+class _ObservedIssue:
+    group: GroupObservation
+    severity: str | None
+    assignee: AssigneeRef | None
+
+
 def evaluate_error_tracking_alert_batch(team_id: int, slot: str, cutoff: datetime) -> SourceBatchEvaluation:
     """Evaluates one batch key of error tracking alerts against the tick's cutoff."""
     checks = due_checks(team_id, SOURCE.value, slot, cutoff)
@@ -220,8 +234,10 @@ def _evaluate(team: Team, check: PlatformAlertCheckInput, *, now: datetime, dead
         # Saved through the same checks, so this is a config an older version accepted.
         return _failed(check, _INVALID_CONFIG, transient=False, end=window.end, now=now, muted=muted)
     try:
-        observations, cut = ([], False) if muted else _observe_changes(team, config, filters, window, deadline=deadline)
+        issues, cut = ([], False) if muted else _observe_changes(team, config, filters, window, deadline=deadline)
+        observations = [issue.group for issue in issues]
         fingerprints = _fingerprints(team.id, observations)
+        message_details = _message_details(team, issues, fingerprints)
     except _OutOfTime:
         return None
     except Exception:
@@ -247,7 +263,7 @@ def _evaluate(team: Team, check: PlatformAlertCheckInput, *, now: datetime, dead
         query_duration_ms=None,
         results_cut=cut,
     )
-    recorded = _with_fingerprints(recorded, fingerprints)
+    recorded = _with_message_details(recorded, message_details)
     sends_messages = any(verdict.outcome.notification != NotificationAction.NONE for verdict in decision.verdicts)
     return recorded, _request(check, recorded, sends_messages=sends_messages)
 
@@ -259,7 +275,7 @@ def _observe_changes(
     window: ChangeWindow,
     *,
     deadline: float,
-) -> tuple[list[GroupObservation], bool]:
+) -> tuple[list[_ObservedIssue], bool]:
     """One firing observation per issue with a matching change, and whether the read hit its limit."""
     triggers = set(config.condition.triggers)
     matches_trigger = Q()
@@ -277,7 +293,7 @@ def _observe_changes(
         .order_by("-created_at")[: MAX_CHANGES_PER_CHECK + 1]
     )
     cut = len(rows) > MAX_CHANGES_PER_CHECK
-    observed: dict[str, GroupObservation] = {}
+    observed: dict[str, _ObservedIssue] = {}
     for row in rows[:MAX_CHANGES_PER_CHECK]:
         key = bounded_grouping_key(str(row.issue_id))
         trigger = _trigger_of(row)
@@ -290,14 +306,22 @@ def _observe_changes(
                 raise _OutOfTime
             if not _passes(team, filters, inputs, row):
                 continue
-        observed[key] = GroupObservation(
-            grouping_key=key,
-            current_breached=True,
-            labels={
-                ISSUE_ID_LABEL: str(row.issue_id),
-                ISSUE_NAME_LABEL: inputs.issue_name or "",
-                TRIGGER_LABEL: trigger.value,
-            },
+        try:
+            assignee = AssigneeRef.from_json((row.snapshot or {}).get("assignee"))
+        except (KeyError, TypeError, ValueError):
+            assignee = None
+        observed[key] = _ObservedIssue(
+            group=GroupObservation(
+                grouping_key=key,
+                current_breached=True,
+                labels={
+                    ISSUE_ID_LABEL: str(row.issue_id),
+                    ISSUE_NAME_LABEL: inputs.issue_name or "",
+                    TRIGGER_LABEL: trigger.value,
+                },
+            ),
+            severity=inputs.severity,
+            assignee=assignee,
         )
     return list(observed.values()), cut
 
@@ -332,12 +356,55 @@ def _fingerprints(team_id: int, observations: Sequence[GroupObservation]) -> dic
     return {str(issue_id): fingerprint for issue_id, fingerprint in rows}
 
 
-def _with_fingerprints(recorded: PlatformAlertOutcome, fingerprints: dict[str, str]) -> PlatformAlertOutcome:
-    if not fingerprints:
-        return recorded
+def _assignee_names(team: Team, assignees: set[AssigneeRef]) -> dict[AssigneeRef, str]:
+    user_ids = [int(ref.id) for ref in assignees if ref.type == "user" and ref.id.isdecimal()]
+    # Snapshot assignments can outlive membership; former members' names must not reach organization destinations.
+    members = (
+        OrganizationMembership.objects.filter(
+            organization_id=team.organization_id, user_id__in=user_ids, user__is_active=True
+        )
+        .select_related("user")
+        .only("user_id", "user__first_name", "user__last_name")
+    )
+    names = {AssigneeRef(type="user", id=str(member.user_id)): member.user.get_full_name() for member in members}
+    role_refs: dict[UUID, AssigneeRef] = {}
+    for ref in assignees:
+        if ref.type == "role":
+            try:
+                role_refs[UUID(ref.id)] = ref
+            except ValueError:
+                continue
+    names.update(
+        (role_refs[role_id], name)
+        for role_id, name in organization_role_names(organization_id=team.organization_id, role_ids=role_refs).items()
+    )
+    return names
+
+
+def _message_details(
+    team: Team, issues: Sequence[_ObservedIssue], fingerprints: dict[str, str]
+) -> dict[str, dict[str, str]]:
+    names = _assignee_names(team, {issue.assignee for issue in issues if issue.assignee is not None})
+    details: dict[str, dict[str, str]] = {}
+    for issue in issues:
+        detail: dict[str, str] = {}
+        if issue.severity:
+            detail[SEVERITY_DETAIL] = issue.severity
+        name = names.get(issue.assignee) if issue.assignee is not None else None
+        if name:
+            detail[ASSIGNEE_NAME_DETAIL] = (
+                name if len(name) <= MAX_METADATA_NAME_CHARS else name[: MAX_METADATA_NAME_CHARS - 1] + "…"
+            )
+        if fingerprint := fingerprints.get(issue.group.labels[ISSUE_ID_LABEL]):
+            detail[FINGERPRINT_DETAIL] = fingerprint
+        details[issue.group.grouping_key] = detail
+    return details
+
+
+def _with_message_details(recorded: PlatformAlertOutcome, details: dict[str, dict[str, str]]) -> PlatformAlertOutcome:
     groups = tuple(
-        replace(group, source_detail={**group.source_detail, FINGERPRINT_DETAIL: fingerprint})
-        if (fingerprint := fingerprints.get(group.labels.get(ISSUE_ID_LABEL, "")))
+        replace(group, source_detail={**group.source_detail, **detail})
+        if (detail := details.get(group.grouping_key))
         else group
         for group in recorded.groups
     )

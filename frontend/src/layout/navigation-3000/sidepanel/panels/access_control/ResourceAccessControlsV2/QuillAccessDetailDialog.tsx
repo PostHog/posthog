@@ -27,7 +27,8 @@ export function QuillAccessDetailDialog({ projectId }: { projectId: string }): J
     )
     const { closeAccessDetailDialog } = useActions(accessControlsLogic({ projectId }))
 
-    const noun = panelSubject?.scopeType === 'role' ? 'role' : 'member'
+    const noun =
+        panelSubject?.scopeType === 'service_account' ? 'service account' : (panelSubject?.scopeType ?? 'member')
 
     return (
         <Credenza
@@ -40,7 +41,13 @@ export function QuillAccessDetailDialog({ projectId }: { projectId: string }): J
         >
             <CredenzaContent className="sm:max-w-180">
                 <CredenzaHeader>
-                    <CredenzaTitle>{noun === 'role' ? 'Role access' : 'Member access'}</CredenzaTitle>
+                    <CredenzaTitle>
+                        {noun === 'service account'
+                            ? 'Service account access'
+                            : noun === 'role'
+                              ? 'Role access'
+                              : 'Member access'}
+                    </CredenzaTitle>
                 </CredenzaHeader>
                 <CredenzaBody>
                     {panelSubject && panelEntry ? (
@@ -60,7 +67,13 @@ export function QuillAccessDetailDialog({ projectId }: { projectId: string }): J
                                 <EmptyMedia variant="icon">
                                     <IconLock />
                                 </EmptyMedia>
-                                <EmptyTitle>{noun === 'role' ? 'Role not found' : 'Member not found'}</EmptyTitle>
+                                <EmptyTitle>
+                                    {noun === 'service account'
+                                        ? 'Service account not found'
+                                        : noun === 'role'
+                                          ? 'Role not found'
+                                          : 'Member not found'}
+                                </EmptyTitle>
                                 <EmptyDescription>
                                     This {noun} may have been removed, or you may not have access to it. Pick another
                                     from the list.

@@ -578,6 +578,7 @@ def _send_via_smtp(
     headers: dict,
     reply_to: Optional[str] = None,
     will_retry: bool = True,
+    track_clicks: bool = False,
 ) -> list[str]:
     """Sends rendered emails through Workflows when this instance has its key, otherwise over SMTP.
 
@@ -602,6 +603,7 @@ def _send_via_smtp(
         workflows_reply_to = _workflows_reply_to(effective_reply_to)
         if workflows_reply_to:
             workflows_content["reply_to"] = workflows_reply_to
+        workflows_content.update(_workflows_tracking(track_clicks))
 
         for dest in to:
             workflows_unrecorded = False
@@ -921,6 +923,7 @@ def _send_email_now(
     retry_in_worker: bool = False,
     # Only marks retries for workers on the previous release, which route by the flag.
     workflows_only: bool = False,
+    track_clicks: bool = False,
 ) -> list[str]:
     try:
         if use_http and is_http_email_service_available():
@@ -942,6 +945,7 @@ def _send_email_now(
                 headers=headers,
                 reply_to=reply_to,
                 will_retry=_send_will_retry(retry_in_worker),
+                track_clicks=track_clicks,
             )
     except RETRYABLE_HTTP_SEND_ERRORS as err:
         # Workers on the previous release route by the flag, so mark a retry that Workflows may have queued.
@@ -977,6 +981,7 @@ def _send_email_now(
                 "use_http": use_http,
                 "properties": properties,
                 **sticky,
+                **_click_tracking_kwargs(track_clicks),
             }
         )
         return []
@@ -984,6 +989,15 @@ def _send_email_now(
 
 
 _send_email = shared_task(**EMAIL_TASK_KWARGS, name="posthog.email._send_email")(_send_email_now)
+
+
+def _workflows_tracking(track_clicks: bool) -> dict[str, dict[str, bool]]:
+    return {"tracking": {"opens": True, "clicks": True}} if track_clicks else {}
+
+
+def _click_tracking_kwargs(track_clicks: bool) -> dict[str, bool]:
+    # Set only when true, so a worker on the previous release never gets an argument it does not know.
+    return {"track_clicks": True} if track_clicks else {}
 
 
 class EmailMessage:
@@ -996,7 +1010,8 @@ class EmailMessage:
         headers: Optional[dict] = None,
         reply_to: Optional[str] = None,
         use_http: Optional[bool] = False,
-    ):
+        track_clicks: bool = False,
+    ) -> None:
         if template_context is None:
             template_context = {}
         if not is_email_available():
@@ -1007,6 +1022,7 @@ class EmailMessage:
 
         self.campaign_key = campaign_key
         self.use_http = use_http
+        self.track_clicks = track_clicks
         self.to: list[dict[str, str]] = []
         self.subject = subject or ""
         self.reply_to = reply_to
@@ -1065,6 +1081,7 @@ class EmailMessage:
             "reply_to": self.reply_to,
             "use_http": self.use_http,
             "properties": self.properties,
+            **_click_tracking_kwargs(self.track_clicks),
         }
 
         if send_async:
@@ -1085,4 +1102,5 @@ class EmailMessage:
             reply_to=self.reply_to,
             use_http=self.use_http,
             properties=self.properties,
+            track_clicks=self.track_clicks,
         )

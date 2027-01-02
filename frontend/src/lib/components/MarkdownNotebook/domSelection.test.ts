@@ -5,6 +5,7 @@ import {
     getSelectionRange,
     getTextOffset,
     restoreSelection,
+    scrollNotebookSelectionIntoView,
 } from './domSelection'
 import { NotebookCodeBlockNode, NotebookTableBlockNode } from './types'
 
@@ -46,6 +47,39 @@ describe('inline selection offsets', () => {
             restoreSelection(element, offset, length)
             expect(getSelectionRange(element, 'paragraph')).toEqual({ nodeId: 'paragraph', start: offset, end: length })
         }
+    })
+
+    it.each([
+        ['visible', 150, 150, 300, 50],
+        ['above', 150, 80, 280, 50],
+        ['below', 150, 330, 350, 50],
+        ['left', 80, 150, 300, 30],
+        ['right', 330, 150, 300, 81],
+    ])('scrolls only enough to reveal a %s caret in a long block', (_, x, y, expectedTop, expectedLeft) => {
+        const scroller = document.createElement('div')
+        scroller.style.overflowY = 'auto'
+        scroller.style.overflowX = 'auto'
+        const element = document.createElement('p')
+        element.textContent = 'Text in a long cell'
+        scroller.appendChild(element)
+        document.body.appendChild(scroller)
+        Object.defineProperties(scroller, {
+            clientHeight: { value: 200 },
+            clientWidth: { value: 200 },
+        })
+        scroller.getBoundingClientRect = () => new DOMRect(100, 100, 200, 200)
+        scroller.scrollTop = 300
+        scroller.scrollLeft = 50
+        restoreSelection(element, 8, 8)
+        const range = window.getSelection()!.getRangeAt(0)
+        range.getBoundingClientRect = () =>
+            new DOMRect(x - (scroller.scrollLeft - 50), y - (scroller.scrollTop - 300), 1, 20)
+
+        scrollNotebookSelectionIntoView(element)
+
+        expect(scroller.scrollTop).toBe(expectedTop)
+        expect(scroller.scrollLeft).toBe(expectedLeft)
+        expect(getSelectionRange(element, 'paragraph')).toEqual({ nodeId: 'paragraph', start: 8, end: 8 })
     })
 
     it('includes line breaks when a selection extends past the block', () => {

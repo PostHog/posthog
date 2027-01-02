@@ -340,7 +340,7 @@ impl CohortStorage for PostgresStorage {
         let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
 
         // Split into fixed-size chunks inserted concurrently on the bulk pool, mirroring
-        // delete_persons. Each chunk dedups with NOT EXISTS, so a retry of the full list
+        // delete_persons_batch_for_team. Each chunk dedups with NOT EXISTS, so a retry of the full list
         // sees the already-committed rows and skips them — idempotent without a unique index.
         let pool = self.bulk_primary_pool.clone();
         let chunks: Vec<Vec<i64>> = person_ids

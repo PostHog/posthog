@@ -1,6 +1,10 @@
+import json
+import hashlib
 import dataclasses
 from collections.abc import Callable
 from typing import Any, Optional
+
+from requests import Request, Response
 
 from products.warehouse_sources.sources.gitbook.settings import GITBOOK_ENDPOINTS, GitBookEndpointConfig
 from products.warehouse_sources.sources.sdk import (
@@ -11,6 +15,7 @@ from products.warehouse_sources.sources.sdk import (
     JSONResponseCursorPaginator,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     SourceResponse,
     coerce_datetime_to_utc,
     make_tracked_session,
@@ -24,19 +29,26 @@ GITBOOK_BASE_URL = "https://api.gitbook.com/v1"
 # List endpoints accept a `limit` of up to 1000 per the OpenAPI spec; a moderate page keeps
 # individual payloads small (change requests and comments embed document bodies).
 PAGE_SIZE = 250
+# The changes endpoint returns a change request's whole diff in one response; a truncated diff is
+# requested again only when every change fits under this ceiling, so one response stays bounded.
+MAX_CHANGES_PER_REQUEST = 10_000
 # Cheap endpoint used to confirm an API token is genuine. The token inherits its owner's
 # permissions, so per-endpoint access is validated lazily at sync time.
 DEFAULT_PROBE_PATH = "/user"
 
 # Every list response is `{"items": [...], "next": {"page": "..."}}`; `next` is omitted on the last
-# page. The parent list of a space-, site- or team-scoped endpoint is enumerated per organization
-# (orgs -> spaces/sites/teams).
+# page. The parent list of a space-, site-, team- or change-request-scoped endpoint is enumerated
+# per organization (orgs -> spaces/sites/teams/change requests).
 _ORGS_PATH = "/orgs"
 _INTERMEDIATE_PARENTS: dict[str, tuple[str, str]] = {
     "space": ("spaces", "/orgs/{parent_id}/spaces"),
     "site": ("sites", "/orgs/{parent_id}/sites"),
     "team": ("teams", "/orgs/{parent_id}/teams"),
+    "change_request": ("change_requests", "/orgs/{parent_id}/change-requests"),
 }
+# The change request list returns only open change requests that did not come from site findings
+# unless told otherwise, and reviews and changes of merged change requests are the review history.
+_ALL_CHANGE_REQUESTS_PARAMS: dict[str, Any] = {"status": ["draft", "open", "archived", "merged"], "finding": "all"}
 
 
 @dataclasses.dataclass(frozen=False)
@@ -126,7 +138,92 @@ def _lift_site_space_space_id(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+class _CompleteChangesPaginator(SinglePagePaginator):
+    # The changes endpoint has no paging and reports the changes past `limit` only as a `more`
+    # count. A truncated response is dropped and requested once more with a limit that covers every
+    # change, up to MAX_CHANGES_PER_REQUEST. When the diff is larger, or GitBook still truncates, the
+    # rows load with `omitted_changes` set, so the gap is visible in the data and one oversized
+    # change request does not fail the whole table.
+    def __init__(self) -> None:
+        super().__init__()
+        self._retried = False
+        self._retry_limit: Optional[int] = None
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        body = response.json()
+        more = body.get("more") if isinstance(body, dict) else None
+        omitted = int(more) if isinstance(more, int | float) and more > 0 else 0
+        rows = data if data is not None else []
+        if omitted and not self._retried and len(rows) + omitted <= MAX_CHANGES_PER_REQUEST:
+            self._retried = True
+            self._retry_limit = len(rows) + omitted
+            rows.clear()
+            self._has_next_page = True
+            return
+        self._has_next_page = False
+        for row in rows:
+            if isinstance(row, dict):
+                row["omitted_changes"] = omitted
+
+    def update_request(self, request: Request) -> None:
+        if self._has_next_page and self._retry_limit is not None:
+            request.params["limit"] = self._retry_limit
+
+
+def _strip_content_tokens(value: Any) -> None:
+    # Structured GitBook documents can carry `meta.token`, a content token that fetches the
+    # referenced content from the API.
+    if isinstance(value, dict):
+        meta = value.get("meta")
+        if isinstance(meta, dict):
+            meta.pop("token", None)
+        for child in value.values():
+            _strip_content_tokens(child)
+    elif isinstance(value, list):
+        for child in value:
+            _strip_content_tokens(child)
+
+
+def _shape_review(row: dict[str, Any]) -> dict[str, Any]:
+    _strip_content_tokens(row.get("comment"))
+    return row
+
+
+def _drop_download_url(row: dict[str, Any]) -> dict[str, Any]:
+    # A file's download URL can grant access to the file without GitBook permissions, so it is not
+    # copied into the warehouse.
+    row.pop("downloadURL", None)
+    return row
+
+
+def _shape_change(row: dict[str, Any]) -> dict[str, Any]:
+    # Each change type names its subject under its own key; tags are keyed by slug, and a variables
+    # change has no subject object. An unknown change type gets a hash of its payload, so the
+    # primary key stays non-null and stable across syncs.
+    file = row.get("file")
+    if isinstance(file, dict):
+        _drop_download_url(file)
+    attributes = row.get("attributes")
+    if isinstance(attributes, dict):
+        _drop_download_url(attributes)
+
+    if row.get("type") == "variables_edited":
+        row["subject_id"] = "variables"
+        return row
+    for key, id_field in (("page", "id"), ("file", "id"), ("reusableContent", "id"), ("tag", "slug")):
+        subject = row.get(key)
+        if isinstance(subject, dict) and subject.get(id_field) is not None:
+            row["subject_id"] = subject[id_field]
+            return row
+    payload = json.dumps({k: v for k, v in row.items() if k != "omitted_changes"}, sort_keys=True, default=str)
+    row["subject_id"] = "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+    return row
+
+
 _ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
+    "change_request_changes": _shape_change,
+    "change_request_reviews": _shape_review,
+    "files": _drop_download_url,
     "pages": _flatten_pages,
     "site_spaces": _lift_site_space_space_id,
     "team_members": _lift_team_member_user_id,
@@ -140,13 +237,16 @@ def _child_resource(
     inject: dict[str, str],
     bind: Optional[dict[str, str]] = None,
     paginated: bool = True,
+    extra_params: Optional[dict[str, Any]] = None,
     data_selector: str = "items",
     row_map: Optional[Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = None,
     incremental: Optional[IncrementalConfig] = None,
+    single_page_paginator: Optional[SinglePagePaginator] = None,
 ) -> EndpointResource:
     # `bind` maps each path placeholder to the parent row field it is resolved from; `inject` maps
     # parent row fields to the columns they are copied into on every child row.
     params: dict[str, Any] = {"limit": PAGE_SIZE} if paginated else {}
+    params.update(extra_params or {})
     for placeholder, parent_field in (bind or {"parent_id": "id"}).items():
         params[placeholder] = {"type": "resolve", "resource": parent_name, "field": parent_field}
     endpoint: Endpoint = {
@@ -156,7 +256,7 @@ def _child_resource(
         "data_selector_required": True,
     }
     if not paginated:
-        endpoint["paginator"] = "single_page"
+        endpoint["paginator"] = single_page_paginator or "single_page"
     if incremental is not None:
         endpoint["incremental"] = incremental
     resource: EndpointResource = {"name": name, "endpoint": endpoint}
@@ -267,7 +367,8 @@ def gitbook_source(
         resource = next(r for r in built if r.name == endpoint)
         return _source_response(config, resource)
 
-    # Space-, site- and team-scoped fan-out: a two-level chain orgs -> spaces/sites/teams -> child.
+    # Space-, site-, team- and change-request-scoped fan-out: a two-level chain
+    # orgs -> spaces/sites/teams/change requests -> child.
     # With more than one dependent resource the framework disables resume; a retry re-fetches and
     # the merge dedupes on the primary key.
     parent_name, parent_path = _INTERMEDIATE_PARENTS[config.parent]
@@ -275,6 +376,19 @@ def gitbook_source(
         intermediate = _child_resource(parent_name, parent_path, parent_name="orgs", inject={})
         bind = None
         inject = {"id": config.parent_id_key} if config.parent_id_key else {}
+    elif config.parent == "change_request":
+        # Change request rows carry their space id, which the space-scoped child path binds.
+        intermediate = _child_resource(
+            parent_name,
+            parent_path,
+            parent_name="orgs",
+            inject={},
+            extra_params=_ALL_CHANGE_REQUESTS_PARAMS,
+        )
+        bind = {"space_id": "space", "parent_id": "id"}
+        inject = {"space": "space_id"}
+        if config.parent_id_key:
+            inject["id"] = config.parent_id_key
     else:
         # Site and team paths are nested under the organization, so the intermediate rows carry
         # the organization id for the child path to bind.
@@ -295,9 +409,11 @@ def gitbook_source(
                 inject=inject,
                 bind=bind,
                 paginated=config.paginated,
+                extra_params=config.params,
                 data_selector=config.data_selector,
                 row_map=_ROW_MAPS.get(endpoint),
                 incremental=_incremental_config(config, should_use_incremental_field, incremental_field),
+                single_page_paginator=_CompleteChangesPaginator() if endpoint == "change_request_changes" else None,
             ),
         ],
     }

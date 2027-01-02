@@ -37,6 +37,7 @@ export async function submitWithWarmRunRetry<T>(
     disposables.add(() => () => controller.abort(), key, { pauseOnPageHidden: false })
     try {
         while (true) {
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (controller.signal.aborted) {
                 throw controller.signal.reason
             }

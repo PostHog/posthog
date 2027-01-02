@@ -25,7 +25,7 @@ import {
 
 import { AiVisibilityTopicInput } from './AiVisibilityTopicInput'
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
-import { promptLines } from './utils'
+import { PROMPT_PERSONAL_DATA_NOTE, promptLines } from './utils'
 
 export const ContentAutopilotPromptAddModal = (): JSX.Element => {
     const { addPromptsOpen, addPromptsSubmitting } = useValues(contentAutopilotPromptsLogic)
@@ -73,7 +73,8 @@ export const ContentAutopilotPromptAddModal = (): JSX.Element => {
                             data-attr="content-autopilot-prompts-add-text"
                         />
                         <FieldDescription>
-                            One prompt per line. A prompt that is already tracked gets the topic below.
+                            One prompt per line. A prompt that is already tracked gets the topic below.{' '}
+                            {PROMPT_PERSONAL_DATA_NOTE}
                         </FieldDescription>
                     </Field>
                     <Field>

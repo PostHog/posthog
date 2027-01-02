@@ -1124,6 +1124,7 @@ describe('Tool Filtering - Feature Flags', () => {
             'billing-project-features-get',
             'billing-project-products-summary-get',
             'billing-project-usage-status-get',
+            'billing-self-build-cost-get',
         ]
         const off = getToolsForFeatures({ featureFlags: { 'organization-billing-api': false } })
         for (const tool of gated) {
@@ -1251,12 +1252,13 @@ describe('Tool Filtering - Feature Flags', () => {
                 'release-objects',
                 'signals-monitor-pr',
                 'today-custom-places',
+                'dashboard-v2-users',
             ])
         )
         expect(flags).toContain('ai-observability-composite-validation')
         expect(allFlags).not.toContain('dashboard-widgets')
         expect(allFlags).not.toContain('self-driving-usage-mcp')
-        expect(flags).toHaveLength(37)
+        expect(flags).toHaveLength(38)
     })
 
     it('keeps human and task context wiki tools on separate scopes', () => {

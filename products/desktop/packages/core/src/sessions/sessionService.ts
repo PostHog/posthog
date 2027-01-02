@@ -58,7 +58,11 @@ import {
   TRANSCRIPT_TAIL_WINDOW,
   TranscriptBoundaries,
 } from "@posthog/shared";
-import { ANALYTICS_EVENTS } from "@posthog/shared/analytics-events";
+import {
+  ANALYTICS_EVENTS,
+  type PromptSendType,
+  type PromptSentProperties,
+} from "@posthog/shared/analytics-events";
 import {
   type CloudTaskPermissionRequestUpdate,
   type CloudTaskUpdatePayload,
@@ -129,6 +133,10 @@ import {
   planPermissionResponse,
   resolveAllowAlwaysUpgradeMode,
 } from "./permissionResponse";
+import {
+  promptAttachmentProperties,
+  promptBlockAttachmentProperties,
+} from "./promptAnalytics";
 import {
   collapseSupersededToolCallUpdates,
   convertStoredEntriesToEvents,
@@ -4398,7 +4406,9 @@ export class SessionService {
       is_initial: session.events.length === 0,
       execution_type: "local",
       prompt_length_chars: promptText.length,
-    });
+      send_type: "new",
+      ...promptBlockAttachmentProperties(blocks),
+    } satisfies PromptSentProperties);
 
     // Show the user's message in the chat immediately, before any respawn
     this.applyOptimisticPrompt(session.taskRunId, blocks, promptText);
@@ -4536,8 +4546,10 @@ export class SessionService {
       is_initial: false,
       execution_type: "local",
       prompt_length_chars: promptText.length,
+      send_type: "steer",
+      ...promptBlockAttachmentProperties(blocks),
       is_steer: true,
-    });
+    } satisfies PromptSentProperties);
 
     return this.d.trpc.agent.prompt.mutate({
       sessionId: session.taskRunId,
@@ -4652,7 +4664,9 @@ export class SessionService {
       is_initial: false,
       execution_type: "local",
       prompt_length_chars: promptText.length,
-    });
+      send_type: "queued",
+      ...promptBlockAttachmentProperties(blocks),
+    } satisfies PromptSentProperties);
 
     try {
       const result = await this.sendLocalPrompt(session, blocks, promptText);
@@ -5056,8 +5070,13 @@ export class SessionService {
   private async sendCloudPrompt(
     session: AgentSession,
     prompt: string | ContentBlock[],
-    options?: { skipQueueGuard?: boolean; steer?: boolean },
+    options?: { skipQueueGuard?: boolean; steer?: boolean; queued?: boolean },
   ): Promise<{ stopReason: string }> {
+    const sendType: PromptSendType = options?.steer
+      ? "steer"
+      : options?.queued
+        ? "queued"
+        : "new";
     const normalizedPrompt = await this.resolveCloudPrompt(prompt);
     const transport = this.d.h.getCloudPromptTransport(normalizedPrompt);
     if (
@@ -5096,7 +5115,7 @@ export class SessionService {
             "Cloud run couldn't start. Check that GitHub is connected for this project, then try again.",
         );
       }
-      return this.resumeCloudRun(session, normalizedPrompt);
+      return this.resumeCloudRun(session, normalizedPrompt, sendType);
     }
 
     if (session.cloudStatus !== "in_progress") {
@@ -5270,8 +5289,10 @@ export class SessionService {
       is_initial: session.events.length === 0,
       execution_type: "cloud",
       prompt_length_chars: transport.promptText.length,
+      send_type: sendType,
+      ...promptAttachmentProperties(transport.filePaths),
       ...(options?.steer ? { is_steer: true } : {}),
-    });
+    } satisfies PromptSentProperties);
 
     try {
       const result = await this.d.trpc.cloudTask.sendCommand.mutate({
@@ -5286,7 +5307,7 @@ export class SessionService {
       if (!result.success) {
         if (result.status === 409 && !options?.steer) {
           this.d.store.clearTailOptimisticItems(session.taskRunId);
-          return this.resumeCloudRun(session, normalizedPrompt);
+          return this.resumeCloudRun(session, normalizedPrompt, sendType);
         }
         throw new Error(result.error ?? "Failed to send cloud command");
       }
@@ -5419,6 +5440,7 @@ export class SessionService {
       try {
         await this.sendCloudPrompt(session, combined, {
           skipQueueGuard: true,
+          queued: true,
         });
       } catch (err) {
         this.d.log.warn("Cloud queue dispatch failed; re-enqueueing", {
@@ -5490,6 +5512,7 @@ export class SessionService {
   private async resumeCloudRun(
     session: AgentSession,
     prompt: string | ContentBlock[],
+    sendType: PromptSendType = "new",
   ): Promise<{ stopReason: string }> {
     const normalizedPrompt = await this.resolveCloudPrompt(prompt);
     const authStatus = await this.getAuthCredentialsStatus();
@@ -5736,7 +5759,9 @@ export class SessionService {
       is_initial: false,
       execution_type: "cloud",
       prompt_length_chars: transport.promptText.length,
-    });
+      send_type: sendType,
+      ...promptAttachmentProperties(transport.filePaths),
+    } satisfies PromptSentProperties);
 
     return { stopReason: "queued" };
   }

@@ -15,6 +15,9 @@ StreamType = Literal[
     "permission_group_members",
     "user_credit_usage",
     "agent_credit_usage",
+    "views",
+    "credit_access_policies",
+    "credit_access_policy_assignments",
 ]
 
 
@@ -63,6 +66,11 @@ NOTION_ENDPOINTS: dict[str, NotionEndpointConfig] = {
         stream_type="comments",
         partition_key="created_time",
     ),
+    "views": NotionEndpointConfig(
+        name="views",
+        stream_type="views",
+        partition_key="created_time",
+    ),
     # Admin API endpoints: they need an organization bot token, and the organization must be on the Enterprise plan.
     "permission_groups": NotionEndpointConfig(
         name="permission_groups",
@@ -89,6 +97,18 @@ NOTION_ENDPOINTS: dict[str, NotionEndpointConfig] = {
         stream_type="agent_credit_usage",
         admin_scope="workflows:read",
         admin_path="/v1/spaces/{workspace_id}/agents/credit_usage",
+    ),
+    "credit_access_policies": NotionEndpointConfig(
+        name="credit_access_policies",
+        stream_type="credit_access_policies",
+        admin_scope="credit-limit-policy:read",
+        admin_path="/v1/spaces/{workspace_id}/policies/credit_access",
+    ),
+    "credit_access_policy_assignments": NotionEndpointConfig(
+        name="credit_access_policy_assignments",
+        stream_type="credit_access_policy_assignments",
+        admin_scope="credit-limit-policy:read",
+        admin_path="/v1/spaces/{workspace_id}/policies/credit_access",
     ),
 }
 

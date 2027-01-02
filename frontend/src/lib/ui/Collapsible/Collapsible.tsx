@@ -31,6 +31,7 @@ export interface CollapsibleProps extends CollapsiblePrimitiveProps {
 
 function CollapsibleRoot({ variant = 'menu', children, ...rest }: CollapsibleProps): JSX.Element {
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <CollapsibleContext.Provider value={{ variant }}>
             <CollapsiblePrimitive {...rest}>{children}</CollapsiblePrimitive>
         </CollapsibleContext.Provider>
@@ -81,6 +82,7 @@ const CollapsibleTrigger = forwardRef<HTMLButtonElement, CollapsibleTriggerProps
                         {children}
                     </Label>
                     {!hideChevron && (
+                        // oxlint-disable-next-line react-doctor/no-transition-all
                         <IconChevronRight
                             aria-hidden={true}
                             className="size-3 text-tertiary opacity-50 group-hover:opacity-100 transition-all duration-150 group-data-[panel-open]:rotate-90"

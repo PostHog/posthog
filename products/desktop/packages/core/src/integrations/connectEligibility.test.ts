@@ -11,6 +11,7 @@ describe("classifyGithubCallback", () => {
     ["", "success"],
     ["github_install_pending", "pending_org_approval"],
     ["installation_not_authorized", "not_authorized"],
+    ["installation_owner_required", "not_authorized"],
     ["access_denied", "error"],
   ])("maps %s to %s", (code, expected) => {
     expect(classifyGithubCallback(code)).toBe(expected);

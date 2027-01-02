@@ -170,3 +170,84 @@ def test_campaign_child_with_vwo_errors_still_fails() -> None:
     assert isinstance(result.raised, ValueError)
     assert "Authentication Failed" in str(result.raised)
     assert result.rows == []
+
+
+def rules_script(projects: list[dict[str, Any]], rules: dict[str, list[ScriptedResponse]]) -> Any:
+    return route(
+        {
+            "/accounts/123/projects": [collection(projects, False)],
+            "/accounts/123/features": [collection([{"id": 7}, {"id": 8}])],
+            **{f"/accounts/123/environments/{path}/rules": responses for path, responses in rules.items()},
+        }
+    )
+
+
+def test_feature_flag_rules_fan_out_over_each_environment_and_flag() -> None:
+    projects = [
+        {"id": 1, "environments": [{"id": 10, "token": "sdk-key-a"}, {"id": 20, "token": "sdk-key-b"}]},
+        {"id": 2, "environments": [{"id": 20, "token": "sdk-key-b"}]},
+    ]
+    result = driver().run(
+        "feature_flag_rules",
+        rules_script(
+            projects,
+            {
+                "10/features/7": [collection([{"id": i} for i in range(25)]), collection([{"id": 25}])],
+                "10/features/8": [ScriptedResponse(status=404, json={})],
+                "20/features/7": [ScriptedResponse(status=400, json={})],
+                "20/features/8": [collection([{"id": 99, "featureId": 8}], False)],
+            },
+        ),
+    )
+    assert result.raised is None
+    assert [(row["environment_id"], row["feature_id"], row["id"]) for row in result.rows] == [
+        *[(10, 7, i) for i in range(26)],
+        (20, 8, 99),
+    ]
+    assert [request.param("offset") for request in result.requests if request.path.endswith("10/features/7/rules")] == [
+        "0",
+        "25",
+    ]
+    assert result.committed_states == []
+
+
+@pytest.mark.parametrize(
+    "projects",
+    [[], [{"id": 1}], [{"id": 1, "environments": None}], [{"id": 1, "environments": [{"name": "no id"}]}]],
+)
+def test_feature_flag_rules_without_environments_make_no_rule_requests(projects: list[dict[str, Any]]) -> None:
+    result = driver().run("feature_flag_rules", rules_script(projects, {}))
+    assert result.raised is None
+    assert result.rows == []
+    assert [request.path for request in result.requests] == ["/api/v2/accounts/123/projects"]
+
+
+def test_feature_flag_rule_with_vwo_errors_still_fails() -> None:
+    result = driver().run(
+        "feature_flag_rules",
+        rules_script(
+            [{"id": 1, "environments": [{"id": 10}]}],
+            {
+                "10/features/7": [
+                    ScriptedResponse(json={"_errors": [{"code": 401, "message": "Authentication Failed"}]})
+                ]
+            },
+        ),
+    )
+    assert isinstance(result.raised, ValueError)
+    assert error_message_matches(str(result.raised), VWOSource().get_non_retryable_errors())
+
+
+@pytest.mark.parametrize(
+    "environments,expected",
+    [
+        ([{"id": 10, "name": "Production", "token": "sdk-key"}], [{"id": 10, "name": "Production"}]),
+        ([{"id": 10}, "unexpected"], [{"id": 10}, "unexpected"]),
+        ([], []),
+        (None, None),
+    ],
+)
+def test_projects_drop_environment_sdk_keys(environments: Any, expected: Any) -> None:
+    result = driver().run("projects", [collection([{"id": 1, "environments": environments}], False)])
+    assert result.raised is None
+    assert result.rows == [{"id": 1, "environments": expected}]

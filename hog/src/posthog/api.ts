@@ -6,6 +6,7 @@ import type { RuntimeFetch } from '@/core/runtime'
 import { parseOrThrow, type Schema } from '@/core/schema'
 import { VERSION } from '@/version'
 
+import type { AccessKey } from './access-key'
 import { hostUrl } from './host'
 import type { KeySession } from './key-session'
 import { challengedScopes, fewestScopes, isScopeName, stepUpCommand, workloadScopesHint } from './scope-challenge'
@@ -175,6 +176,17 @@ export function stepUpRequired(
     })
 }
 
+// A key hog keeps names the command that replaces it, so an OAuth login isn't told to check a personal
+// API key. A key from the environment or --dotenv-file is replaced where it was set, and a new login
+// wouldn't take its place.
+export function rejectedKeyHint(key: AccessKey, stored: boolean): string {
+    if (!stored) {
+        return 'Check that HOG_PERSONAL_API_KEY holds a valid personal API key.'
+    }
+    const { rejected, fix } = key.status()
+    return `${rejected} Run \`${fix}\` to get a new one.`
+}
+
 // A DRF error body. `type` is the DRF error type, such as `validation_error`.
 // A field of another type reads as missing, so the others still reach the error message.
 const DRFErrorBody = z.object({
@@ -291,8 +303,8 @@ export class PostHogApi {
     private failure(status: number, body: unknown): ApiError {
         const error = DRFErrorBody.safeParse(body).data ?? {}
         const hints: Record<number, string> = {
-            401: 'Check that the personal API key is valid.',
-            403: 'Check that the personal API key has access to this project.',
+            401: rejectedKeyHint(this.session.current, this.session.stored),
+            403: 'Check that your login or key has access to this project.',
             404: 'Check the host and the project ID.',
         }
         return new ApiError(status, error.code ?? `http_${status}`, `PostHog answered with HTTP ${status}.`, {

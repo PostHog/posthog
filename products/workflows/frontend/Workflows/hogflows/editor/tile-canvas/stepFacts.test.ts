@@ -251,6 +251,40 @@ describe('stepFacts', () => {
         expect(stepFacts(workflow([action]), action).fields).toContainEqual(['Waits for', waitsFor])
     })
 
+    it.each<[string, Record<string, number> | undefined, string | undefined, string, string]>([
+        [
+            'before its experiment loads',
+            undefined,
+            undefined,
+            'Split set in the experiment',
+            'Split set in the experiment',
+        ],
+        ['with its experiment split', { control: 80, test: 20 }, '80% / 20%', '80% of people', '20% of people'],
+        ['once a variant ships', { control: 0, test: 100 }, '0% / 100%', 'No new people', 'Shipped to everyone'],
+    ])('reads a published A/B test %s', (_, split, detail, controlRule, challengerRule) => {
+        const action = step('ab', 'ab_test', { experiment_id: 7 })
+
+        expect(stepView(workflow([action]), action, undefined, undefined, split).facts).toMatchObject({
+            headline: 'A/B test',
+            detail,
+            fields: [
+                ['Control', controlRule],
+                ['Challenger', challengerRule],
+            ],
+        })
+    })
+
+    it('names the arm of a published holdout as the holdout', () => {
+        const action = step('ab', 'ab_test', { experiment_id: 7, holdout: true })
+
+        expect(
+            stepView(workflow([action]), action, undefined, undefined, { control: 50, test: 50 }).facts.fields
+        ).toEqual([
+            ['Control', '50% of people'],
+            ['Holdout', '50% of people'],
+        ])
+    })
+
     it('describes a split path whose condition joins filter groups', () => {
         const plan = (value: string): Config => ({ key: 'plan', type: 'person', value: [value], operator: 'exact' })
         const groupedSplit = step('by_plan', 'conditional_branch', {

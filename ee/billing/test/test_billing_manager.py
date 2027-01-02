@@ -253,6 +253,21 @@ class TestBillingManager(BaseTest):
         assert BillingManager(license).get_billing(self.organization) == read_only_response
         assert stored_organization()["customer_id"] == "cus_example"
 
+    @time_machine.travel("2026-08-03T04:00:00Z", tick=False)
+    def test_update_license_details_does_not_write_a_stale_key_back(self) -> None:
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="id::old",
+            plan="enterprise",
+            valid_until=datetime.datetime(2026, 8, 1, tzinfo=datetime.UTC),
+        )
+        License.objects.filter(pk=license.pk).update(key="id::new")
+
+        BillingManager(license).update_license_details(cast(BillingStatus, {"license": {"type": "enterprise"}}))
+
+        stored_license = License.objects.get(pk=license.pk)
+        assert stored_license.key == "id::new"
+        assert stored_license.valid_until == datetime.datetime(2026, 9, 2, 4, tzinfo=datetime.UTC)
+
     @parameterized.expand(
         [
             ("with_ip", "203.0.113.7", True),

@@ -5,14 +5,17 @@ import { DeleteKeyResult, KeyStore, SessionKey } from '~/ingestion/pipelines/ses
 
 const MEMORY_CACHE_MAX_SIZE = 1_000_000
 const MEMORY_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
+const CLEARTEXT_CACHE_TTL_MS = 60 * 1000
 
 export class MemoryCachedKeyStore implements KeyStore {
     private readonly cache: LRUCache<string, SessionKey>
+    private readonly cleartextTtlMs: number
 
     constructor(
         private readonly delegate: KeyStore,
-        options?: { maxSize?: number; ttlMs?: number }
+        options?: { maxSize?: number; ttlMs?: number; cleartextTtlMs?: number }
     ) {
+        this.cleartextTtlMs = options?.cleartextTtlMs ?? CLEARTEXT_CACHE_TTL_MS
         this.cache = new LRUCache({
             max: options?.maxSize ?? MEMORY_CACHE_MAX_SIZE,
             ttl: options?.ttlMs ?? MEMORY_CACHE_TTL_MS,
@@ -31,8 +34,9 @@ export class MemoryCachedKeyStore implements KeyStore {
         // Serve a cached key if one exists, so repeated new-session sightings within a batch (grouped
         // per session) don't each hit KMS/DynamoDB — the delegate's generateKey is idempotent, so a
         // cached key is the same key it would return anyway.
+        // A cached cleartext answer only says no key existed at that read, so it must not stand in for a new key.
         const cached = this.cache.get(this.cacheKey(sessionId, teamId))
-        if (cached) {
+        if (cached && cached.sessionState !== 'cleartext') {
             return cached
         }
 
@@ -51,6 +55,11 @@ export class MemoryCachedKeyStore implements KeyStore {
     }
 
     private store(sessionId: string, teamId: number, key: SessionKey): SessionKey {
+        // From DynamoDB, cleartext means no key was found yet, so the answer must not outlive a key written later.
+        if (key.sessionState === 'cleartext') {
+            this.cache.set(this.cacheKey(sessionId, teamId), key, { ttl: this.cleartextTtlMs })
+            return key
+        }
         const retained: SessionKey = {
             ...key,
             plaintextKey: copyToOwnMemory(key.plaintextKey),

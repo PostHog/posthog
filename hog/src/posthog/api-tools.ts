@@ -12,7 +12,7 @@ import { EXIT_FAILURE, EXIT_NEEDS_PERSON, HogError } from '@/core/errors'
 import { withoutPosthogPrefix } from '@/core/text'
 import { VERSION } from '@/version'
 
-import { ApiError, stepUpRequired } from './api'
+import { ApiError, rejectedKeyHint, stepUpRequired } from './api'
 import type { Credentials } from './credentials'
 import type { OrganizationId, ProjectId } from './ids'
 import { addToKeyHint, canStepUp, isScopeName, workloadScopesHint } from './scope-challenge'
@@ -209,7 +209,9 @@ export function toHogError(error: ApiToolError, tool?: string, credentials?: Cre
             return new HogError(error.code, error.message, 'Check the host and your network connection.')
         case 'api_error': {
             const hints: Record<number, string> = {
-                401: 'Check that the personal API key is valid.',
+                401: credentials
+                    ? rejectedKeyHint(credentials.key, credentials.storage !== null)
+                    : 'Run `hog auth status` to check your login.',
                 404: 'Check the IDs in the input, and the project ID.',
             }
             const status = error.status ?? 500

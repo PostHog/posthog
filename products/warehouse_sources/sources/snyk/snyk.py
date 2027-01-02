@@ -479,6 +479,10 @@ def _build_fanout(
         "data_selector": endpoint_config.data_selector,
         "paginator": SnykJSONAPIPaginator(host),
     }
+    if endpoint_config.fanout_ignored_statuses:
+        child_endpoint["response_actions"] = [
+            {"status_code": status, "action": "ignore"} for status in endpoint_config.fanout_ignored_statuses
+        ]
     child_resource: EndpointResource = {
         "name": endpoint,
         "endpoint": child_endpoint,

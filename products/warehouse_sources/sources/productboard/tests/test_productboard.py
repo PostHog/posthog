@@ -90,15 +90,55 @@ class TestPagination:
         assert result.saved_states == [ProductboardResumeConfig(next_url=page2_url)]
         assert result.urls[1] == page2_url
 
-    def test_notes_incremental_sends_server_filter(self):
+    @pytest.mark.parametrize(
+        "endpoint, incremental_field, last_value, expected_query",
+        [
+            (
+                "notes",
+                "updatedAt",
+                datetime(2023, 10, 1, 10, 0, 0, tzinfo=UTC),
+                {"updatedFrom": ("2023-10-01T10:00:00Z",)},
+            ),
+            ("notes", "createdAt", date(2023, 10, 1), {"createdFrom": ("2023-10-01T00:00:00Z",)}),
+            # The analytics filter takes a calendar date; a date-time value is rejected.
+            ("member_activities", "date", date(2025, 10, 1), {"dateFrom": ("2025-10-01",)}),
+            ("member_activities", "date", datetime(2025, 10, 1, 23, 30, 0, tzinfo=UTC), {"dateFrom": ("2025-10-01",)}),
+            ("member_activities", "date", "2025-10-01", {"dateFrom": ("2025-10-01",)}),
+        ],
+    )
+    def test_incremental_sends_server_filter(self, endpoint, incremental_field, last_value, expected_query):
         result = _driver().run(
-            "notes",
-            [_page({"data": [{"id": "n1"}], "links": {}})],
-            incremental_field="updatedAt",
-            db_incremental_field_last_value=datetime(2023, 10, 1, 10, 0, 0, tzinfo=UTC),
+            endpoint,
+            [_page({"data": [{"id": "r1"}], "links": {}})],
+            incremental_field=incremental_field,
+            db_incremental_field_last_value=last_value,
         )
 
-        assert result.queries[0] == {"updatedFrom": ("2023-10-01T10:00:00Z",)}
+        assert result.queries[0] == expected_query
+
+    def test_member_activities_full_refresh_walks_every_page_without_a_date_filter(self):
+        url = "https://api.productboard.com/v2/analytics/member-activities"
+        page2_url = f"{url}?pageCursor=c2"
+
+        result = _driver().run(
+            "member_activities",
+            [
+                _page(
+                    {
+                        "data": [{"memberId": "m1", "date": "2025-10-01", "activeFlag": True}],
+                        "links": {"next": page2_url},
+                    }
+                ),
+                _page(
+                    {"data": [{"memberId": "m1", "date": "2025-10-02", "activeFlag": False}], "links": {"next": None}}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.urls == [url, page2_url]
+        assert result.queries[0] == {}
+        assert [(r["memberId"], r["date"]) for r in result.rows] == [("m1", "2025-10-01"), ("m1", "2025-10-02")]
 
 
 class TestRelationshipFanout:
@@ -152,3 +192,32 @@ class TestRelationshipFanout:
         assert result.raised is None
         assert result.paths == ["/v2/notes", "/v2/notes/n1/relationships", "/v2/notes/n2/relationships"]
         assert [(row["note_id"], row["type"], row["target_id"]) for row in result.rows] == [("n2", "customer", "c1")]
+
+
+class TestTeamMembersFanout:
+    def test_walks_every_team_tags_rows_with_the_team_and_skips_a_deleted_team(self):
+        member = {"type": "member", "fields": {"name": "[redacted]", "email": "[redacted]"}, "links": {}}
+        members_page2_url = "https://api.productboard.com/v2/teams/t1/members?pageCursor=c2"
+
+        result = _driver().run(
+            "team_members",
+            [
+                _page({"data": [{"id": "t1"}, {"id": "t2"}, {"id": "t3"}], "links": {"next": None}}),
+                _page({"data": [{"id": "m1", **member}], "links": {"next": members_page2_url}}),
+                _page({"data": [{"id": "m2", **member}], "links": {"next": None}}),
+                ScriptedResponse(status=404, json={"errors": [{"code": "not_found"}]}),
+                _page({"data": [{"id": "m1", **member}], "links": {"next": None}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v2/teams",
+            "/v2/teams/t1/members",
+            "/v2/teams/t1/members",
+            "/v2/teams/t2/members",
+            "/v2/teams/t3/members",
+        ]
+        # One member in two teams gives two rows, kept apart by the team id in the key.
+        assert [(row["team_id"], row["id"]) for row in result.rows] == [("t1", "m1"), ("t1", "m2"), ("t3", "m1")]
+        assert all("target_id" not in row and "target_type" not in row for row in result.rows)

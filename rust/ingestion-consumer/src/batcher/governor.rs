@@ -11,7 +11,7 @@
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use crate::routing::Candidate;
+use common_worker_routing::routing::Candidate;
 
 const RTT_TIME_CONSTANT: Duration = Duration::from_secs(10);
 
@@ -287,8 +287,8 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::aperture::{ring_slice, sorted_ring};
-    use crate::worker_registry::WorkerId;
+    use common_worker_routing::aperture::{ring_slice, sorted_ring};
+    use common_worker_routing::worker_registry::WorkerId;
 
     const STEP: Duration = Duration::from_secs(1);
     const BUDGET: Duration = Duration::from_secs(1);

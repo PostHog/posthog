@@ -5,6 +5,10 @@ from uuid import uuid4
 import pytest
 from posthog.test.base import BaseTest, _create_event, flush_persons_and_events
 
+from parameterized import parameterized
+
+from posthog.schema import HogQLQueryModifiers
+
 from posthog.hogql.query import execute_hogql_query
 
 from products.web_analytics.backend.hogql_queries.bot_definitions import BOT_DEFINITIONS
@@ -355,6 +359,47 @@ class TestTrafficTypeIntegration(BaseTest):
         assert len(result_uas) == len(regular_uas)
         for ua in regular_uas:
             assert ua in result_uas, f"Regular UA should pass bot filter: {ua[:50]}"
+
+    @parameterized.expand(
+        [
+            ("regular_traffic", "NOT `$virt_is_bot`", False),
+            ("bots", "`$virt_traffic_category` != 'regular'", True),
+        ]
+    )
+    def test_filter_keeps_the_same_rows_when_it_stays_out_of_prewhere(
+        self, _name: str, classification: str, keeps_bots: bool
+    ):
+        tag = uuid4().hex
+        renderer_ua = (
+            "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+        )
+        events: list[tuple[str, str | None, bool]] = [
+            (ua, None, is_bot) for ua, _category, is_bot, _traffic_category in CLASSIFICATION_CASES
+        ]
+        events.append((renderer_ua, "66.249.84.5", True))
+        for i, (ua, ip, _is_bot) in enumerate(events):
+            self._create_tagged_event(
+                tag=tag,
+                distinct_id=f"split-{i}",
+                event="test_bot_filter_split",
+                team=self.team,
+                properties={"$raw_user_agent": ua, "$lib": "web", "case": str(i), **({"$ip": ip} if ip else {})},
+            )
+        flush_persons_and_events()
+
+        response = execute_hogql_query(
+            f"""
+            SELECT properties.case FROM events
+            WHERE properties._test_tag = '{tag}' AND {classification} AND event = 'test_bot_filter_split'
+            LIMIT 10000
+            """,
+            self.team,
+            modifiers=HogQLQueryModifiers(keepBotClassificationOutOfPrewhere=True),
+        )
+
+        assert response.clickhouse is not None and "PREWHERE" in response.clickhouse
+        expected = {str(i) for i, (_ua, _ip, is_bot) in enumerate(events) if is_bot == keeps_bots}
+        assert {row[0] for row in response.results} == expected
 
     def test_group_by_virt_traffic_type(self):
         tag = uuid4().hex

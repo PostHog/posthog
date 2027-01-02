@@ -5,6 +5,7 @@ import { Skeleton, Text } from '@posthog/quill'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { isUUIDLike } from 'lib/utils/guards'
 import { organizationLogic } from 'scenes/organizationLogic'
 import type { SceneExport } from 'scenes/sceneTypes'
 
@@ -25,10 +26,13 @@ export function ServiceAccountScene({ id: accountId }: { id: string }): JSX.Elem
     if (!currentOrganization || !receivedFeatureFlags) {
         return todayRailNav ? <Skeleton className="h-32" /> : <LemonSkeleton className="h-32" />
     }
-    if (!enabled || !isAdminOrOwner) {
+    // The id goes into API paths, so a path-shaped value must not reach the page logic.
+    if (!enabled || !isAdminOrOwner || !isUUIDLike(accountId)) {
         const message = !enabled
             ? 'Service accounts are not enabled for this organization.'
-            : 'Only organization admins can manage service accounts.'
+            : !isAdminOrOwner
+              ? 'Only organization admins can manage service accounts.'
+              : "This service account doesn't exist."
         return todayRailNav ? <Text size="xs">{message}</Text> : <LemonBanner type="info">{message}</LemonBanner>
     }
 

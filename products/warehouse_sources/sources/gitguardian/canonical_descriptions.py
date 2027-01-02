@@ -144,6 +144,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "content": "Entry content: a user note (type note, comment) or a system action (type action, content_key, data).",
         },
     },
+    "honeytoken_activity_logs": {
+        "description": "One entry in the activity history of a honeytoken: a system action (creation, revocation, reset, ...) or a user note, in chronological order.",
+        "docs_url": "https://api.gitguardian.com/docs#tag/Honeytoken-Activity-Logs",
+        "columns": {
+            "id": "Unique identifier of the activity log entry.",
+            "honeytoken_id": "Identifier of the honeytoken the entry belongs to.",
+            "honey_token_deployment_id": "Identifier of the honeytoken deployment the entry relates to. Null when the entry is not tied to a deployment.",
+            "member": "Workspace member at the origin of the entry (id, name, email, access_level). Null for system actions.",
+            "api_token_id": "Identifier of the API token at the origin of the entry, if it came through the API.",
+            "created_at": "Date and time the entry was created.",
+            "updated_at": "Date and time the entry was last updated. Null if it was never modified.",
+            "content": "Entry content: a user note (type note, comment) or a system action (type action, content_key, data).",
+        },
+    },
     "secret_detectors": {
         "description": "A secret detector GitGuardian uses to match secrets, with its category and the incident counts it produced in your workspace.",
         "docs_url": "https://api.gitguardian.com/docs#tag/Secret-Detectors",

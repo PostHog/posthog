@@ -14,6 +14,7 @@ from products.warehouse_sources.sources.fintoc.settings import (
     API_VERSION,
     AUTH_ERROR,
     ENDPOINTS,
+    FISCAL_LINK_TOKEN_ERROR,
     LINK_TOKEN_ERROR,
     PERMISSION_ERROR,
 )
@@ -23,6 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     ExternalDataSourceType,
     ExternalWebhookInfo,
     FieldType,
+    IncrementalFieldType,
     ReleaseStatus,
     ResumableSource,
     ResumableSourceManager,
@@ -42,6 +44,13 @@ from products.warehouse_sources.sources.sdk import (
 
 if TYPE_CHECKING:
     from products.warehouse_sources.sources.sdk import HogFunctionTemplateDC
+
+
+def _link_tokens(config: FintocSourceConfig, name: str) -> list[str]:
+    endpoint = ENDPOINTS.get(name)
+    if endpoint is not None and endpoint.link_token == "fiscal":
+        return parse_link_tokens(config.fiscal_link_tokens)
+    return parse_link_tokens(config.link_tokens)
 
 
 @SourceRegistry.register
@@ -74,6 +83,7 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
             keywords=["payments", "open banking", "fintech", "latam"],
             caption="Enter your Fintoc secret API key. Test keys import test data; live keys import live data. "
             "Open banking accounts and movements need link tokens saved when exchanging links. "
+            "Fiscal invoices, tax returns, and tax statements need the link tokens of fiscal links. "
             "Full refresh includes all available records. Optional webhook sync imports only event-delivered changes after the initial backfill.",
             fields=cast(
                 list[FieldType],
@@ -90,6 +100,14 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
                         name="link_tokens",
                         placeholder="",
                         label="Link tokens (comma-separated)",
+                        type=SourceFieldInputConfigType.PASSWORD,
+                        required=False,
+                        secret=True,
+                    ),
+                    SourceFieldInputConfig(
+                        name="fiscal_link_tokens",
+                        placeholder="",
+                        label="Fiscal link tokens (comma-separated)",
                         type=SourceFieldInputConfigType.PASSWORD,
                         required=False,
                         secret=True,
@@ -119,6 +137,7 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
             "invalid_api_key": AUTH_ERROR,
             "invalid_link_token": AUTH_ERROR,
             LINK_TOKEN_ERROR: LINK_TOKEN_ERROR,
+            FISCAL_LINK_TOKEN_ERROR: FISCAL_LINK_TOKEN_ERROR,
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
@@ -138,7 +157,7 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
         if not config.api_key or not config.api_key.isascii() or any(char.isspace() for char in config.api_key):
             return False, "Enter a Fintoc secret API key without spaces or unsupported characters."
         return FintocAPI(config.api_key, self.resolve_api_version(api_version)).validate_credentials(
-            schema_name, parse_link_tokens(config.link_tokens)
+            schema_name, _link_tokens(config, schema_name or "links")
         )
 
     def get_schemas(
@@ -153,10 +172,20 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
         return [
             SourceSchema(
                 name=name,
-                supports_incremental=False,
+                supports_incremental=endpoint.incremental_field is not None,
                 supports_append=False,
+                incremental_fields=[
+                    {
+                        "label": endpoint.incremental_field,
+                        "type": IncrementalFieldType.DateTime,
+                        "field": endpoint.incremental_field,
+                        "field_type": IncrementalFieldType.DateTime,
+                    }
+                ]
+                if endpoint.incremental_field
+                else [],
                 supports_webhooks=bool(endpoint.webhook_events),
-                should_sync_default=not endpoint.requires_link_token or bool(parse_link_tokens(config.link_tokens)),
+                should_sync_default=not endpoint.link_token or bool(_link_tokens(config, name)),
             )
             for name, endpoint in ENDPOINTS.items()
             if names is None or name in names
@@ -211,7 +240,7 @@ class FintocSource(ResumableSource[FintocSourceConfig, FintocResumeState], Webho
     ) -> SourceResponse:
         response = FintocAPI(config.api_key, self.resolve_api_version(inputs.api_version)).source(
             inputs.schema_name,
-            parse_link_tokens(config.link_tokens),
+            _link_tokens(config, inputs.schema_name),
             inputs,
             resumable_source_manager,
         )

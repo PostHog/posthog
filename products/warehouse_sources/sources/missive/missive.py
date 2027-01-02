@@ -319,6 +319,8 @@ def _fan_out_steps(
             last_activity = _timestamp(parent, "last_activity_at")
             if parent_watermark is not None and last_activity is not None and last_activity < parent_watermark:
                 continue
+            if config.parent_count_field is not None and parent.get(config.parent_count_field) == 0:
+                continue
             yield from child_steps(parent_id, PagePosition())
 
         if next_page is None:

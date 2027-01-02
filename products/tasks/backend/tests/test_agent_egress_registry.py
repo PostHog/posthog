@@ -30,7 +30,8 @@ from products.tasks.backend.logic.services.connection_token import (
     get_primary_sandbox_jwt_kid,
     reset_sandbox_jwt_key_cache,
 )
-from products.tasks.backend.models import TASK_OWNERSHIP_VERSION_STATE_KEY, AgentEgressRegistration, Task, TaskRun
+from products.tasks.backend.models import AgentEgressRegistration, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 
 
 class EgressScope(TypedDict):

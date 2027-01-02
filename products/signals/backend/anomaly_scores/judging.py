@@ -271,7 +271,7 @@ def judge_flags(
     wanted = flagged[: ai_judge.max_checks_per_insight_per_run]
     # The day of the calls, not of the activity start: a scoring query can end after UTC midnight.
     daily_key = _daily_key(team.id, timezone.now())
-    reserved = reserve_daily_checks(daily_key, len(wanted), ai_judge.max_checks_per_project_per_day)
+    reserved = reserve_daily_checks(daily_key, len(wanted), ai_judge.max_checks_per_day(team.id))
     allowed = {(series_key, bucket_start) for bucket_start, series_key in wanted[:reserved]}
     history_fetches = 0
     # Without consent the judge refuses every call, so the history would be fetched for nothing.

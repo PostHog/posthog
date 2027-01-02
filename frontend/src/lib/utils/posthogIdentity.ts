@@ -91,6 +91,7 @@ export function identifyUserInPostHog(posthog: PostHog, user: UserType): boolean
         const previousGroups = posthog.getGroups()
         const nextGroups = { ...previousGroups }
         for (const type of ['project', 'organization', 'customer']) {
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const group = identity.groups.find((group) => group.type === type)
             if (previousGroups[type] !== group?.key) {
                 posthog.resetGroupPropertiesForFlags(type)

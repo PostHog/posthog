@@ -405,16 +405,23 @@ def test_target_report_without_site_audit_target_fails_permanently(healthscores:
     assert len(result.requests) == 1
 
 
-def test_issues_bad_request_fails_permanently() -> None:
+@pytest.mark.parametrize(
+    ("table", "expected_phrase"),
+    [
+        ("site_audit_issues", "completed crawl"),
+        ("site_audit_pages", "verified project ownership"),
+    ],
+)
+def test_project_scoped_bad_request_fails_permanently(table: str, expected_phrase: str) -> None:
     source = AhrefsSource()
     result = SourceDriver(source, AhrefsSourceConfig(api_key="test-key", project_id="123")).run(
-        "site_audit_issues", [ScriptedResponse(status=400, json={"error": "Invalid project state"})]
+        table, [ScriptedResponse(status=400, json={"error": "Invalid project state"})]
     )
     assert isinstance(result.raised, HTTPError)
     raised = str(result.raised)
     assert error_message_matches(raised, source.get_non_retryable_errors())
     mapped = [m for key, m in source.get_non_retryable_errors().items() if error_message_matches(raised, [key])]
-    assert mapped and mapped[0] is not None and "completed crawl" in mapped[0]
+    assert mapped and mapped[0] is not None and expected_phrase in mapped[0]
     assert len(result.requests) == 1
 
 

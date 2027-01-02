@@ -138,7 +138,7 @@ class ProductboardSource(ResumableSource[ProductboardSourceConfig, ProductboardR
 
 You can create an access token in your Productboard [workspace settings](https://app.productboard.com/) under **Integrations → Public API**. A Pro plan or higher is required.
 
-Grant read access for the resources you want to sync — for example `entities:read`, `notes:read`, `members:read`, and `teams:read`.""",
+Grant read access for the resources you want to sync — for example `entities:read`, `notes:read`, `members:read`, `teams:read`, and `analytics:read`.""",
             iconPath="/static/services/productboard.png",
             docsUrl="https://posthog.com/docs/cdp/sources/productboard",
             releaseStatus=ReleaseStatus.GA,

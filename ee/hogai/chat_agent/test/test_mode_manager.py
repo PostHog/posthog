@@ -421,10 +421,7 @@ class TestAgentNode(ClickhouseTestMixin, BaseTest):
                 return_value=FakeChatOpenAI(responses=[LangchainAIMessage(content="Simple response")]),
             ),
             patch("ee.hogai.utils.tests.FakeChatOpenAI.bind_tools", return_value=MagicMock()) as mock_bind_tools,
-            patch(
-                "products.session_replay.backend.max_tools.FilterSessionRecordingsTool._arun_impl",
-                return_value=("Success", {}),
-            ),
+            patch.object(FilterSessionRecordingsTool, "_arun_impl", return_value=("Success", {})),
         ):
             node = _create_agent_node(self.team, self.user)
             state = AssistantState(messages=[HumanMessage(content="show me long recordings")])

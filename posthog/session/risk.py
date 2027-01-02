@@ -15,6 +15,7 @@ import structlog
 import posthoganalytics
 from loginas.utils import is_impersonated_session
 
+from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
 from posthog.geoip import get_geoip_location
 from posthog.models import User
@@ -47,6 +48,12 @@ class RiskTier(IntEnum):
     NONE = 0
     MEDIUM = 1
     HIGH = 2
+
+
+class RiskAction(str, Enum):
+    NONE = "none"
+    STEP_UP = "step_up"
+    SESSION_ENDED = "session_ended"
 
 
 @dataclass
@@ -164,11 +171,16 @@ def tier_for(signals: set[RiskSignal], *, device_comparable: bool) -> RiskTier:
     return RiskTier.MEDIUM
 
 
-@dataclass
+@dataclass(frozen=True)
 class RiskFlags:
     detection: bool
     step_up: bool
     session_end: bool
+
+
+# Staff sessions get every protection without a flag lookup, so a flag change or a flag that fails to load
+# (which evaluates to off) cannot weaken a staff session.
+STAFF_RISK_FLAGS = RiskFlags(detection=True, step_up=True, session_end=True)
 
 
 def _enabled(key: str, user: User) -> bool:
@@ -244,25 +256,30 @@ def advance_baseline(session_key: str, baseline: Baseline, ctx: Context, *, now:
     )
 
 
-def _risk_signature(tier: RiskTier, signals: set[RiskSignal]) -> str:
-    """Identity of an anomaly for dedup purposes: its tier + the set of signals that produced it. An
-    escalation (new/added signal, higher tier) is a new incident; the same signals flapping is not."""
-    return f"{tier.name}:{','.join(sorted(signal.value for signal in signals))}"
+def _risk_signature(tier: RiskTier, signals: set[RiskSignal], action: RiskAction) -> str:
+    """Identity of an anomaly and the response to it, for dedup purposes: its tier, the set of signals
+    that produced it, and the action taken. An escalation (new/added signal, higher tier) or a new action
+    is a new incident; the same signals flapping is not."""
+    return f"{tier.name}:{','.join(sorted(signal.value for signal in signals))}:{action.value}"
 
 
-def _should_emit_risk(session_key: str, tier: RiskTier, signals: set[RiskSignal]) -> bool:
+def _should_emit_risk(session_key: str, tier: RiskTier, signals: set[RiskSignal], action: RiskAction) -> bool:
     """Dedup gate. A flagged session is re-scored on every request, so without this one persistent
-    anomaly emits telemetry on every request and buries itself in repeats.
+    anomaly emits telemetry on every request and buries itself in repeats."""
+    return _claim_once(f"session_risk_emit:{session_public_id(session_key)}:{_risk_signature(tier, signals, action)}")
+
+
+def _claim_once(key: str) -> bool:
+    """True for exactly one caller per key until the entry expires.
 
     The marker lives in the shared cache rather than on the session: parallel requests each hold their
     own copy of the session and would all read a marker there as unset before any of them wrote it,
-    so a burst would emit once per request anyway. `cache.add` is atomic, so exactly one request in a
-    burst wins and the rest stay quiet until the entry expires. Keyed by the session's derived public
-    id so a live session key never reaches the cache. Never touches the baseline, so detection is
-    unaffected: the request is still scored the same next time.
+    so a burst would pass once per request anyway. `cache.add` is atomic, so exactly one request in a
+    burst wins and the rest stay quiet until the entry expires. Callers key by the session's derived
+    public id so a live session key never reaches the cache. Never touches the baseline, so detection
+    is unaffected: the request is still scored the same next time.
     """
     global _consecutive_cache_failures
-    key = f"session_risk_emit:{session_public_id(session_key)}:{_risk_signature(tier, signals)}"
     try:
         allowed = bool(cache.add(key, 1, timeout=int(settings.RISK_REEMIT_COOLDOWN_S)))
     except Exception:
@@ -278,12 +295,44 @@ def _should_emit_risk(session_key: str, tier: RiskTier, signals: set[RiskSignal]
     return allowed
 
 
+def action_for(tier: RiskTier, flags: RiskFlags, *, is_staff: bool) -> RiskAction:
+    # A staff session can read every customer's data, so any anomaly ends it. It does not wait for the
+    # cross-axis corroboration that tier_for requires, because a caller can replay the recorded user agent.
+    if flags.session_end and (tier == RiskTier.HIGH or (is_staff and tier != RiskTier.NONE)):
+        return RiskAction.SESSION_ENDED
+    if tier >= RiskTier.MEDIUM and flags.step_up:
+        # Step-up is a side effect gated elsewhere; the middleware does not short-circuit on it. This
+        # also catches a HIGH detection when session_end is off but step_up is on (graceful degradation).
+        return RiskAction.STEP_UP
+    return RiskAction.NONE
+
+
+def _record_enforcement(action: RiskAction, tier: RiskTier, signals: set[RiskSignal], *, is_staff: bool) -> None:
+    client = posthoganalytics.default_client
+    if client is None:
+        return
+    try:
+        client.metrics.count(
+            "session_risk.enforcements",
+            1,
+            attributes={
+                "action": action.value,
+                "tier": tier.name,
+                "staff": is_staff,
+                "signals": ",".join(sorted(signal.value for signal in signals)),
+            },
+        )
+    except Exception:
+        logger.warning("session_risk enforcement metric failed", action=action.value)
+
+
 def evaluate_session_risk(request: HttpRequest) -> RiskTier:
     """Per-request risk orchestrator. Returns the *effective* tier the middleware should act on.
 
     Report-only by default: emits `session_risk_detected` telemetry for any non-NONE tier when
     detection is on, and only returns HIGH (to end the session) or sets `step_up_required` when the
     corresponding flag is on. The master `detection` flag gates everything — off ⇒ silent NONE.
+    Staff sessions skip the flags and end on any non-NONE tier.
     """
     user = request.user
     if not isinstance(user, User) or not user.is_authenticated:
@@ -296,7 +345,10 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
     if is_impersonated_session(request):
         return RiskTier.NONE
 
-    flags = risk_flags(user)
+    # Only on PostHog Cloud. A self-hosted install sends this telemetry to PostHog's own project, so its
+    # staff keep the flag rollout like every other user there.
+    staff_rule = user.is_staff and is_cloud()
+    flags = STAFF_RISK_FLAGS if staff_rule else risk_flags(user)
     if not flags.detection:
         return RiskTier.NONE
 
@@ -314,36 +366,36 @@ def evaluate_session_risk(request: HttpRequest) -> RiskTier:
         advance_baseline(session_key, baseline, ctx, now=now)
         return RiskTier.NONE
 
-    effective = RiskTier.NONE
-    enforced = False
-    needs_step_up = False
-    if tier == RiskTier.HIGH and flags.session_end:
-        effective = RiskTier.HIGH
-        enforced = True
-    elif tier >= RiskTier.MEDIUM and flags.step_up:
-        # Step-up is a side effect gated elsewhere; the middleware does not short-circuit on it. This
-        # also catches a HIGH detection when session_end is off but step_up is on (graceful degradation).
-        needs_step_up = True
-        enforced = True
+    action = action_for(tier, flags, is_staff=staff_rule)
+    effective = RiskTier.HIGH if action == RiskAction.SESSION_ENDED else RiskTier.NONE
 
     # `effective` is computed above and returned regardless, so session-end is never suppressed.
-    should_emit = _should_emit_risk(session_key, tier, signals)
+    should_emit = _should_emit_risk(session_key, tier, signals, action)
 
     # Enforcement is independent of the telemetry dedup: apply step-up whenever it is needed and not
     # already set, even when the identical anomaly's telemetry is being deduped. Otherwise enabling
     # step-up mid-session would leave an already-flagged session unenforced until the cooldown expires.
-    set_step_up = needs_step_up and not request.session.get(settings.SESSION_STEP_UP_REQUIRED_KEY)
+    set_step_up = action == RiskAction.STEP_UP and not request.session.get(settings.SESSION_STEP_UP_REQUIRED_KEY)
     if set_step_up:
         request.session[settings.SESSION_STEP_UP_REQUIRED_KEY] = True
         # Persist now rather than relying on SessionMiddleware, which skips save() on a 5xx response —
         # otherwise a server error here would drop the step-up requirement.
         request.session.save()
 
+    # Count each session once per action. Concurrent requests can each hold a copy of the session from
+    # before the flush or the step-up save, so the claim has to be atomic in the shared cache.
+    acted = action == RiskAction.SESSION_ENDED or set_step_up
+    if acted and _claim_once(f"session_risk_enforced:{session_public_id(session_key)}:{action.value}"):
+        _record_enforcement(action, tier, signals, is_staff=user.is_staff)
+
     if should_emit:
         properties: dict[str, Any] = {
             "signals": sorted(signal.value for signal in signals),
             "tier": tier.name,
-            "enforced": enforced,
+            "enforced": action != RiskAction.NONE,
+            "action": action.value,
+            # Security alerting filters on this. The `is_staff` person property is set client-side and can be stale.
+            "is_staff": user.is_staff,
             # The id the login sessions API lists and revokes by. The session key itself is a credential.
             "session_public_id": str(session_public_id(session_key)),
         }

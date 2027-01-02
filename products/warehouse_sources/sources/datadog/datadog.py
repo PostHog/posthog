@@ -140,7 +140,7 @@ def _build_initial_params(
     if config.pagination == "offset" and config.offset_param:
         params[config.offset_param] = 0
     if config.pagination == "page" and config.page_index_param:
-        params[config.page_index_param] = 0
+        params[config.page_index_param] = config.page_start
 
     if config.sort_param:
         params["sort"] = config.sort_param
@@ -236,7 +236,7 @@ def _compute_next_url(
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
 
     if config.pagination == "page" and config.page_index_param:
-        current = int(query.get(config.page_index_param, 0))
+        current = int(query.get(config.page_index_param, config.page_start))
         query[config.page_index_param] = str(current + 1)
     elif config.pagination == "offset" and config.offset_param:
         current = int(query.get(config.offset_param, 0))

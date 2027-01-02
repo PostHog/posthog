@@ -1,5 +1,10 @@
 import { ClickHouseClient } from '@clickhouse/client'
 import { DateTime } from 'luxon'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 
 import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
 import { CyclotronJobQueuePostgresV2 } from '../services/job-queue/job-queue-postgres-v2'
@@ -43,7 +48,8 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         monitoring = {
             queueLogs: jest.fn(),
             flush: jest.fn().mockResolvedValue(undefined),
-        } as unknown as jest.Mocked<HogFunctionMonitoringService>
+        } as unknown as jest.Mocked<HogFunctionMonitoringService>,
+        credential = new ClickHouseCredential('default', '', '')
     ): RerunPaginatorService {
         const hogFlowManager = {
             getHogFlow: jest.fn().mockResolvedValue({ id: functionId, team_id: teamId, variables: [] }),
@@ -59,6 +65,7 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         } as unknown as jest.Mocked<HogInvocationResultsService>
         return new RerunPaginatorService(
             clickhouse,
+            credential,
             hogFunctionManager,
             hogFlowManager,
             lifecycle,
@@ -145,6 +152,48 @@ describe('RerunPaginatorService replay fidelity (hog_flow)', () => {
         expect(invocation.state?.send).toEqual(persistedState.send)
         // Sticky rerun counter still increments so max_attempts guards apply.
         expect(invocation.state?.rerunAttempts).toBe(1)
+    })
+
+    it('sends the token file contents as they are when each query runs', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'rerun-paginator-'))
+        try {
+            const tokenFile = join(dir, 'token')
+            const clickhouse = fakeClickhouse([
+                {
+                    invocation_id: 'inv-2',
+                    parent_run_id: '',
+                    attempts: 0,
+                    last_scheduled_at: '2026-06-01 09:00:00.000000',
+                    run_first_scheduled_at: '2026-06-01 09:00:00.000000',
+                    invocation_globals: JSON.stringify({
+                        event: { uuid: 'evt-2', distinct_id: 'd-2', properties: {}, timestamp: '2026-06-01T09:00:00Z' },
+                        actionStepCount: 0,
+                        variables: {},
+                    }),
+                },
+            ])
+            const hogFlowQueue = {
+                queueInvocations: jest.fn().mockResolvedValue(undefined),
+            } as unknown as jest.Mocked<CyclotronJobQueuePostgresV2>
+            const paginator = buildPaginator(
+                clickhouse,
+                hogFlowQueue,
+                undefined,
+                new ClickHouseCredential('cdp', '', tokenFile)
+            )
+
+            for (const token of ['first-token', 'rotated-token']) {
+                writeFileSync(tokenFile, token)
+                jest.mocked(clickhouse.query).mockClear()
+                await paginator.processPage(teamId, state, { jobId: 'rerun-2', createdAt: DateTime.now() })
+                expect(jest.mocked(clickhouse.query).mock.calls.map(([params]) => params.auth)).toEqual([
+                    { username: 'cdp', password: token },
+                    { username: 'cdp', password: token },
+                ])
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
     })
 
     const codeSend = {

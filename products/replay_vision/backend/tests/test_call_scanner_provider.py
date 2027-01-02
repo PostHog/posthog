@@ -9,6 +9,7 @@ import httpx
 from google.genai import types
 from google.genai.errors import APIError, ClientError
 from pydantic import BaseModel
+from structlog.testing import capture_logs
 
 from products.replay_vision.backend.core.scanners.base import (
     STEP_MAX_OUTPUT_TOKENS,
@@ -19,15 +20,17 @@ from products.replay_vision.backend.core.scanners.base import (
 from products.replay_vision.backend.core.scanners.monitor import MonitorLlmResponse, MonitorOutput, MonitorScanner
 from products.replay_vision.backend.gemini_client import ReplayGemini
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
-    _key_moment_session_ms,
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.mission import (
     _maybe_create_video_cache,
     _run_mission,
     _run_mission_attempts,
     _run_pass,
+)
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.mission_steps import (
     _run_steps,
     _step_config,
 )
+from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_result import _key_moment_session_ms
 from products.replay_vision.backend.temporal.errors import FailureKind, ScannerFailureError
 from products.replay_vision.backend.temporal.lookups import Lookup, LookupPlan
 from products.replay_vision.backend.temporal.types import ScannerSnapshot
@@ -128,10 +131,10 @@ async def test_the_mission_runs_generate_and_caches_on_one_client_and_closes_it(
     attempts = AsyncMock(side_effect=RuntimeError("mission failed") if fails == "mission" else None, return_value={})
     module = "products.replay_vision.backend.temporal.activities.call_scanner_provider"
     with (
-        patch(f"{module}.replay_gemini_client", MagicMock(return_value=gemini)),
-        patch(f"{module}._maybe_create_video_cache", new=create_cache),
-        patch(f"{module}._run_mission_attempts", new=attempts),
-        patch(f"{module}.build_events_index", return_value={}),
+        patch(f"{module}.mission.replay_gemini_client", MagicMock(return_value=gemini)),
+        patch(f"{module}.mission._maybe_create_video_cache", new=create_cache),
+        patch(f"{module}.mission._run_mission_attempts", new=attempts),
+        patch(f"{module}.mission.build_events_index", return_value={}),
         contextlib.suppress(RuntimeError),
     ):
         await _run_mission(
@@ -163,9 +166,9 @@ async def test_the_mission_deletes_its_cache_before_closing_the_client() -> None
     gemini.aclose = AsyncMock(side_effect=lambda: order.append("aclose"))
     module = "products.replay_vision.backend.temporal.activities.call_scanner_provider"
     with (
-        patch(f"{module}.replay_gemini_client", MagicMock(return_value=gemini)),
-        patch(f"{module}._run_mission_attempts", new=AsyncMock(return_value={})),
-        patch(f"{module}.build_events_index", return_value={}),
+        patch(f"{module}.mission.replay_gemini_client", MagicMock(return_value=gemini)),
+        patch(f"{module}.mission._run_mission_attempts", new=AsyncMock(return_value={})),
+        patch(f"{module}.mission.build_events_index", return_value={}),
     ):
         await _run_mission(
             scanner=scanner,
@@ -193,19 +196,19 @@ async def test_scanner_generations_include_team_attribution() -> None:
 
     with (
         patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider.replay_gemini_client",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission.replay_gemini_client",
             MagicMock(return_value=_gemini()),
         ) as client_factory,
         patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._maybe_create_video_cache",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._maybe_create_video_cache",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider._run_mission_attempts",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission._run_mission_attempts",
             new=AsyncMock(return_value={}),
         ),
         patch(
-            "products.replay_vision.backend.temporal.activities.call_scanner_provider.build_events_index",
+            "products.replay_vision.backend.temporal.activities.call_scanner_provider.mission.build_events_index",
             return_value={},
         ),
     ):
@@ -304,7 +307,7 @@ async def test_output_cap_hit_re_prompts_for_briefer_reasoning(empty_content: bo
         _Resp(text='{"verdict":"yes"}'),
     ]
     client = _FakeClient(responses)
-    with patch(f"{_MODULE}.record_provider_call") as record:
+    with patch(f"{_MODULE}.mission_steps.record_provider_call") as record:
         out = await _run(client, steps)
     assert out["core"].verdict == "yes"
     retry_contents = client.models.calls[1]["contents"]
@@ -454,9 +457,9 @@ async def test_signal_timestamps_use_recording_duration(
     )
     module = "products.replay_vision.backend.temporal.activities.call_scanner_provider"
     with (
-        patch(f"{module}.replay_gemini_client", MagicMock(return_value=_gemini(client.models))),
-        patch(f"{module}.build_events_index", return_value={}),
-        patch(f"{module}._maybe_create_video_cache", new=AsyncMock(return_value=None)),
+        patch(f"{module}.mission.replay_gemini_client", MagicMock(return_value=_gemini(client.models))),
+        patch(f"{module}.mission.build_events_index", return_value={}),
+        patch(f"{module}.mission._maybe_create_video_cache", new=AsyncMock(return_value=None)),
     ):
         outcome = await _run_mission(
             scanner=scanner,
@@ -590,12 +593,14 @@ async def test_failed_non_required_step_is_rolled_back_so_the_next_step_stays_cl
 
 
 @pytest.mark.asyncio
-async def test_required_step_failure_raises_validation_error() -> None:
+async def test_required_step_failure_raises_validation_error_and_logs_no_answer_text() -> None:
     steps = [MissionStep(name="core", instruction="c", response_model=_Core)]
-    client = _FakeClient([_Resp(text="bad"), _Resp(text="still bad")])
-    with pytest.raises(ScannerFailureError, match="Required step 'core'") as caught:
+    client = _FakeClient([_Resp(text="bad"), _Resp(text='{"verdict": ["the user typed 4111"]}')])
+    with capture_logs() as logs, pytest.raises(ScannerFailureError, match="Required step 'core'") as caught:
         await _run(client, steps)
     assert caught.value.kind is FailureKind.VALIDATION_FAILED
+    assert [entry.get("failure") for entry in logs] == ["schema", "schema", "schema"]
+    assert "4111" not in str(logs)
 
 
 @pytest.mark.asyncio
@@ -752,7 +757,9 @@ async def test_apply_experiment_scan_context_injects_into_any_scanner_that_watch
     from uuid import uuid4
 
     from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
-    from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
+    from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context import (
+        _apply_experiment_scan_context,
+    )
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(
@@ -799,14 +806,16 @@ async def test_evaluation_calls_fall_back_to_the_persisted_attribution() -> None
     from uuid import uuid4
 
     from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
-    from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
+    from products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context import (
+        _apply_experiment_scan_context,
+    )
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(
         team_id=1, observation_id=uuid4(), exported_asset_id=1, file_uri="file://x", mime_type="video/mp4"
     )
     with patch(
-        "products.replay_vision.backend.temporal.activities.call_scanner_provider._load_persisted_experiment_context",
+        "products.replay_vision.backend.temporal.activities.call_scanner_provider.scan_context._load_persisted_experiment_context",
         return_value={
             "name": "Checkout CTA copy",
             "description": "",

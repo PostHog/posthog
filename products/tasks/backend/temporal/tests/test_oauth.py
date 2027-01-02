@@ -14,13 +14,8 @@ from posthog.temporal.oauth import RESEARCH_WITHHELD_SCOPES, PosthogMcpScopes, r
 
 from products.tasks.backend.exceptions import TaskInvalidStateError
 from products.tasks.backend.facade.profiles import OAuthApp, TaskSource, get_task_profile
-from products.tasks.backend.models import (
-    INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN,
-    TASK_OWNERSHIP_VERSION_STATE_KEY,
-    MCPBuiltInAgentKey,
-    Task,
-    TaskRun,
-)
+from products.tasks.backend.models import INTERACTIVE_SIGNALS_AI_STAGE_BY_ORIGIN, MCPBuiltInAgentKey, Task, TaskRun
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.temporal.oauth import (
     INTERACTIVE_SIGNALS_ORIGIN_PRODUCTS,
@@ -426,8 +421,15 @@ def test_run_token_fails_closed_for_slack_run_with_unresolvable_actor(mock_creat
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "task_state,run_state",
+    [
+        pytest.param({TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"}, {}, id="run_from_before_the_handoff"),
+        pytest.param({}, {TASK_OWNERSHIP_VERSION_STATE_KEY: 7}, id="run_with_a_malformed_version"),
+    ],
+)
 @patch("products.tasks.backend.temporal.oauth._create_oauth_access_token_for_user", return_value="token")
-def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
+def test_run_token_rejects_a_run_of_another_owner(mock_create: MagicMock, task_state: dict, run_state: dict) -> None:
     organization = Organization.objects.create(name="oauth-handoff-org")
     team = Team.objects.create(organization=organization, name="oauth-handoff-team")
     creator = User.objects.create(email="oauth-handoff-creator@example.com")
@@ -435,11 +437,11 @@ def test_run_token_rejects_previous_task_owner(mock_create: MagicMock) -> None:
         team=team,
         title="Transferred task",
         created_by=creator,
-        state={TASK_OWNERSHIP_VERSION_STATE_KEY: "new-owner"},
+        state=task_state,
     )
 
     with pytest.raises(TaskInvalidStateError):
-        create_oauth_access_token_for_run(task, {})
+        create_oauth_access_token_for_run(task, run_state)
 
     mock_create.assert_not_called()
 

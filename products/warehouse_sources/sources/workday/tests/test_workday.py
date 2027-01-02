@@ -90,6 +90,14 @@ class TestUrlHelpers:
             ("locations", "/staffing/v7/acme_pt1/values/jobChangesGroup/locations/"),
             ("worker_pay_slips", "/v1/acme_pt1/workers/{worker_id}/paySlips"),
             ("worker_history", "/v1/acme_pt1/workers/{worker_id}/history"),
+            ("worker_organizations", "/v1/acme_pt1/workers/{worker_id}/organizations"),
+            ("worker_time_off_entries", "/v1/acme_pt1/workers/{worker_id}/timeOffEntries"),
+            # Service dates are a per-worker route of the Staffing service, not the Common one.
+            ("worker_service_dates", "/staffing/v7/acme_pt1/workers/{worker_id}/serviceDates"),
+            (
+                "supervisory_organization_members",
+                "/staffing/v7/acme_pt1/supervisoryOrganizations/{supervisory_organization_id}/members",
+            ),
             # Time Tracking has its own version, which the Staffing pin must not move.
             ("worker_time_blocks", "/timeTracking/v7/acme_pt1/workerTimeBlocks"),
         ],
@@ -225,8 +233,18 @@ class TestValidateCredentials:
         assert ok is False
         assert error == HOST_NOT_ALLOWED_ERROR
 
-    @pytest.mark.parametrize("schema_name", ["worker_pay_slips", "worker_history"])
-    def test_per_worker_schema_probes_the_worker_listing(self, schema_name: str) -> None:
+    @pytest.mark.parametrize(
+        "schema_name, parent_path",
+        [
+            ("worker_pay_slips", f"/v1/{TENANT}/workers"),
+            ("worker_history", f"/v1/{TENANT}/workers"),
+            ("worker_organizations", f"/v1/{TENANT}/workers"),
+            ("worker_time_off_entries", f"/v1/{TENANT}/workers"),
+            ("worker_service_dates", f"/v1/{TENANT}/workers"),
+            ("supervisory_organization_members", f"/staffing/v7/{TENANT}/supervisoryOrganizations"),
+        ],
+    )
+    def test_fan_out_schema_probes_its_parent_listing(self, schema_name: str, parent_path: str) -> None:
         responses = [_token_response(), _json_response({"total": 1, "data": []})]
         with scripted_network(responses) as network:
             ok, _ = validate_credentials(
@@ -240,7 +258,7 @@ class TestValidateCredentials:
             )
 
         assert ok is True
-        assert _data_requests(network.requests_log)[0].path == f"/ccx/api/v1/{TENANT}/workers"
+        assert _data_requests(network.requests_log)[0].path == f"/ccx/api{parent_path}"
 
     def test_token_failure_is_surfaced(self) -> None:
         ok, error = self._validate(token=_json_response({"error": "invalid_client"}, status_code=401))
@@ -290,7 +308,15 @@ WORKERS_PATH = f"/v1/{TENANT}/workers"
 
 
 class TestPerWorkerTables:
-    @pytest.mark.parametrize("endpoint, sub_path", [("worker_pay_slips", "paySlips"), ("worker_history", "history")])
+    @pytest.mark.parametrize(
+        "endpoint, sub_path",
+        [
+            ("worker_pay_slips", "paySlips"),
+            ("worker_history", "history"),
+            ("worker_organizations", "organizations"),
+            ("worker_time_off_entries", "timeOffEntries"),
+        ],
+    )
     def test_fans_out_over_every_worker_page_and_child_page(self, endpoint: str, sub_path: str) -> None:
         result = _driver().run(
             endpoint,
@@ -315,6 +341,7 @@ class TestPerWorkerTables:
         # The same child id under another worker stays a distinct row through the worker in the key.
         assert keys[-1] == ("w100", "a0")
         assert all("_workers_id" not in row for row in result.rows)
+        assert result.response is not None and result.response.primary_keys == ["worker_id", "id"]
         child_requests = [r for r in _data_requests(result.requests) if r.path.endswith(f"/w0/{sub_path}")]
         assert [(r.param("limit"), r.param("offset")) for r in child_requests] == [("100", "0"), ("100", "100")]
 
@@ -352,6 +379,67 @@ class TestPerWorkerTables:
         worker_requests = [r for r in _data_requests(result.requests) if r.path == f"/ccx/api{WORKERS_PATH}"]
         assert [r.param("offset") for r in worker_requests] == ["100", "200"]
         assert [(row["worker_id"], row["id"]) for row in result.rows] == [("w201", "p201")]
+
+
+STAFFING_PATH = f"/staffing/v7/{TENANT}"
+
+
+class TestStaffingFanOutTables:
+    @pytest.mark.parametrize(
+        "endpoint, parent_path, child_base, child_suffix, parent_key, child_rows, primary_keys",
+        [
+            (
+                "supervisory_organization_members",
+                f"{STAFFING_PATH}/supervisoryOrganizations",
+                f"{STAFFING_PATH}/supervisoryOrganizations",
+                "members",
+                "supervisory_organization_id",
+                [{"id": "job0", "worker": {"id": "w0"}}, {"id": "job1", "worker": {"id": "w1"}}],
+                ["supervisory_organization_id", "id"],
+            ),
+            # The worker listing is on the Common service and service dates are on Staffing. The rows
+            # have no id of their own, so the worker ID is the only key.
+            (
+                "worker_service_dates",
+                WORKERS_PATH,
+                f"{STAFFING_PATH}/workers",
+                "serviceDates",
+                "worker_id",
+                [{"hireDate": "2021-03-01", "continuousServiceDate": "2019-06-15"}],
+                ["worker_id"],
+            ),
+        ],
+    )
+    def test_fans_out_over_the_parent_listing(
+        self,
+        endpoint: str,
+        parent_path: str,
+        child_base: str,
+        child_suffix: str,
+        parent_key: str,
+        child_rows: list[dict[str, Any]],
+        primary_keys: list[str],
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            route(
+                {
+                    "/token": [_token_response()] * 3,
+                    parent_path: [_page(_ids("p", 2), total=2)],
+                    f"{child_base}/p0/{child_suffix}": [_page(child_rows, total=len(child_rows))],
+                    f"{child_base}/p1/{child_suffix}": [_page([], total=0)],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**row, parent_key: "p0"} for row in child_rows]
+        assert result.response is not None and result.response.primary_keys == primary_keys
+        child_requests = [r for r in _data_requests(result.requests) if r.path.endswith(f"/{child_suffix}")]
+        assert [r.path for r in child_requests] == [
+            f"/ccx/api{child_base}/p0/{child_suffix}",
+            f"/ccx/api{child_base}/p1/{child_suffix}",
+        ]
 
 
 class TestTopLevelTables:

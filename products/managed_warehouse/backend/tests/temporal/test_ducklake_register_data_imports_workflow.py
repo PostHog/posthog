@@ -97,6 +97,7 @@ def _trino_engine_off(monkeypatch):
     monkeypatch.setattr(registration_module, "data_imports_trino_flag", lambda organization_id: False)
     monkeypatch.setattr(registration_module, "trino_backend_for", lambda organization_id, use_cache=False: "ducklake")
     monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", lambda organization_id: False)
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: False)
 
 
 @pytest.mark.asyncio
@@ -1502,6 +1503,29 @@ def test_register_uses_workflow_minted_names(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_shadow_workflow_labels_its_metrics_and_records_its_own_job_type(monkeypatch):
+    started_at = dt.datetime(2026, 7, 30, 12, 0, 0)
+    execute_activity = AsyncMock(side_effect=[True, None, _activity_inputs().metadata, True, None, None])
+    metrics = _mock_workflow_metrics(monkeypatch)
+    monkeypatch.setattr(registration_module.workflow, "execute_activity", execute_activity)
+    monkeypatch.setattr(registration_module.workflow, "uuid4", MagicMock(return_value=uuid.UUID(int=7)))
+    monkeypatch.setattr(registration_module.workflow, "now", MagicMock(return_value=started_at))
+
+    await DuckLakeRegisterDataImportsWorkflow().run(dataclasses.replace(_workflow_inputs(), destination="gigahog"))
+
+    identifiers = {"team_id": 1, "schema_id": str(_workflow_inputs().schema_id), "destination": "gigahog"}
+    metrics.started_getter.assert_called_once_with(**identifiers)
+    metrics.finished_getter.assert_called_once_with(**identifiers, status="completed")
+    metrics.last_success_getter.assert_called_once_with(**identifiers)
+    recorded_types = {
+        call.args[1].workflow_type
+        for call in execute_activity.await_args_list
+        if call.args[0] is registration_module.record_managed_warehouse_source_job_activity
+    }
+    assert recorded_types == {registration_module.ManagedWarehouseSourceJobWorkflow.REGISTER_GIGAHOG}
+
+
+@pytest.mark.asyncio
 async def test_workflow_records_end_to_end_duration_on_post_gate_failure(monkeypatch):
     started_at = dt.datetime(2026, 7, 30, 12, 0, 0)
     failed_at = started_at + dt.timedelta(seconds=5)
@@ -1667,6 +1691,70 @@ def test_workflow_id_is_stable_for_one_schema():
 
     assert first == second
     assert first == f"ducklake-register-data-imports-473662-{schema_id}"
+
+
+def test_shadow_workflow_id_differs_from_the_primary_and_the_default_is_unchanged():
+    schema_id = "019ef5df-e4c7-0000-b543-8ef7f13b5f15"
+
+    primary = build_register_data_imports_workflow_id(team_id=473662, schema_id=schema_id)
+    shadow = build_register_data_imports_workflow_id(team_id=473662, schema_id=schema_id, destination="gigahog")
+
+    assert primary == f"ducklake-register-data-imports-473662-{schema_id}"
+    assert shadow == f"{primary}-gigahog"
+
+
+@pytest.mark.parametrize(
+    ("destination", "expected"),
+    [(None, "register"), ("gigahog", "register_gigahog")],
+)
+def test_source_job_update_uses_a_separate_type_only_for_the_shadow_run(destination, expected) -> None:
+    inputs = dataclasses.replace(_workflow_inputs(), destination=destination)
+
+    update = registration_module._register_source_job_update(
+        inputs=inputs, status=ManagedWarehouseSourceJobStatus.RUNNING, started_at=dt.datetime(2026, 7, 30)
+    )
+
+    assert update.workflow_type.value == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("completed_by", [None, "gigahog"])
+@pytest.mark.parametrize("asked_for", [None, "gigahog"])
+def test_a_completed_registration_only_counts_for_the_run_with_the_same_destination(
+    team, completed_by, asked_for
+) -> None:
+    schema_id = uuid.uuid4()
+    folder = "customers__query_1234567890_abcdef12"
+    started_at = dt.datetime(2026, 8, 19, 9, tzinfo=dt.UTC)
+    update = registration_module._register_source_job_update(
+        inputs=DuckLakeRegisterDataImportsInputs(
+            team_id=team.id,
+            job_id="job-1",
+            schema_id=schema_id,
+            prepared_queryable_folder=folder,
+            destination=completed_by,
+        ),
+        status=ManagedWarehouseSourceJobStatus.COMPLETED,
+        started_at=started_at,
+        finished_at=started_at,
+    )
+    ManagedWarehouseSourceJob.objects.for_team(team.id).create(
+        team=team,
+        environment_id=team.id,
+        schema_id=schema_id,
+        source_job_id="job-1",
+        attempt_id=update.attempt_id,
+        workflow_type=update.workflow_type.value,
+        status=ManagedWarehouseSourceJob.Status.COMPLETED,
+        started_at=started_at,
+        finished_at=started_at,
+    )
+
+    counted = registration_module._register_completed_for_generation(
+        team_id=team.id, schema_id=str(schema_id), prepared_queryable_folder=folder, destination=asked_for
+    )
+
+    assert counted is (completed_by == asked_for)
 
 
 def test_workflow_id_differs_across_schemas():
@@ -2857,6 +2945,7 @@ async def test_prepare_registration_stamps_the_engine_and_canary_and_lands_trino
         ({}, None, False),
         ({"register_through_trino": True, "use_trino_canary": True}, True, True),
         ({"register_through_trino": False}, False, False),
+        ({"destination": "gigahog"}, None, False),
     ],
 )
 def test_parse_inputs_reads_the_engine_override_and_keeps_old_json_valid(
@@ -2874,6 +2963,7 @@ def test_parse_inputs_reads_the_engine_override_and_keeps_old_json_valid(
 
     assert inputs.register_through_trino is expected_override
     assert inputs.use_trino_canary is expected_canary
+    assert inputs.destination == extra.get("destination")
 
 
 @pytest.mark.parametrize(
@@ -2964,6 +3054,126 @@ async def test_registration_gate_keeps_a_hoglake_organization_off_duckgres_and_t
         skipped_counter.add.assert_called_once_with(1)
     else:
         skipped_metric.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "backend, url, flag, expected",
+    [
+        ("ducklake", "http://gigahog.test", True, "register"),
+        ("ducklake", "http://gigahog.test", False, "gigahog_shadow_not_enabled"),
+        ("ducklake", None, True, "gigahog_shadow_not_configured"),
+        # The primary run of a hoglake-backed organization already writes to Gigahog.
+        ("hoglake", "http://gigahog.test", True, "gigahog_shadow_hoglake_primary"),
+        ("ducklake", "http://gigahog.test", None, "retried"),
+        (registration_module.CPUnavailableError("control plane down"), "http://gigahog.test", True, "retried"),
+    ],
+)
+async def test_shadow_registration_gate_registers_only_a_flagged_ducklake_organization(
+    monkeypatch, settings, backend, url, flag, expected
+) -> None:
+    _configure_gigahog(settings, url=url)
+    team = MagicMock(organization_id=uuid.UUID(int=9))
+    monkeypatch.setattr(registration_module.Team.objects, "only", lambda *fields: MagicMock(get=lambda id: team))
+    monkeypatch.setattr(access_logic_module.posthoganalytics, "feature_enabled", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        "products.managed_warehouse.backend.logic.access.background_loading_configured", lambda organization_id: False
+    )
+    lookup = MagicMock(side_effect=backend) if isinstance(backend, Exception) else MagicMock(return_value=backend)
+    monkeypatch.setattr(registration_module, "trino_backend_for", lookup)
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: flag)
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "get_trino_target_readiness", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "get_duckgres_server_by_team_org", MagicMock(side_effect=AssertionError))
+    skipped_counter = MagicMock()
+    skipped_metric = MagicMock(return_value=skipped_counter)
+    monkeypatch.setattr(registration_module, "get_ducklake_register_data_imports_skipped_metric", skipped_metric)
+
+    gate = ducklake_register_data_imports_gate_activity(
+        DuckLakeRegisterDataImportsGateInputs(team_id=1, destination="gigahog")
+    )
+
+    if expected == "retried":
+        with pytest.raises(ApplicationError) as raised:
+            await gate
+        assert raised.value.non_retryable is False
+    elif expected == "register":
+        assert await gate is True
+        skipped_metric.assert_not_called()
+    else:
+        assert await gate is False
+        skipped_metric.assert_called_once_with(team_id=1, reason=expected)
+        skipped_counter.add.assert_called_once_with(1)
+
+
+@pytest.mark.asyncio
+async def test_registration_gate_without_an_override_ignores_the_gigahog_flag_for_a_ducklake_organization(
+    monkeypatch, settings
+) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
+    team = MagicMock(organization_id=uuid.UUID(int=9))
+    monkeypatch.setattr(registration_module.Team.objects, "only", lambda *fields: MagicMock(get=lambda id: team))
+    monkeypatch.setattr(access_logic_module.posthoganalytics, "feature_enabled", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        "products.managed_warehouse.backend.logic.access.background_loading_configured", lambda organization_id: False
+    )
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_flag", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(registration_module, "is_dev_mode", lambda: True)
+
+    gate = await ducklake_register_data_imports_gate_activity(DuckLakeRegisterDataImportsGateInputs(team_id=1))
+
+    assert gate is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_shadow_prepare_writes_a_ducklake_organizations_import_to_gigahog(ateam, monkeypatch, settings) -> None:
+    _configure_gigahog(settings, url="http://gigahog.test")
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: True)
+    source = await database_sync_to_async(ExternalDataSource.objects.create)(
+        team=ateam, source_id="source", connection_id="connection", source_type="Postgres", status="Running"
+    )
+    folder = "customers__query_1234567890_abcdef12"
+    table = await database_sync_to_async(DataWarehouseTable.objects.create)(
+        team=ateam,
+        name="dev_postgres_customers",
+        format="Delta",
+        url_pattern="s3://bucket/path",
+        external_data_source=source,
+        queryable_folder=folder,
+    )
+    schema = await database_sync_to_async(ExternalDataSchema.objects.create)(
+        team=ateam, name="customers", source=source, table=table
+    )
+
+    metadata = await prepare_ducklake_data_imports_registration_activity(
+        DuckLakeRegisterDataImportsInputs(
+            team_id=ateam.id,
+            job_id="job-123",
+            schema_id=schema.id,
+            prepared_queryable_folder=folder,
+            destination="gigahog",
+        )
+    )
+
+    assert metadata is not None
+    assert (metadata.engine, metadata.destination, metadata.ducklake_schema_name) == (
+        ENGINE_GIGAHOG,
+        "gigahog",
+        f"team_{ateam.id}",
+    )
+
+    monkeypatch.setattr(registration_module, "data_imports_gigahog_shadow_flag", lambda organization_id: False)
+    skipped = await prepare_ducklake_data_imports_registration_activity(
+        DuckLakeRegisterDataImportsInputs(
+            team_id=ateam.id,
+            job_id="job-123",
+            schema_id=schema.id,
+            prepared_queryable_folder=folder,
+            destination="gigahog",
+        )
+    )
+    assert skipped is None
 
 
 def test_copy_activity_refuses_the_removed_hoglake_engine_and_its_cleanup_does_nothing(monkeypatch) -> None:

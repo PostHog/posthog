@@ -1,9 +1,22 @@
 .ChartOptions {
     display: flex;
     flex-direction: column;
+    gap: 0.25rem;
 }
 
 /* A switch is shorter than a dropdown, so every row takes the dropdown's height. */
 .ChartOptions__row {
     min-height: 2rem;
+}
+
+.ChartOptions__group {
+    padding-block: 0.375rem;
+}
+
+.ChartOptions__input--number {
+    width: 6rem;
+}
+
+.ChartOptions__input--text {
+    width: 10rem;
 }

@@ -2200,6 +2200,7 @@ export interface AgentModelOptionsApi {
  * * `project` - Project
  * * `default` - Default
  * * `code` - Code
+ * * `project_setting` - Project Setting
  */
 export type LimitSourceEnumApi = (typeof LimitSourceEnumApi)[keyof typeof LimitSourceEnumApi]
 
@@ -2207,6 +2208,7 @@ export const LimitSourceEnumApi = {
     Project: 'project',
     Default: 'default',
     Code: 'code',
+    ProjectSetting: 'project_setting',
 } as const
 
 export interface ProjectLimitsApi {
@@ -2227,34 +2229,49 @@ export interface ProjectLimitsApi {
     live_pipelines: number
     /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
     max_training_spend_usd_per_month: number
+    /** The most the project can set max_training_spend_usd_per_month to, in whole US dollars. Only staff can change it. */
+    training_spend_ceiling_usd_per_month: number
     /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
     training_spend_usd: number
     /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
     training_spend_resets_at: string
-    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_runs_per_day_source: LimitSourceEnumApi
-    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_iterations_per_run comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_iterations_per_run_source: LimitSourceEnumApi
-    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_live_pipelines comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_live_pipelines_source: LimitSourceEnumApi
-    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable. project_setting: the training spend cap this project chose, below the staff ceiling.
      *
      * * `project` - Project
      * * `default` - Default
-     * * `code` - Code */
+     * * `code` - Code
+     * * `project_setting` - Project Setting */
     max_training_spend_usd_per_month_source: LimitSourceEnumApi
+}
+
+export interface PatchedProjectLimitsUpdateApi {
+    /**
+     * The project's own monthly training budget, in whole US dollars. It covers sandbox training runs only: at the budget a new training run is refused, a run in progress finishes, and scoring continues. Must be at most training_spend_ceiling_usd_per_month. 0 turns training off. Null clears the project's budget, so the ceiling applies.
+     * @minimum 0
+     * @nullable
+     */
+    max_training_spend_usd_per_month?: number | null
 }
 
 /**

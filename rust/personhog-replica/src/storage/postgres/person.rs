@@ -14,9 +14,8 @@ use super::{PostgresStorage, DB_BULK_CHUNKS, DB_QUERY_DURATION, DB_ROWS_RETURNED
 use crate::storage::error::{StorageError, StorageResult};
 use crate::storage::traits::PersonLookup;
 use crate::storage::types::{
-    DeletePersonsOutcome, Person, PersonListEntry, PersonTombstoneQueueEntry,
-    PersonVersionFloorResult, SplitResult, TombstoneTarget, TombstonedDeleteOutcome,
-    TombstonedDistinctId, TombstonedPerson, VersionFloorOutcome,
+    Person, PersonListEntry, PersonVersionFloorResult, SplitResult, TombstoneTarget,
+    TombstonedDeleteOutcome, TombstonedDistinctId, TombstonedPerson, VersionFloorOutcome,
 };
 
 /// Version offset for split person/PDI rows — mirrors the Django convention.
@@ -405,28 +404,6 @@ impl PersonLookup for PostgresStorage {
             .collect())
     }
 
-    async fn delete_persons(
-        &self,
-        team_id: i64,
-        uuids: &[Uuid],
-    ) -> StorageResult<DeletePersonsOutcome> {
-        if uuids.is_empty() {
-            return Ok(DeletePersonsOutcome::default());
-        }
-
-        let client = current_client_name();
-        let method = current_method_name();
-        let labels = [
-            ("operation".to_string(), "delete_persons".to_string()),
-            ("pool".to_string(), "bulk_primary".to_string()),
-            ("client".to_string(), client.to_string()),
-            ("method".to_string(), method.to_string()),
-        ];
-        let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
-
-        tombstone_persons_by_uuids(self, team_id, uuids, &client).await
-    }
-
     async fn delete_persons_batch_for_team(
         &self,
         team_id: i64,
@@ -448,13 +425,6 @@ impl PersonLookup for PostgresStorage {
             ("method".to_string(), method.to_string()),
         ];
         let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
-
-        sqlx::query!(
-            "/* service='personhog-replica', operation='delete_persons_batch_for_team_clear_tombstone_queue' */ DELETE FROM person_tombstone_publish_queue WHERE team_id = $1",
-            team_id as i32
-        )
-        .execute(&self.bulk_primary_pool)
-        .await?;
 
         // Team teardown always removes the rows, tombstoned ones included: nothing
         // sweeps a deleted team's tombstones into the cleanup queue.
@@ -553,90 +523,6 @@ impl PersonLookup for PostgresStorage {
         tombstones.sort_by(|a, b| a.uuid.cmp(&b.uuid));
         common_metrics::histogram(DB_ROWS_RETURNED, &labels, tombstones.len() as f64);
         Ok(tombstones)
-    }
-
-    async fn ack_person_tombstones(
-        &self,
-        team_id: i64,
-        acked: &[(Uuid, i64)],
-    ) -> StorageResult<i64> {
-        if acked.is_empty() {
-            return Ok(0);
-        }
-        let labels = [
-            ("operation".to_string(), "ack_person_tombstones".to_string()),
-            ("pool".to_string(), "primary".to_string()),
-            ("client".to_string(), current_client_name().to_string()),
-            ("method".to_string(), current_method_name().to_string()),
-        ];
-        let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
-
-        let uuids: Vec<Uuid> = acked.iter().map(|(uuid, _)| *uuid).collect();
-        let versions: Vec<i64> = acked.iter().map(|(_, version)| *version).collect();
-        let mut conn = PostgresStorage::acquire_timed(&self.primary_pool, "primary").await?;
-        let result = sqlx::query!(
-            r#"/* service='personhog-replica', operation='ack_person_tombstones' */
-            DELETE FROM person_tombstone_publish_queue q
-            USING UNNEST($2::uuid[], $3::bigint[]) AS a(person_uuid, person_version)
-            WHERE q.team_id = $1
-              AND q.person_uuid = a.person_uuid
-              AND q.person_version <= a.person_version
-            "#,
-            team_id as i32,
-            &uuids,
-            &versions
-        )
-        .execute(&mut *conn)
-        .await?;
-        Ok(result.rows_affected() as i64)
-    }
-
-    async fn list_person_tombstone_queue(
-        &self,
-        after: (i64, Uuid),
-        team_id: Option<i64>,
-        limit: i64,
-    ) -> StorageResult<Vec<PersonTombstoneQueueEntry>> {
-        let labels = [
-            (
-                "operation".to_string(),
-                "list_person_tombstone_queue".to_string(),
-            ),
-            ("pool".to_string(), "primary".to_string()),
-            ("client".to_string(), current_client_name().to_string()),
-            ("method".to_string(), current_method_name().to_string()),
-        ];
-        let _timer = common_metrics::timing_guard(DB_QUERY_DURATION, &labels);
-
-        let mut conn = PostgresStorage::acquire_timed(&self.primary_pool, "primary").await?;
-        let rows = sqlx::query!(
-            r#"/* service='personhog-replica', operation='list_person_tombstone_queue' */
-            SELECT team_id::bigint as "team_id!", person_uuid as "person_uuid!",
-                   person_version as "person_version!",
-                   (EXTRACT(EPOCH FROM tombstoned_at) * 1000)::bigint as "tombstoned_at_ms!"
-            FROM person_tombstone_publish_queue
-            WHERE (team_id, person_uuid) > ($1::int, $2::uuid)
-              AND ($3::int IS NULL OR team_id = $3)
-            ORDER BY team_id, person_uuid
-            LIMIT $4
-            "#,
-            after.0 as i32,
-            after.1,
-            team_id.map(|t| t as i32),
-            limit
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        common_metrics::histogram(DB_ROWS_RETURNED, &labels, rows.len() as f64);
-        Ok(rows
-            .into_iter()
-            .map(|row| PersonTombstoneQueueEntry {
-                team_id: row.team_id,
-                person_uuid: row.person_uuid,
-                person_version: row.person_version,
-                tombstoned_at_ms: row.tombstoned_at_ms,
-            })
-            .collect())
     }
 
     async fn delete_tombstoned_persons(
@@ -1549,134 +1435,11 @@ async fn insert_person_tombstones(
     Ok(rows.into_iter().map(|row| (row.uuid, row.id)).collect())
 }
 
-/// Tombstone the requested persons in one transaction, so the caller gets
-/// exactly the versions committed, or none. Persons already tombstoned are
-/// reported with the versions they hold, so a retry can republish them.
-async fn tombstone_persons_by_uuids(
-    storage: &PostgresStorage,
-    team_id: i64,
-    uuids: &[Uuid],
-    client: &str,
-) -> StorageResult<DeletePersonsOutcome> {
-    let mut tx = storage.bulk_primary_pool.begin().await?;
-    // A held row means a merge or revival in flight: fail fast and let the
-    // caller retry, as the tombstone drain does, instead of queueing behind it.
-    sqlx::query(&query_tag!("lock_timeout", "SET LOCAL lock_timeout = '2s'"))
-        .execute(&mut *tx)
-        .await?;
-
-    let (mark_op_id, claimed_ids) =
-        claim_lifecycle_marks(&mut tx, team_id, uuids, MarkKind::Delete).await?;
-
-    // Lock the claimed persons up front in id order, as the ingestion writer and the tombstone cleanup drain do.
-    // Lock by id, not uuid: a person re-created under a requested uuid after the claim holds no mark.
-    let rows = sqlx::query!(
-        r#"/* service='personhog-replica', operation='tombstone_persons_by_uuids_lock_persons' */
-        SELECT id::bigint as "id!", uuid as "uuid!",
-               COALESCE(version, 0)::bigint as "version!", is_deleted as "is_deleted!"
-        FROM posthog_person
-        WHERE team_id = $1 AND id = ANY($2)
-        ORDER BY id FOR UPDATE
-        "#,
-        team_id as i32,
-        &claimed_ids
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    let mut tombstones: Vec<TombstonedPerson> = Vec::with_capacity(rows.len());
-    let mut already: Vec<(i64, Uuid, i64)> = Vec::new();
-    let mut live: Vec<i64> = Vec::new();
-    for row in rows {
-        if row.is_deleted {
-            already.push((row.id, row.uuid, row.version));
-        } else {
-            live.push(row.id);
-        }
-    }
-
-    let chunks: Vec<Vec<i64>> = live
-        .chunks(storage.bulk_chunk_size)
-        .map(|c| c.to_vec())
-        .collect();
-    common_metrics::histogram(
-        DB_BULK_CHUNKS,
-        &[("operation".to_string(), "tombstone_persons".to_string())],
-        chunks.len() as f64,
-    );
-    for chunk in &chunks {
-        // Per-person delete: also clear cohort memberships (no DB cascade).
-        tombstones
-            .extend(tombstone_persons_by_ids_in_tx(&mut tx, team_id, chunk, client, true).await?);
-    }
-    let deleted = tombstones.len() as i64;
-
-    if !tombstones.is_empty() {
-        let queued_uuids: Vec<Uuid> = tombstones.iter().map(|t| t.uuid).collect();
-        let queued_versions: Vec<i64> = tombstones.iter().map(|t| t.version).collect();
-        sqlx::query!(
-            r#"/* service='personhog-replica', operation='tombstone_persons_by_uuids_enqueue_tombstones' */
-            INSERT INTO person_tombstone_publish_queue (team_id, person_uuid, person_version)
-            SELECT $1, t.person_uuid, t.person_version
-            FROM UNNEST($2::uuid[], $3::bigint[]) AS t(person_uuid, person_version)
-            ON CONFLICT (team_id, person_uuid) DO UPDATE
-            SET person_version = EXCLUDED.person_version,
-                tombstoned_at = now(),
-                attempts = 0,
-                last_attempt_at = NULL,
-                last_error = NULL,
-                given_up_at = NULL
-            WHERE EXCLUDED.person_version > person_tombstone_publish_queue.person_version
-            "#,
-            team_id as i32,
-            &queued_uuids,
-            &queued_versions
-        )
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    tombstones.extend(with_tombstoned_distinct_ids(&mut tx, team_id, already).await?);
-
-    if let Some(op_id) = mark_op_id {
-        release_lifecycle_marks(&mut tx, team_id, op_id, MarkKind::Delete).await?;
-    }
-    tx.commit().await?;
-    tombstones.sort_by(|a, b| a.uuid.cmp(&b.uuid));
-    Ok(DeletePersonsOutcome {
-        deleted,
-        tombstones: Some(tombstones),
-    })
-}
-
-/// Which lifecycle operation a mark records. Every kind conflicts with every other on the same person.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum MarkKind {
-    Delete,
-    Restore,
-}
-
-impl MarkKind {
-    fn op_type(self) -> &'static str {
-        match self {
-            MarkKind::Delete => "delete",
-            MarkKind::Restore => "restore",
-        }
-    }
-
-    fn role(self) -> &'static str {
-        match self {
-            MarkKind::Delete => "victim",
-            MarkKind::Restore => "target",
-        }
-    }
-
-    fn source(self) -> &'static str {
-        match self {
-            MarkKind::Delete => "personhog-replica-tombstone",
-            MarkKind::Restore => "personhog-replica-restore",
-        }
-    }
-}
+// The marks this replica takes record restore ops, which conflict with every other lifecycle op on
+// the same person.
+const MARK_OP_TYPE: &str = "restore";
+const MARK_ROLE: &str = "target";
+const MARK_SOURCE: &str = "personhog-replica-restore";
 
 /// The person row lock cannot stop an ingestion attach, whose FK check passes on a tombstone, so the
 /// attach re-checks liveness under this mark; claims go in id order, as ingestion's do, to avoid deadlock.
@@ -1685,7 +1448,6 @@ pub(super) async fn claim_lifecycle_marks(
     tx: &mut Transaction<'_, Postgres>,
     team_id: i64,
     uuids: &[Uuid],
-    kind: MarkKind,
 ) -> StorageResult<(Option<Uuid>, Vec<i64>)> {
     let persons = sqlx::query!(
         r#"/* service='personhog-replica', operation='claim_lifecycle_marks_read_persons' */
@@ -1711,8 +1473,8 @@ pub(super) async fn claim_lifecycle_marks(
         "#,
         op_id,
         team_id as i32,
-        kind.op_type(),
-        kind.source()
+        MARK_OP_TYPE,
+        MARK_SOURCE
     )
     .execute(&mut **tx)
     .await?;
@@ -1731,7 +1493,7 @@ pub(super) async fn claim_lifecycle_marks(
         team_id as i32,
         &person_ids,
         &person_uuids,
-        kind.role()
+        MARK_ROLE
     )
     .fetch_all(&mut **tx)
     .await?;
@@ -1750,7 +1512,6 @@ pub(super) async fn release_lifecycle_marks(
     tx: &mut Transaction<'_, Postgres>,
     team_id: i64,
     op_id: Uuid,
-    kind: MarkKind,
 ) -> StorageResult<()> {
     sqlx::query!(
         r#"/* service='personhog-replica', operation='release_lifecycle_marks' */
@@ -1759,140 +1520,11 @@ pub(super) async fn release_lifecycle_marks(
         "#,
         op_id,
         team_id as i32,
-        kind.op_type()
+        MARK_OP_TYPE
     )
     .execute(&mut **tx)
     .await?;
     Ok(())
-}
-
-/// Tombstone one chunk of persons inside the caller's transaction: their
-/// rows get `is_deleted = true` and version + 1, properties scrubbed. The rows
-/// stay so a later create on the same key revives above this version.
-async fn tombstone_persons_by_ids_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    team_id: i64,
-    person_ids: &[i64],
-    client: &str,
-    delete_cohortpeople: bool,
-) -> StorageResult<Vec<TombstonedPerson>> {
-    if person_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let chunk_labels = [
-        (
-            "operation".to_string(),
-            "tombstone_persons_chunk".to_string(),
-        ),
-        ("pool".to_string(), "bulk_primary".to_string()),
-        ("client".to_string(), client.to_string()),
-        ("method".to_string(), current_method_name().to_string()),
-    ];
-    let _chunk_timer = common_metrics::timing_guard(DB_QUERY_DURATION, &chunk_labels);
-
-    // Take the distinct-id row locks up front, in id order. The multi-row
-    // updates below lock in whatever order the plan visits rows, and the
-    // ingestion writer updates overlapping rows in sorted batches; sorted
-    // acquisition on both sides rules out a deadlock cycle.
-    sqlx::query!(
-        r#"/* service='personhog-replica', operation='tombstone_persons_by_ids_lock_distinct_ids' */
-        SELECT id FROM posthog_persondistinctid
-        WHERE team_id = $1 AND person_id = ANY($2)
-        ORDER BY id FOR UPDATE
-        "#,
-        team_id as i32,
-        person_ids
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let tombstoned_dids = sqlx::query!(
-        r#"/* service='personhog-replica', operation='tombstone_persons_by_ids_tombstone_distinct_ids' */
-        UPDATE posthog_persondistinctid
-        SET is_deleted = true, version = COALESCE(version, 0) + 1
-        WHERE team_id = $1 AND person_id = ANY($2) AND is_deleted = false
-        RETURNING person_id as "person_id!", distinct_id as "distinct_id!", version as "version!"
-        "#,
-        team_id as i32,
-        person_ids
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-
-    common_metrics::histogram(
-        DB_ROWS_RETURNED,
-        &[
-            (
-                "operation".to_string(),
-                "tombstone_distinct_ids".to_string(),
-            ),
-            ("pool".to_string(), "bulk_primary".to_string()),
-            ("client".to_string(), client.to_string()),
-            ("method".to_string(), current_method_name().to_string()),
-        ],
-        tombstoned_dids.len() as f64,
-    );
-
-    if delete_cohortpeople {
-        sqlx::query!(
-            r#"/* service='personhog-replica', operation='tombstone_persons_by_ids_delete_cohort_membership' */
-            DELETE FROM posthog_cohortpeople
-            WHERE person_id = ANY($1)
-            "#,
-            person_ids
-        )
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    // The person row stays, so the FK cascade never fires; remove the overrides here.
-    sqlx::query!(
-        r#"/* service='personhog-replica', operation='tombstone_persons_by_ids_delete_overrides' */
-        DELETE FROM posthog_featureflaghashkeyoverride
-        WHERE team_id = $1 AND person_id = ANY($2)
-        "#,
-        team_id as i32,
-        person_ids
-    )
-    .execute(&mut **tx)
-    .await?;
-
-    let tombstoned_persons = sqlx::query!(
-        r#"/* service='personhog-replica', operation='tombstone_persons_by_ids_tombstone_persons' */
-        UPDATE posthog_person
-        SET is_deleted = true,
-            version = COALESCE(version, 0) + 1,
-            properties = '{}'::jsonb
-        WHERE team_id = $1 AND id = ANY($2) AND is_deleted = false
-        RETURNING id as "id!", uuid as "uuid!", version as "version!"
-        "#,
-        team_id as i32,
-        person_ids
-    )
-    .fetch_all(&mut **tx)
-    .await?;
-
-    common_metrics::histogram(
-        DB_ROWS_RETURNED,
-        &[
-            ("operation".to_string(), "tombstone_persons".to_string()),
-            ("pool".to_string(), "bulk_primary".to_string()),
-            ("client".to_string(), client.to_string()),
-            ("method".to_string(), current_method_name().to_string()),
-        ],
-        tombstoned_persons.len() as f64,
-    );
-
-    Ok(build_tombstones(
-        tombstoned_persons
-            .into_iter()
-            .map(|row| (row.id, row.uuid, row.version))
-            .collect(),
-        tombstoned_dids
-            .into_iter()
-            .map(|row| (row.person_id, row.distinct_id, row.version))
-            .collect(),
-    ))
 }
 
 async fn with_tombstoned_distinct_ids(

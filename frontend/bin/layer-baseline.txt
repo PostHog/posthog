@@ -256,7 +256,6 @@ frontend/src/lib/lemon-ui/LemonMarkdown/MermaidDiagram.tsx -> frontend/src/lib/l
 frontend/src/lib/lemon-ui/LemonMarkdown/mention.ts -> frontend/src/lib/components/RichContentEditor/types.ts
 frontend/src/lib/lemon-ui/LemonTable/columnUtils.tsx -> frontend/src/lib/components/TZLabel/index.tsx
 frontend/src/lib/lemon-ui/Link/Link.tsx -> frontend/src/scenes/urls.ts
-frontend/src/lib/lemon-ui/ProfilePicture/ProfilePicture.tsx -> frontend/src/lib/components/HedgehogMode/HedgehogModeStatic.tsx
 frontend/src/lib/lemon-ui/ProfilePicture/ProfilePicture.tsx -> frontend/src/scenes/userLogic.ts
 frontend/src/lib/logic/apiStatusLogic.ts -> frontend/src/scenes/authentication/two-factor-setup/twoFactorLogic.ts
 frontend/src/lib/monaco/codeEditorLogic.tsx -> frontend/src/queries/query.ts

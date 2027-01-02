@@ -9,6 +9,7 @@ from requests import Request, Response
 
 from products.warehouse_sources.sources.moengage.settings import (
     ATTRIBUTION_TYPE,
+    COUPON_LIST_STATUSES,
     DEFAULT_BACKFILL_DAYS,
     FLOWS_PAGE_SIZE,
     FLOWS_UNSUPPORTED_DATA_CENTERS,
@@ -343,6 +344,25 @@ def _iter_report_days(
     clear_checkpoint()
 
 
+def _iter_coupon_lists(
+    build_resource: Callable[[str], Any],
+    safe_point: Callable[[], None],
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield the coupon lists of each status once.
+
+    A list that changes status between two of the calls comes back twice, and the table must hold
+    each `_id` only once.
+    """
+    seen: set[Any] = set()
+    for status in COUPON_LIST_STATUSES:
+        for page in build_resource(status):
+            rows = [row for row in (page if isinstance(page, list) else [page]) if row.get("_id") not in seen]
+            seen.update(row.get("_id") for row in rows)
+            if rows:
+                yield rows
+        safe_point()
+
+
 def _client_config(data_center: str, workspace_id: str, api_key: str) -> ClientConfig:
     return {
         "base_url": moengage_base_url(data_center),
@@ -498,6 +518,31 @@ def moengage_source(
             "resources": [catalog_resource],
         }
         resource = rest_api_resource(catalog_config, team_id, job_id, db_incremental_field_last_value)
+    elif endpoint == "coupon_lists":
+        # One tracked session shared by the per-status clients.
+        client_config["session"] = make_tracked_session(redact_values=(api_key,))
+
+        def build_status_resource(status: str) -> Any:
+            status_resource: EndpointResource = {
+                "name": endpoint,
+                "write_disposition": "replace",
+                "table_format": "delta",
+                "endpoint": {
+                    "path": endpoint_config.path,
+                    "method": "GET",
+                    "params": {"status": status},
+                    "data_selector": "data",
+                    "paginator": "single_page",
+                },
+            }
+            status_config: RESTAPIConfig = {
+                "client": client_config,
+                "resource_defaults": None,
+                "resources": [status_resource],
+            }
+            return rest_api_resource(status_config, team_id, job_id, db_incremental_field_last_value)
+
+        items = partial(_iter_coupon_lists, build_status_resource, resumable_source_manager.safe_point)
     elif endpoint == "campaign_report":
         # A per-campaign snapshot of the trailing window the stats API allows in one call. The
         # whole table restates each sync, so it is full-refresh only and not resumed: the window is

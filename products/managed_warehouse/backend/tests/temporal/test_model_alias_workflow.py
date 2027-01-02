@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+from collections.abc import Callable
 from uuid import uuid4
 
 import pytest
@@ -15,7 +16,9 @@ from products.managed_warehouse.backend.temporal.model_alias_workflow import (
     ModelAliasBatch,
     ModelAliasInputs,
     ReconcileModelAliasesWorkflow,
+    reconcile_trino_model_aliases_activity,
 )
+from products.managed_warehouse.backend.trino_execution import TrinoQueryControl
 from products.managed_warehouse.backend.trino_model_aliases import ModelAliasReconciliation
 
 
@@ -115,3 +118,45 @@ async def test_batches_large_refresh_and_stops_when_team_becomes_inactive() -> N
             )
     assert [len(batch or ()) for batch in batches] == [100, 100, 1]
     assert sorted(item for batch in batches for item in batch or ()) == sorted(ids)
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_in_sync_reconcile_thread_does_not_fail() -> None:
+    checkpoint_errors: list[BaseException] = []
+
+    def reconcile(
+        team_id: int,
+        checkpoint: Callable[[], None],
+        saved_query_ids: tuple[str, ...] | None,
+        control: TrinoQueryControl,
+    ) -> ModelAliasReconciliation:
+        try:
+            checkpoint()
+        except Exception as error:
+            checkpoint_errors.append(error)
+        return ModelAliasReconciliation(published=1, active=False)
+
+    async with await WorkflowEnvironment.start_time_skipping() as environment:
+        queue = f"model-alias-test-{uuid4()}"
+        with patch(
+            "products.managed_warehouse.backend.temporal.model_alias_workflow.reconcile_trino_model_aliases",
+            reconcile,
+        ):
+            async with Worker(
+                environment.client,
+                task_queue=queue,
+                workflows=[ReconcileModelAliasesWorkflow],
+                activities=[reconcile_trino_model_aliases_activity],
+                workflow_runner=UnsandboxedWorkflowRunner(),
+            ):
+                handle = await environment.client.start_workflow(
+                    ReconcileModelAliasesWorkflow.run,
+                    ModelAliasInputs(team_id=42, pending_ids=(str(uuid4()),)),
+                    id=f"model-alias-{uuid4()}",
+                    task_queue=queue,
+                    execution_timeout=dt.timedelta(minutes=10),
+                )
+                await handle.result()
+                status = await handle.query(ReconcileModelAliasesWorkflow.status)
+    assert checkpoint_errors == []
+    assert status == ModelAliasReconciliation(published=1, active=False)

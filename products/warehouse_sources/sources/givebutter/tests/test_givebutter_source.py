@@ -34,9 +34,7 @@ def test_credential_status_maps_to_connection_result(
         body = {"message": "Unauthenticated."}
     elif status == 403:
         body = {"message": "This action is unauthorized."}
-    requests_mock.get(
-        API + (schema_name or "campaigns"), status_code=status, json=[] if schema_name == "households" else body
-    )
+    requests_mock.get(API + (schema_name or "campaigns"), status_code=status, json=body)
     result = GivebutterSource().validate_credentials(GivebutterSourceConfig(api_key="test-api-key"), 1, schema_name)
     assert result == (valid, message)
     assert len(requests_mock.request_history) == 1

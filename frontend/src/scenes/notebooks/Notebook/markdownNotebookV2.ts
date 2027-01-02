@@ -471,6 +471,7 @@ function collectCommentMarkIds(node: JSONContent): string[] {
     const markIds: string[] = []
     const visit = (current: JSONContent): void => {
         for (const mark of current.marks ?? []) {
+            // oxlint-disable-next-line react-doctor/js-cache-property-access
             if (mark.type === 'comment' && typeof mark.attrs?.id === 'string' && mark.attrs.id) {
                 markIds.push(mark.attrs.id)
             }

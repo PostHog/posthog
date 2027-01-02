@@ -589,6 +589,11 @@ export interface SandboxMessageResponseApi {
     just_created_run: boolean
 }
 
+export interface ErrorResponseApi {
+    /** Error message */
+    error: string
+}
+
 /**
  * * `pending` - Pending
  * * `completed` - Completed

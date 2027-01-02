@@ -9,9 +9,10 @@ from rest_framework.response import Response
 from posthog.api.documentation import PostHogAutoSchema
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
+from products.replay_vision.backend.api.access import scanner_for_recording_derived_read
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
-from products.replay_vision.backend.scanner_access import accessible_observations, scanner_for_recording_derived_read
+from products.replay_vision.backend.scanner_access import accessible_observations
 from products.replay_vision.backend.scanner_breakdown import scanner_breakdown_readout
 from products.replay_vision.backend.scope.load import stored_scope
 

@@ -14,9 +14,13 @@ from django.http import HttpRequest, QueryDict, UnreadablePostError
 from django.http.multipartparser import MultiPartParserError
 from django.utils import timezone
 
+import structlog
+
 from posthog.ingress.contracts import ProviderSpec, WebhookDelivery
 from posthog.ingress.providers import InvalidPayload, WebhookProvider, require_known_app
 from posthog.ingress.verify.schemes import HmacSha256, SignatureScheme, Verification, VerificationOutcome
+
+logger = structlog.get_logger(__name__)
 
 # These go to the HMAC scheme as header names, because the scheme reads a mapping and does not
 # care where the caller found it.
@@ -48,6 +52,20 @@ FILES_KEY = "_files"
 # Bounds what a consumer iterates, not what the request costs: the form parser reads and spools
 # every part before this code runs, and DATA_UPLOAD_MAX_NUMBER_FILES is what bounds that.
 MAX_FILES = 20
+
+# Mailgun refuses a message over 25 MB, and a route posts the text parts a second time beside the
+# attachments (body-plain, body-html, stripped-text), so twice that limit holds any real delivery.
+# A body over it is refused before the form parser runs, so it is never parsed into upload files.
+# The server may already have buffered the raw body by then: under ASGI, Django reads it in full
+# before any middleware, so this limit bounds the parse, not the read.
+MAX_DELIVERY_BYTES = 50 * 1024 * 1024
+
+
+def _declared_length(request: HttpRequest) -> int | None:
+    try:
+        return int(request.META.get("CONTENT_LENGTH") or "")
+    except ValueError:
+        return None
 
 
 def _files_in_request(request: HttpRequest) -> dict[str, UploadedFile]:
@@ -94,6 +112,16 @@ class MailgunProvider(WebhookProvider):
         return self._scheme
 
     def verify(self, request: HttpRequest) -> Verification:
+        # The signature sits inside the form, so the size is checked before the form is parsed.
+        length = _declared_length(request)
+        if length is None or length <= 0:
+            return Verification(outcome=VerificationOutcome.INVALID)
+        if length > MAX_DELIVERY_BYTES:
+            # Logged, unlike other refusals, so an oversized real delivery is not mistaken for a
+            # wrong signing key. A caller has to send the whole body before this runs, so the line
+            # costs it more than it costs the logs.
+            logger.warning("mailgun_delivery_length_refused", app=self.app, content_length=length)
+            return Verification(outcome=VerificationOutcome.INVALID)
         form = self._form(request)
         if form is None:
             return Verification(outcome=VerificationOutcome.INVALID)

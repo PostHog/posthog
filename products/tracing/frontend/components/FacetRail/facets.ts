@@ -226,6 +226,7 @@ export interface FacetScope {
     currentTeamId: number | null
     utcDateRange: { date_from?: string | null; date_to?: string | null }
     serviceNames: string[] | undefined
+    sessionId?: string | null
     /** filterGroup with any pinned scope folded in — what the breakdown request actually carries. */
     queryFilterGroup: UniversalFiltersGroup | undefined
 }
@@ -260,6 +261,7 @@ export function facetScopeSignature(facet: FacetConfig, scope: FacetScope): stri
         scope.utcDateRange.date_to ?? null,
         // The service facet breaks down the same column the dedicated field filters.
         source.type === 'column' && source.column === 'service_name' ? null : (scope.serviceNames ?? []),
+        scope.sessionId ?? null,
         groupSignature,
     ])
 }

@@ -477,7 +477,10 @@ export const schemaSceneLogic = kea<schemaSceneLogicType>([
             }
             try {
                 await api.externalDataSchemas.resync(schema.id)
-                posthog.capture('schema resynced', { sourceType: values.source?.source_type })
+                posthog.capture('schema resynced', {
+                    sourceType: values.source?.source_type,
+                    resyncHistoryLimitDays: schema.resync_history_limit_days ?? null,
+                })
                 lemonToast.success(`Resync started for ${schema.label ?? schema.name}`)
             } catch (e: any) {
                 lemonToast.error(e?.message || "Couldn't start resync")

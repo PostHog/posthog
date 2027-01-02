@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from dataclasses import field
-from typing import Optional
+from typing import Any, Optional
 
 from products.warehouse_sources.sources.sdk import (
     DependentEndpointConfig,
@@ -17,6 +18,12 @@ class LemlistEndpointConfig:
     # offset/limit pagination. Some lemlist endpoints (team, team/senders) return the full
     # result in a single response and expose no offset param, so they're fetched in one request.
     paginate: bool = True
+    # 1-based `page` pagination (/inbox, /v2/tasks) instead of offset/limit.
+    page_number: bool = False
+    # JSONPath to the total page count, so a page-number walk stops without an extra empty page.
+    total_pages_path: Optional[str] = None
+    # /v2/tasks rejects `page * limit` above 10000, so its walk must stop at page 100.
+    max_pages: Optional[int] = None
     # lemlist's newer response shapes require `version=v2` on a couple of list endpoints.
     requires_version_v2: bool = False
     # `version=v2` is optional here but enriches the response (e.g. /team gains a `users` array), so
@@ -43,6 +50,8 @@ class LemlistEndpointConfig:
     data_selector: Optional[str] = None
     # Per-campaign child endpoints fan out over /campaigns; their rows carry the parent id.
     fanout: Optional[DependentEndpointConfig] = None
+    # Reshapes each parent row before the child requests resolve against it.
+    parent_data_map: Optional[Callable[[dict[str, Any]], list[dict[str, Any]]]] = None
     # Read by the shared fan-out helper; lemlist list pages hold at most 100 rows.
     page_size: int = 100
     default_incremental_field: Optional[str] = None
@@ -71,6 +80,10 @@ def _campaign_fanout(
         # failing the sync with the "no user for this API key" 404 message.
         child_response_actions=[{"status_code": 404, "action": "ignore"}],
     )
+
+
+def _team_user_rows(team: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"userId": user_id} for user_id in team.get("userIds") or []]
 
 
 LEMLIST_ENDPOINTS: dict[str, LemlistEndpointConfig] = {
@@ -151,6 +164,47 @@ LEMLIST_ENDPOINTS: dict[str, LemlistEndpointConfig] = {
         data_selector="$.*",
         primary_keys=["campaignId", "_id"],
         fanout=_campaign_fanout(include_campaign_id=True),
+    ),
+    # Same {data, total, limit, offset} envelope as /contacts, with a createdAt sort; no date filter.
+    "companies": LemlistEndpointConfig(
+        name="companies",
+        path="/companies",
+        data_selector="data",
+        partition_key="createdAt",
+        request_sort_by="createdAt",
+        request_sort_order="asc",
+    ),
+    # /inbox needs a userId, so it fans out over the team's users. A conversation shows in the inbox
+    # of each user on it, so the key carries the user id.
+    "inbox_conversations": LemlistEndpointConfig(
+        name="inbox_conversations",
+        path="/inbox?userId={userId}",
+        page_number=True,
+        total_pages_path="pagination.totalPages",
+        data_selector="data",
+        primary_keys=["userId", "_id"],
+        partition_key="createdAt",
+        fanout=DependentEndpointConfig(
+            parent_name="team",
+            resolve_param="userId",
+            resolve_field="userId",
+            include_from_parent=["userId"],
+            parent_field_renames={"userId": "userId"},
+            child_params={"limit": "100"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+        parent_data_map=_team_user_rows,
+    ),
+    # v1 /tasks leaves out done tasks; v2 returns every status. Neither has a creation date or a
+    # date filter that covers all tasks, so this is full refresh with no partitioning.
+    "tasks": LemlistEndpointConfig(
+        name="tasks",
+        path="/v2/tasks",
+        page_number=True,
+        max_pages=100,
+        data_selector="results",
+        request_sort_by="dueDate",
+        request_sort_order="asc",
     ),
 }
 

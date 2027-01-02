@@ -47,8 +47,8 @@ describe('visibility charts', () => {
 
             expect(chart.labels).toEqual(['2026-10-01', '2026-10-02', '2026-10-03'])
             expect(chart.series.map(({ engine, label, data }) => [engine, label, data])).toEqual([
-                ['claude-web-search', 'Claude', claude],
-                ['openai-web-search', 'ChatGPT', openai],
+                ['claude-web-search', 'Anthropic API', claude],
+                ['openai-web-search', 'OpenAI API', openai],
             ])
         }
     )

@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
@@ -31,6 +31,10 @@ class WritesonicEndpointConfig:
     # One unpaginated request whose rows sit under `data_selector`.
     single_request: bool = False
     data_selector: str = "items"
+    # Fixed query params sent with every request of the endpoint.
+    params: dict[str, Any] = field(default_factory=dict)
+    # A 404 means "nothing to export yet" (e.g. no audit has run), not a misconfigured site.
+    empty_on_404: bool = False
     # Stable field used for datetime partitioning. Must never change after a row is written.
     partition_key: Optional[str] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -147,6 +151,23 @@ WRITESONIC_ENDPOINTS: dict[str, WritesonicEndpointConfig] = {
         primary_keys=["issue_type", "sub_issue_type"],
         single_request=True,
         data_selector="issues",
+    ),
+    # Every URL the content-optimize crawler has scanned, with its last scan time.
+    "content_optimize_scanned_urls": WritesonicEndpointConfig(
+        name="content_optimize_scanned_urls",
+        path="/v2/geo/presence/business/export/actionable/content-optimize/scanned-urls",
+        primary_keys=["url"],
+        single_request=True,
+    ),
+    # Latest SEO Auditor audit, one row per issue instance. `severity` is required and accepts only
+    # these two values; the API answers 404 when the site has no audit yet.
+    "seo_audit_issues": WritesonicEndpointConfig(
+        name="seo_audit_issues",
+        path="/v2/seo-auditor/business/export/issues/get-issues",
+        primary_keys=["issue_key"],
+        single_request=True,
+        params={"severity": ["Critical", "Warning"]},
+        empty_on_404=True,
     ),
 }
 

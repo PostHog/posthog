@@ -46,20 +46,22 @@ export class PostgresIntegrationSource implements IntegrationSource {
         }
 
         // The cast keeps an id past the int4 range from failing the whole batch.
-        const response = await this.postgres.query<IntegrationType>(
+        const response = await this.postgres.query<IntegrationType & { row_version: string | number }>(
             use,
-            `SELECT id, team_id, kind, config, sensitive_config FROM posthog_integration WHERE id = ANY($1::bigint[])`,
+            `SELECT id, team_id, kind, config, sensitive_config, row_version FROM posthog_integration WHERE id = ANY($1::bigint[])`,
             [legacyIds],
             'fetchIntegrations'
         )
 
         const records: Record<IntegrationReference, IntegrationSourceRecord> = {}
-        for (const row of response.rows) {
+        for (const { row_version, ...row } of response.rows) {
             const { sensitiveConfig, failures } = this.decryptSensitiveConfig(row.sensitive_config || {})
             const reference = String(row.id)
+            const version = Number(row_version)
             records[reference] = {
                 reference,
                 integration: { ...row, sensitive_config: sensitiveConfig },
+                rowVersion: Number.isSafeInteger(version) ? version : undefined,
                 decryptFailures: failures,
             }
         }

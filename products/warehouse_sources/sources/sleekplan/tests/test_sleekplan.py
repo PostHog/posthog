@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import pytest
 from unittest.mock import Mock
 
 from parameterized import parameterized
@@ -19,6 +20,7 @@ from products.warehouse_sources.sources.sleekplan.settings import (
     SURVEY_LOOKBACK_DAYS,
 )
 from products.warehouse_sources.sources.sleekplan.sleekplan import (
+    SleekplanActivityPaginator,
     SleekplanPaginator,
     SleekplanResumeConfig,
     _format_survey_date,
@@ -83,6 +85,55 @@ class TestSleekplanPaginator:
         assert paginator.has_next_page is True
 
 
+class TestSleekplanActivityPaginator:
+    @parameterized.expand(
+        [
+            (
+                "has_more_continues_from_the_oldest_entry",
+                {"data": {"items": [{"activity_id": 9}, {"activity_id": 4}], "has_more": True}},
+                True,
+                "4",
+            ),
+            ("missing_has_more_continues", {"data": {"items": [{"activity_id": 9}]}}, True, "9"),
+            ("has_more_false_stops", {"data": {"items": [{"activity_id": 9}], "has_more": False}}, False, None),
+            ("empty_page_stops", {"data": {"items": [], "has_more": True}}, False, None),
+            (
+                "last_entry_without_an_id_stops",
+                {"data": {"items": [{"type": "plan_ready"}], "has_more": True}},
+                False,
+                None,
+            ),
+            ("error_envelope_stops", {"status": "error", "data": {"key": "not_found"}}, False, None),
+        ]
+    )
+    def test_termination_and_cursor(
+        self, _name: str, body: Any, expected_has_next: bool, expected_cursor: str | None
+    ) -> None:
+        paginator = SleekplanActivityPaginator()
+
+        paginator.update_state(_page_response(body))
+
+        assert paginator.has_next_page is expected_has_next
+        assert paginator.get_resume_state() == ({"cursor": expected_cursor} if expected_cursor else None)
+
+    def test_non_json_body_stops_pagination(self) -> None:
+        paginator = SleekplanActivityPaginator()
+        response = Mock()
+        response.json.side_effect = ValueError("not json")
+
+        paginator.update_state(response)
+
+        assert paginator.has_next_page is False
+
+    def test_a_page_that_repeats_the_cursor_raises_instead_of_looping(self) -> None:
+        paginator = SleekplanActivityPaginator()
+        body = {"data": {"items": [{"activity_id": 4}], "has_more": True}}
+        paginator.update_state(_page_response(body))
+
+        with pytest.raises(ValueError, match="not advancing"):
+            paginator.update_state(_page_response(body))
+
+
 class TestSurveyDateFormatting:
     def test_applies_the_replacement_window_lookback(self) -> None:
         value = datetime(2025, 6, 1, 12, 0, tzinfo=UTC)
@@ -116,6 +167,7 @@ class TestResource:
             ("Promoter", "/promoter", "data", {}),
             ("Groups", "/groups", "data.items", {"sort": "created", "sort_dir": "asc"}),
             ("Documents", "/documents", "data.items", {}),
+            ("WorkItems", "/work-items", "data.items", {"sort": "created"}),
         ]
     )
     def test_endpoint_request_shape(self, name: str, path: str, selector: str, extra_params: dict) -> None:
@@ -127,7 +179,7 @@ class TestResource:
         assert endpoint["params"] == {"per_page": 100, **extra_params}
         assert isinstance(endpoint["paginator"], SleekplanPaginator)
 
-    @parameterized.expand(["Users", "Posts", "Updates", "Groups", "Documents"])
+    @parameterized.expand(["Users", "Posts", "Updates", "Groups", "Documents", "WorkItems"])
     def test_endpoints_without_a_server_side_filter_never_go_incremental(self, name: str) -> None:
         resource = _resource(SLEEKPLAN_ENDPOINTS[name], should_use_incremental_field=True, incremental_field="updated")
 
@@ -284,6 +336,7 @@ class TestV2Source:
         [
             ("Groups", "/v2/groups", "group_id"),
             ("Documents", "/v2/documents", "document_id"),
+            ("WorkItems", "/v2/work-items", "number"),
         ]
     )
     def test_walks_zero_based_pages_until_has_more_is_false(self, name: str, path: str, key: str) -> None:
@@ -307,7 +360,7 @@ class TestV2Source:
 
         assert result.params("page") == ["3"]
 
-    @parameterized.expand(["Groups", "Documents", "GroupMembers"])
+    @parameterized.expand(["Groups", "Documents", "GroupMembers", "WorkItems", "WorkItemActivities"])
     def test_plan_gated_feature_fails_loudly_instead_of_syncing_no_rows(self, name: str) -> None:
         result = _driver().run(name, always(_UPGRADE_REQUIRED))
 
@@ -333,3 +386,49 @@ class TestV2Source:
         assert [(row["group_id"], row["user_id"]) for row in result.rows] == [(5, 11), (5, 12)]
         assert result.response is not None
         assert result.response.primary_keys == ["group_id", "user_id"]
+
+    def test_work_item_activities_walk_the_before_cursor_per_work_item(self) -> None:
+        def script(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v2/work-items":
+                return _v2_page([{"number": 42}, {"number": 43}])
+            if request.path == "/v2/work-items/42/activities":
+                if request.param("before") is None:
+                    return _v2_page([{"activity_id": 9}, {"activity_id": 7}], has_more=True)
+                return _v2_page([{"activity_id": 3}], has_more=False)
+            # Work item 43 was deleted after the parent listing.
+            return ScriptedResponse(status=404, json={"status": "error", "data": {"key": "not_found"}})
+
+        result = _driver().run("WorkItemActivities", script)
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v2/work-items",
+            "/v2/work-items/42/activities",
+            "/v2/work-items/42/activities",
+            "/v2/work-items/43/activities",
+        ]
+        assert result.params("before") == [None, None, "7", None]
+        # The activity route pages with `limit`; `per_page` and `page` belong to the work item list.
+        assert result.params("limit") == [None, "100", "100", "100"]
+        assert result.params("per_page") == ["100", None, None, None]
+        assert result.params("page") == ["0", None, None, None]
+        assert result.params("sort")[0] == "created"
+        assert [(row["work_item_number"], row["activity_id"]) for row in result.rows] == [(42, 9), (42, 7), (42, 3)]
+        assert result.response is not None
+        assert result.response.primary_keys == ["work_item_number", "activity_id"]
+
+    def test_work_item_activities_resume_from_the_saved_cursor(self) -> None:
+        fanout_state = {"completed": [], "current": "/work-items/42/activities", "child_state": {"cursor": "7"}}
+
+        def script(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/v2/work-items":
+                return _v2_page([{"number": 42}])
+            return _v2_page([{"activity_id": 3}], has_more=False)
+
+        result = _driver().run(
+            "WorkItemActivities", script, resume_state=SleekplanResumeConfig(fanout_state=fanout_state)
+        )
+
+        assert result.paths == ["/v2/work-items", "/v2/work-items/42/activities"]
+        assert result.params("before") == [None, "7"]
+        assert [row["activity_id"] for row in result.rows] == [3]

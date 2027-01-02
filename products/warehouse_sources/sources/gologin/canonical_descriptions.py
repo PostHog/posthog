@@ -86,4 +86,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "maxConcurrentInstances": "Highest number of cloud profiles running at the same time on the day.",
         },
     },
+    "workspace_members": {
+        "description": "Members of each workspace, with their role and access.",
+        "docs_url": "https://gologin.com/docs/api-reference/workspace/get-workspace-info",
+        "columns": {
+            "id": "Identifier of the workspace member.",
+            "workspace_id": "Identifier of the workspace.",
+            "email": "Email address of the member.",
+            "user": "Identifier of the GoLogin user, when the member has joined.",
+            "role": "Role of the member in the workspace: owner, admin, editor or guest.",
+            "limitedAccess": "Whether the member can access only some folders.",
+            "folders": "Folders the member can access, with the role in each folder.",
+            "joined": "Whether the member accepted the invitation.",
+            "invitedByEmail": "Email address of the user who invited the member.",
+            "lastActiveAt": "Time of the member's last activity in the workspace.",
+            "createdAt": "Time when the member was added to the workspace.",
+        },
+    },
+    "proxy_traffic": {
+        "description": "Used and total traffic of GoLogin proxies, one row per proxy type.",
+        "docs_url": "https://gologin.com/docs/api-reference/proxy/get-used-traffic-data-of-gologin-proxies",
+        "columns": {
+            "proxy_type": "Proxy type: mobile, residential or dataCenter.",
+            "trafficUsedBytes": "Proxy traffic used, in bytes.",
+            "trafficLimitBytes": "Proxy traffic available on the plan, in bytes.",
+        },
+    },
 }

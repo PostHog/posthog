@@ -1,6 +1,6 @@
 import re
 from functools import cache
-from typing import Any, NamedTuple
+from typing import Any
 
 import structlog
 import posthoganalytics
@@ -18,7 +18,6 @@ from posthog.schema import (
     PersonPropertyFilter,
     PersonsOnEventsMode,
     PropertyOperator,
-    QueryTiming,
     RecordingsQuery,
 )
 
@@ -211,13 +210,6 @@ def expand_test_account_filters(team: Team) -> list[AnyPropertyFilter]:
                 prop_filters.append(EventPropertyFilter(**prop))
 
     return prop_filters
-
-
-class SessionRecordingQueryResult(NamedTuple):
-    results: list
-    has_more_recording: bool
-    timings: list[QueryTiming] | None = None
-    next_cursor: str | None = None
 
 
 class UnexpectedQueryProperties(Exception):

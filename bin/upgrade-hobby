@@ -460,16 +460,50 @@ if docker volume ls -q | grep -q '^redis-data$'; then
     echo ""
 fi
 
-# Download GeoLite2-City.mmdb if it doesn't exist
+# feature-flags exits when it cannot open GeoLite2-City.mmdb. An earlier failed download can
+# leave an empty or cut-off file, so the file counts only when it ends with the MaxMind DB
+# metadata marker, which the format keeps in the last 128 KiB of the file. grep -c reads all
+# of its input, so tail cannot fail on a closed pipe.
+geoip_db_complete() {
+    [ -f "$1" ] && [ "$(tail -c 131072 "$1" | LC_ALL=C grep -ca 'MaxMind\.com')" -gt 0 ]
+}
+
+# NOTE: copied from bin/deploy-hobby, so change both together.
+# The caller runs this in an if condition, which turns off set -e, so each step checks its own
+# status. The download and decompression use a temporary directory, and the file moves into
+# ./share by rename, so ./share never holds a partial file. The retries follow bin/download-mmdb,
+# except --retry-all-errors: it needs curl 7.71, and Ubuntu 20.04 ships curl 7.68.
+download_geoip_db() {
+    local tmp
+    if ! command -v curl > /dev/null || ! command -v brotli > /dev/null; then
+        apt-get update || return 1
+        apt-get install -y --no-install-recommends curl ca-certificates brotli || return 1
+    fi
+    mkdir -p ./share || return 1
+    tmp=$(mktemp -d) || return 1
+    if curl -L 'https://mmdbcdn.posthog.net/' --http1.1 --fail --retry 10 --retry-max-time 300 \
+        --retry-connrefused --connect-timeout 10 --speed-limit 10240 --speed-time 30 \
+        --output "$tmp/GeoLite2-City.mmdb.br" &&
+        brotli --decompress --output="$tmp/GeoLite2-City.mmdb" "$tmp/GeoLite2-City.mmdb.br" &&
+        geoip_db_complete "$tmp/GeoLite2-City.mmdb" &&
+        install -m 644 "$tmp/GeoLite2-City.mmdb" ./share/GeoLite2-City.mmdb.tmp &&
+        mv -f ./share/GeoLite2-City.mmdb.tmp ./share/GeoLite2-City.mmdb; then
+        rm -rf "$tmp"
+    else
+        rm -rf "$tmp"
+        rm -f ./share/GeoLite2-City.mmdb.tmp
+        return 1
+    fi
+    echo '{"date": "'"$(date +%Y-%m-%d)"'"}' > ./share/GeoLite2-City.json &&
+        chmod 644 ./share/GeoLite2-City.json
+}
+
+# A failure only warns, because the Postgres 12 migration can stop the stack before this step and
+# restore the data after it. Exiting here would skip that restore.
 echo "Downloading GeoIP database file"
-apt-get update && 
-apt-get install -y --no-install-recommends curl ca-certificates brotli && 
-mkdir -p ./share && 
-if [ ! -f ./share/GeoLite2-City.mmdb ]; then 
-    curl -L 'https://mmdbcdn.posthog.net/' --http1.1 | brotli --decompress --output=./share/GeoLite2-City.mmdb && 
-    echo '{\"date\": \"'$(date +%Y-%m-%d)'\"}' > ./share/GeoLite2-City.json && 
-    chmod 644 ./share/GeoLite2-City.mmdb &&
-    chmod 644 ./share/GeoLite2-City.json
+if ! geoip_db_complete ./share/GeoLite2-City.mmdb && ! download_geoip_db; then
+    echo "⚠️  Could not download the GeoIP database from https://mmdbcdn.posthog.net/"
+    echo "   PostHog's feature-flags service cannot start without it. Run this script again once this machine can reach that address."
 fi
 
 # Upgrade Docker Compose to version 2.33.1

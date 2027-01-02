@@ -52,14 +52,18 @@ def skill_distribution_expectations(
     source: str = "posthog",
     alternate_skills: list[str] | None = None,
     excluded_skill: str | None = None,
+    require_search: bool = True,
 ) -> dict[str, dict[str, object]]:
     """``alternate_skills`` are other skills that legitimately cover the case, such as a
     support front door that wraps the expected skill; loading any of them counts."""
     skill_spec: dict[str, object] = {"skill": skill, "source": source}
     if alternate_skills:
         skill_spec["alternate_skills"] = list(alternate_skills)
+    loaded_spec: dict[str, object] = {**skill_spec, "delivery": skill_delivery}
+    if not require_search:
+        loaded_spec["require_search"] = False
     expectations: dict[str, dict[str, object]] = {
-        "expected_skill_loaded": {**skill_spec, "delivery": skill_delivery},
+        "expected_skill_loaded": loaded_spec,
         "skill_loaded_before_tool": {**skill_spec, "delivery": skill_delivery, "tools": downstream_tools},
     }
     if excluded_skill:
@@ -329,12 +333,13 @@ class ExpectedSkillLoaded(Scorer):
         if skill_spec is None:
             return Score(name=self._name(), score=0.0, metadata={"reason": "Invalid scorer expectation"})
         skill = skill_spec.skills[0]
+        require_search = spec.get("require_search") is not False
         parser = _parser(output)
         if parser is None:
             return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
 
         loads = _any_skill_loads(parser, skill_spec.skills, skill_spec.delivery, skill_spec.source)
-        if skill_spec.delivery == "bundled" and loads:
+        if loads and (skill_spec.delivery == "bundled" or not require_search):
             load = loads[0]
             return Score(
                 name=self._name(),
@@ -359,15 +364,17 @@ class ExpectedSkillLoaded(Scorer):
                     "call_id": load.call_id,
                 },
             )
+        if skill_spec.delivery == "bundled":
+            reason = "Expected bundled skill was not loaded"
+        elif require_search:
+            reason = "Expected skill was not loaded by exact qualified name after discovery"
+        else:
+            reason = "Expected skill was not loaded by exact qualified name"
         return Score(
             name=self._name(),
             score=0.0,
             metadata={
-                "reason": (
-                    "Expected bundled skill was not loaded"
-                    if skill_spec.delivery == "bundled"
-                    else "Expected skill was not loaded by exact qualified name after discovery"
-                ),
+                "reason": reason,
                 "skill": skill,
                 "delivery": skill_spec.delivery,
             },

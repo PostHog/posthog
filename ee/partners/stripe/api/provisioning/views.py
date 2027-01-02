@@ -45,7 +45,10 @@ from posthog.utils import get_instance_region
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX, DEEP_LINK_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_provisioning_event
-from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
+from ee.partners.stripe.api.provisioning.authentication import (
+    StripeBearerAuthentication,
+    StripeRevokingBearerAuthentication,
+)
 from ee.partners.stripe.api.provisioning.billing import try_activate_billing_with_spt
 from ee.partners.stripe.api.provisioning.constants import (
     ACCESS_TOKEN_EXPIRY_SECONDS,
@@ -72,6 +75,7 @@ from ee.partners.stripe.api.provisioning.core import (
     is_stripe_oauth_app,
     lock_application,
     lock_partner_connections_for_team,
+    login_policy_refusal_reason,
     maybe_create_provisioned_pat,
     region_to_host,
     remove_team_from_token_scopes,
@@ -283,6 +287,13 @@ class AccountRequestsView(StripeProvisioningAPIView):
 # ---------------------------------------------------------------------------
 
 
+def _refuse_token_for_login_policy(user: User, grant_type: str) -> None:
+    refusal_reason = login_policy_refusal_reason(user)
+    if refusal_reason is not None:
+        capture_provisioning_event("token_exchange", refusal_reason.value, grant_type=grant_type)
+        raise SpecError("invalid_grant", "This account must sign in to PostHog; re-authorize.")
+
+
 class OAuthTokenView(StripeProvisioningAPIView):
     spec_envelope = "oauth"
     region_proxy_strategy = "token_lookup"
@@ -358,6 +369,8 @@ class OAuthTokenView(StripeProvisioningAPIView):
         except User.DoesNotExist:
             capture_provisioning_event("token_exchange", "user_not_found", grant_type="authorization_code")
             raise SpecError("invalid_grant", "User not found")
+        # The account may have enrolled 2FA or come under SSO while the code waited.
+        _refuse_token_for_login_policy(user, "authorization_code")
 
         try:
             oauth_app = get_oauth_app_for_code(code_data)
@@ -511,6 +524,8 @@ class OAuthTokenView(StripeProvisioningAPIView):
             if not user.is_active:
                 capture_provisioning_event("token_exchange", "user_inactive", grant_type="refresh_token")
                 raise SpecError("invalid_grant", "User is not active; re-authorize.")
+            # The account may have enrolled 2FA or come under SSO after it was linked.
+            _refuse_token_for_login_policy(user, "refresh_token")
 
             scoped_teams = compute_partner_scoped_teams(oauth_app, user, base_team_id)
             # Same fail-closed rule as issuance: an empty scoped_teams is unrestricted under the
@@ -948,6 +963,8 @@ class ResourceRemoveView(StripeResourceAPIView):
     """Detaches the resource from the orchestrator: removes it from the token's
     scope and clears provisioning metadata. Preserves the underlying team and
     user data so the customer can still access PostHog directly."""
+
+    authentication_classes = [StripeRevokingBearerAuthentication]
 
     @extend_schema(exclude=True)
     def post(self, request: Request, resource_id: str) -> Response:

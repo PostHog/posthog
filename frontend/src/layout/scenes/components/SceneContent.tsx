@@ -23,6 +23,7 @@ export function SceneContent({ children, className, ...rest }: SceneContentProps
     const { sceneProductKey } = useValues(globalSetupLogic)
 
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <SceneContentContext.Provider value={{ productKey: sceneProductKey }}>
             <div className={cn('scene-content flex flex-col gap-y-4 relative z-10', className)} {...rest}>
                 {children}

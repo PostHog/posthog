@@ -188,7 +188,7 @@ def delete_persons_async(
     summary = ", ".join(f"{step}={count}" for step, count in failures_by_step.items())
     if not failed_uuids and not unmatched_failed:
         # Every failed person is deleted and no longer resolves, so a retry would find nothing. The
-        # step's own metric reports the failure, and the deletion sweep repairs an unpublished tombstone.
+        # step's own metric reports the failure.
         logger.warning(
             "delete_persons_async finished with failures a retry cannot fix",
             team_id=team_id,

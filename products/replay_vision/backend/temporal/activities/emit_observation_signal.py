@@ -1,5 +1,6 @@
 import time
 import asyncio
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -33,8 +34,18 @@ def _load_llm_inputs(observation_id: UUID) -> ScannerLlmInputs | None:
     return async_to_sync(load_scanner_llm_inputs)(str(observation_id))
 
 
-async def _emit_within(timeout_s: float, **signal: Any) -> None:
-    await asyncio.wait_for(emit_signal(**signal), timeout_s)
+async def _emit_within(timeout_s: float, **signal: Any) -> bool:
+    return await asyncio.wait_for(emit_signal(**signal), timeout_s)
+
+
+def _finding_observed_at(
+    observation: ReplayObservation, llm_inputs: ScannerLlmInputs | None, end_time: int
+) -> datetime:
+    recording_start = llm_inputs.metadata.start_time if llm_inputs is not None else observation.session_started_at
+    if recording_start is None:
+        return observation.created_at
+    finding_end = recording_start + timedelta(seconds=end_time)
+    return min(finding_end, llm_inputs.metadata.end_time) if llm_inputs is not None else finding_end
 
 
 def emit_observation_signal_summaries(
@@ -90,6 +101,8 @@ def emit_observation_signal_summaries(
 
         emitted: list[EmittedSignal] = []
         any_failed = False
+        # Empty for callers that predate the field, which keeps their keys unchanged across the deploy.
+        attempt_key = f"{inputs.attempt_created_at.timestamp():.6f}:" if inputs.attempt_created_at else ""
         for index, signal in enumerate(inputs.signals):
             if signal.confidence < MIN_SIGNAL_CONFIDENCE:
                 continue
@@ -99,15 +112,17 @@ def emit_observation_signal_summaries(
                 logger.warning("replay_vision.signal_emission_timed_out", observation_id=str(inputs.observation_id))
                 break
             try:
-                async_to_sync(_emit_within)(
+                accepted = async_to_sync(_emit_within)(
                     remaining_s,
                     team=observation.team,
+                    observed_at=_finding_observed_at(observation, llm_inputs, signal.end_time),
                     source_product=VISION_SIGNALS_SOURCE_PRODUCT,
                     source_type=VISION_SIGNALS_SOURCE_TYPE,
                     # Unique per finding so several issues from one observation don't collide on dedup.
                     source_id=f"observation:{observation.id}:{index}",
-                    # Same key on a retry, so a re-run after a lost attempt re-emits nothing.
-                    idempotency_key=f"observation:{observation.id}:{index}",
+                    # Same key on an activity retry, so a re-run after a lost attempt re-emits nothing, but a new key
+                    # per scan attempt, so an abandoned attempt's findings cannot block a person's retry.
+                    idempotency_key=f"observation:{observation.id}:{attempt_key}{index}",
                     description=signal.description,
                     weight=SIGNAL_WEIGHT,
                     extra={
@@ -119,6 +134,8 @@ def emit_observation_signal_summaries(
                         "url": signal.url,
                     },
                 )
+                if not accepted:
+                    continue
                 emitted.append(
                     EmittedSignal(
                         problem_type=signal.problem_type,

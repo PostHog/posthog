@@ -3,6 +3,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Literal, cast
 
+from django.db import transaction
 from django.utils import timezone
 
 import posthoganalytics
@@ -24,6 +25,7 @@ from posthog.permissions import TimeSensitiveActionPermission
 from posthog.personal_api_key_minting import mint_personal_api_key
 from posthog.scopes.catalog import API_SCOPE_ACTIONS, translate_renamed_scopes
 from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS
+from posthog.tasks.email import PERSONAL_API_KEY_EXPOSED_TEXT, send_personal_api_key_exposed
 from posthog.user_permissions import UserPermissions
 
 SCOPED_TEAMS_ACCESS_ERROR = "You must be a member of all teams that you are scoping the key to."
@@ -374,6 +376,46 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         personal_api_key = super().update(personal_api_key, updates)
         personal_api_key._value = value  # type: ignore
         return personal_api_key
+
+
+def rolled_since(personal_api_key: PersonalAPIKey, since: datetime | None) -> bool:
+    return (
+        since is not None and personal_api_key.last_rolled_at is not None and personal_api_key.last_rolled_at >= since
+    )
+
+
+def roll_personal_api_key_and_notify(
+    personal_api_key: PersonalAPIKey,
+    more_info: str,
+    *,
+    exposure_text: str = PERSONAL_API_KEY_EXPOSED_TEXT,
+    notify: bool = True,
+    wait_for_delivery: bool = False,
+    skip_if_rolled_since: datetime | None = None,
+) -> bool:
+    """Roll a key whose value is no longer secret, then email its owner.
+
+    Returns False, and changes nothing, when the key was rolled at or after `skip_if_rolled_since`.
+    The roll commits before the email is sent, so a failed email leaves the key rolled.
+    """
+    with transaction.atomic():
+        # The roll saves every field, so the lock keeps an owner's edit from landing between the read and the save
+        # and being undone.
+        personal_api_key.refresh_from_db(from_queryset=PersonalAPIKey.objects.select_for_update())
+        if rolled_since(personal_api_key, skip_if_rolled_since):
+            return False
+        old_mask_value = personal_api_key.mask_value
+        PersonalAPIKeySerializer(instance=personal_api_key).roll(personal_api_key)
+    if notify:
+        send_personal_api_key_exposed(
+            personal_api_key.user_id,
+            personal_api_key.id,
+            old_mask_value,
+            more_info,
+            exposure_text=exposure_text,
+            wait_for_delivery=wait_for_delivery,
+        )
+    return True
 
 
 class PersonalApiKeySelfAccessPermission(BasePermission):

@@ -308,8 +308,7 @@ describe('TrendsLineChart', () => {
             })
 
             await waitFor(() => {
-                const badges = document.querySelectorAll('.AnnotationsBadge')
-                expect(badges.length).toBeGreaterThan(0)
+                expect(getChart().annotationBadges().length).toBeGreaterThan(0)
             })
         })
 
@@ -329,7 +328,7 @@ describe('TrendsLineChart', () => {
             })
 
             await screen.findByLabelText(/chart with/i)
-            expect(document.querySelectorAll('.AnnotationsBadge')).toHaveLength(0)
+            expect(getChart().annotationsOverlay()).toBeNull()
         })
     })
 

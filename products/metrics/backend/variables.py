@@ -32,6 +32,12 @@ RANGE_VARIABLES = frozenset({"__rate_interval", "__interval", "__range", "__rang
 VARIABLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REGEX_SPECIAL = set("\\^$.|?*+()[]{}")
 _PROMQL_CONTROL_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
+# Outside a string a value becomes PromQL text, so it may only be a metric name, a label or a duration.
+# Grafana import stands variables in with private use characters while it checks dependencies.
+# A duration has no colon, so a selection can't add a subquery step such as `5m:1s`.
+_PROMQL_BARE_VALUE = re.compile(
+    "[A-Za-z_:\U000f0000-\U000ffffd][A-Za-z0-9_:.\U000f0000-\U000ffffd]*|[0-9][A-Za-z0-9.]*"
+)
 _SQL_REFERENCE = re.compile(r"\$\{(?P<braced>[A-Za-z0-9_]+)(?::[A-Za-z0-9_]+)?\}|\$(?P<plain>[A-Za-z0-9_]+)")
 MATCH_ALL = ".*"
 _LINE_END = re.compile(r"[\r\n]")
@@ -154,6 +160,8 @@ def regex_escape(value: str) -> str:
 
 def promql_string_escape(value: str, quote: str | None = '"') -> str:
     if quote is None:
+        if not _PROMQL_BARE_VALUE.fullmatch(value):
+            raise ValueError("This variable value can only be used inside a quoted string in this query.")
         return value
     if quote == "`":
         # A raw string has no escapes.

@@ -170,6 +170,7 @@ def cancel_task_run(
                 "requested_by_user_id": requested_by_user_id,
                 "workflow_signal_outcome": signal_outcome,
                 "status_at_request": status_at_request,
+                "warm_release": only_if_awaiting_first_message,
             },
         )
 

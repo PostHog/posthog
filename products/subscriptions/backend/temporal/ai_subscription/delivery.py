@@ -420,7 +420,7 @@ def _persist_ai_query_plan(
     subscription_id: int,
     team_id: int,
     prompt: str | None,
-    plan: dict,
+    plan: dict | None,
     *,
     expected_include_images: bool,
 ) -> bool:
@@ -436,6 +436,30 @@ def _persist_ai_query_plan(
         .filter(image_state)
         .update(ai_query_plan=plan)
     )
+
+
+async def _write_ai_query_plan(
+    subscription: Subscription, plan: dict | None, include_images: bool, failure_event: str
+) -> bool:
+    try:
+        return await database_sync_to_async(_persist_ai_query_plan, thread_sensitive=False)(
+            subscription.id,
+            subscription.team_id,
+            subscription.prompt,
+            plan,
+            expected_include_images=include_images,
+        )
+    except Exception as exc:
+        # The frozen plan is an optimization — losing this write must not abort the delivery (the
+        # report is already generated; failing here would burn the LLM run and retry from scratch).
+        logger.warning(
+            failure_event,
+            subscription_id=subscription.id,
+            team_id=subscription.team_id,
+            exc_info=True,
+        )
+        capture_exception(exc, {"subscription_id": subscription.id, "feature": "ai_subscription"})
+        return False
 
 
 async def build_ai_subscription_report(subscription: Subscription) -> AiReportResult:
@@ -465,29 +489,15 @@ async def build_ai_subscription_report(subscription: Subscription) -> AiReportRe
     )
 
     if result.plan_to_persist is not None:
-        plan_persisted = False
-        try:
-            plan_persisted = await database_sync_to_async(_persist_ai_query_plan, thread_sensitive=False)(
-                subscription.id,
-                subscription.team_id,
-                subscription.prompt,
-                result.plan_to_persist,
-                expected_include_images=include_images,
-            )
-        except Exception as exc:
-            # The frozen plan is an optimization — losing this write must not abort the delivery (the
-            # report is already generated; failing here would burn the LLM run and retry from scratch).
-            logger.warning(
-                "ai_report.query_plan_persist_failed",
-                subscription_id=subscription.id,
-                team_id=subscription.team_id,
-                exc_info=True,
-            )
-            capture_exception(exc, {"subscription_id": subscription.id, "feature": "ai_subscription"})
+        plan_persisted = await _write_ai_query_plan(
+            subscription, result.plan_to_persist, include_images, "ai_report.query_plan_persist_failed"
+        )
         if not plan_persisted:
             # This delivery cannot claim the plan is frozen unless the conditional write succeeded.
             # In particular, a mid-run prompt edit intentionally makes that write a no-op.
             result = dataclasses.replace(result, query_plan_status=AIQueryPlanStatus.NOT_FROZEN)
+    elif result.drop_frozen_plan:
+        await _write_ai_query_plan(subscription, None, include_images, "ai_report.query_plan_drop_failed")
 
     return result
 

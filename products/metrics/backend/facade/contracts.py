@@ -684,6 +684,10 @@ class PromQLQueryError(ValueError):
         self.transient = transient
 
 
+class PromQLQueryTimeoutError(PromQLQueryError):
+    """Snuffle stopped the query at its deadline. Not transient: the same query runs out of time again."""
+
+
 @dataclass(frozen=True, slots=True)
 class RecordingRule:
     """A PromQL query that is evaluated every minute and written back into the team's metrics as `metric_name`."""

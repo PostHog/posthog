@@ -8,7 +8,7 @@ import { DESCRIPTION_ICON_CLASS } from './tileParts'
 /** The info icon next to a tile's or a section's title, which opens the description. */
 export function DescriptionIcon({ description }: { description: string }): JSX.Element {
     return (
-        <TapTooltip text={description} className={DESCRIPTION_ICON_CLASS}>
+        <TapTooltip text={description} markdown className={DESCRIPTION_ICON_CLASS}>
             <IconInfo />
         </TapTooltip>
     )

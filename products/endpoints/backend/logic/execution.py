@@ -80,6 +80,7 @@ from posthog.models import Team, User
 from posthog.permissions import is_authenticated_via_project_secret_api_key
 from posthog.schema_migrations.upgrade import upgrade
 from posthog.synthetic_user import SyntheticUser
+from posthog.utils import require_query_scope_for_hogql_override
 
 from products.data_modeling.backend.facade.api import (
     MaterializationRunTrigger,
@@ -349,7 +350,12 @@ def can_serve_from_materialized(
     Reads materialization state from the DB — the authoritative source. The throttle
     caches the same snapshot in rate_limit.py; that cache is intentionally not consulted here.
     """
-    if not version.is_materialized or not version.saved_query or not version.saved_query.table:
+    if (
+        not version.is_materialized
+        or not version.saved_query
+        or not version.saved_query.is_materialized
+        or not version.saved_query.table
+    ):
         return False
     state = serving_state_for_version(
         version, strategy_for(endpoint, version, team), ready=True, materialized_at=materialized_at
@@ -413,6 +419,9 @@ class EndpointExecutionService(PydanticModelMixin):
         if data.filters_override is not None:
             if strategy.query_kind == "HogQLQuery":
                 raise ValidationError({"filters_override": "Not allowed for HogQL endpoints. Use variables instead."})
+            require_query_scope_for_hogql_override(
+                self.request, data.filters_override.model_dump(mode="json", exclude_none=True), "filters_override"
+            )
 
         if offset is not None and not strategy.supports_pagination:
             raise ValidationError({"offset": "offset is only supported for HogQL endpoints"})

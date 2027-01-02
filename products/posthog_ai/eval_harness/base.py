@@ -769,7 +769,7 @@ class _SandboxedEvalRun(_BaseEvalRun):
         # After the logs are on disk, so a failed run is still there to read.
         if agent_never_ran(result.artifacts):
             raise AgentNeverRanError(
-                f"Eval case '{eval_case.name}' failed before doing any work: {result.artifacts.stderr}"
+                f"Eval case '{eval_case.name}' failed before doing any work. Its stderr is in the local case logs."
             )
 
         return result.artifacts.model_dump() | {

@@ -171,3 +171,45 @@ class TestPagination:
         result = _driver(base_url="http://invoices.example.com").run("clients", [])
         assert isinstance(result.raised, InvoiceNinjaHostNotAllowedError)
         assert result.requests == []
+
+
+class TestRowShaping:
+    @pytest.mark.parametrize(
+        "endpoint, row, expected",
+        [
+            (
+                "subscriptions",
+                {
+                    "id": "s1",
+                    "webhook_configuration": {
+                        "post_purchase_url": "https://hooks.example.com/purchase",
+                        "post_purchase_rest_method": "post",
+                        "post_purchase_headers": {"Authorization": "Bearer fake-token"},
+                        "return_url": "https://shop.example.com/thanks",
+                    },
+                },
+                {
+                    "id": "s1",
+                    "webhook_configuration": {
+                        "post_purchase_url": "https://hooks.example.com/purchase",
+                        "post_purchase_rest_method": "post",
+                        "return_url": "https://shop.example.com/thanks",
+                    },
+                },
+            ),
+            # PHP serializes an empty webhook configuration as a JSON list.
+            ("subscriptions", {"id": "s2", "webhook_configuration": []}, {"id": "s2", "webhook_configuration": []}),
+            ("subscriptions", {"id": "s3"}, {"id": "s3"}),
+            (
+                "recurring_expenses",
+                {"id": "r1", "webhook_configuration": {"post_purchase_headers": {"X-Key": "kept"}}},
+                {"id": "r1", "webhook_configuration": {"post_purchase_headers": {"X-Key": "kept"}}},
+            ),
+        ],
+    )
+    def test_subscription_webhook_headers_are_dropped(self, endpoint, row, expected):
+        result = _driver().run(endpoint, [_scripted_page([row], current_page=1, total_pages=1)])
+
+        assert result.raised is None
+        assert result.paths == [f"/api/v1/{endpoint}"]
+        assert result.rows == [expected]

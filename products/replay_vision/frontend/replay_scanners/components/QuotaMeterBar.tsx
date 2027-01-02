@@ -110,6 +110,7 @@ export function QuotaMeterBar({
                         className={clsx('transition-[width] duration-500 ease-out', QUOTA_METER_FREE_CLASS)}
                         style={{ width: `${widths[0]}%` }}
                     />
+                    {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
                     <div
                         className="bg-muted transition-[width] duration-500 ease-out"
                         style={{ width: `${widths[1]}%` }}
@@ -139,6 +140,7 @@ export function QuotaMeterBar({
             {limitLabel && (
                 // Its own row in normal flow, so the caption can never land on whatever the parent renders next.
                 <div className="relative mt-1 h-4">
+                    {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
                     <span
                         className="absolute whitespace-nowrap text-[11px] font-medium text-secondary transition-[left] duration-500 ease-out"
                         style={{ left: `${limitMarkerPct}%`, transform: captionAnchor }}

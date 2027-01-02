@@ -3,6 +3,7 @@ import { defaultConfig } from '~/common/config/config'
 import {
     EmailTrackingCodeSigner,
     MESSAGE_CREATED_HEADER_NAME,
+    emailLinkSigningKeys,
     hasEmailSigningKey,
     trackingCodeMintCounter,
 } from './tracking-code'
@@ -331,6 +332,28 @@ describe('email tracking code', () => {
                 TRACKING_URL
             )
             expect(rotatedSigner.parse(code)?.format).toBe('signed')
+        })
+
+        it('signs with the link ring alone once it is set, and falls back to the salt keys only while it is unset', () => {
+            const oldSaltKey = 'salt-key-eeeeeeeeeeeeeeeeeeeeeee'
+            const newSaltKey = 'salt-key-ggggggggggggggggggggggg'
+            const linkKey = 'link-key-fffffffffffffffffffffff'
+            const invocation = { functionId: 'fn', id: 'inv', teamId: 1 }
+            const signedWith = (keys: string): string =>
+                new EmailTrackingCodeSigner(keys, TRACKING_URL).generate(invocation)
+            // The ring is seeded with the old salt key, and the salt keys have since rotated.
+            const signer = new EmailTrackingCodeSigner(
+                emailLinkSigningKeys(`${linkKey},${oldSaltKey}`, newSaltKey),
+                TRACKING_URL
+            )
+
+            expect(new EmailTrackingCodeSigner(linkKey, TRACKING_URL).parse(signer.generate(invocation))).not.toBeNull()
+            expect(signer.parse(signedWith(oldSaltKey))).not.toBeNull()
+            expect(signer.parse(signedWith(newSaltKey))).toBeNull()
+            const unsetRing = new EmailTrackingCodeSigner(emailLinkSigningKeys(' , ', newSaltKey), TRACKING_URL)
+            expect(
+                new EmailTrackingCodeSigner(newSaltKey, TRACKING_URL).parse(unsetRing.generate(invocation))
+            ).not.toBeNull()
         })
 
         it('trims whitespace around keys in the rotation list', () => {

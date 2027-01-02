@@ -34,8 +34,8 @@ TRANSIENT_ERROR_TYPES = {"search_timeout"}
 # disjoint API surfaces. Whichever tables belong to the other product line answer with one of these
 # error types on every request, so they can never sync against the connected project.
 PRODUCT_LINE_MISMATCH_MESSAGES: dict[str, str] = {
-    "invalid_consumer_endpoint": "The users and sessions tables only exist for Stytch consumer projects, and this is a B2B project. Sync the organizations and members tables instead.",
-    "invalid_b2b_endpoint": "The organizations, members, sso_connections, organization_connected_apps and member_connected_apps tables only exist for Stytch B2B projects, and this is a consumer project. Sync the users and sessions tables instead.",
+    "invalid_consumer_endpoint": "The users, sessions and user_connected_apps tables only exist for Stytch consumer projects, and this is a B2B project. Sync the organizations and members tables instead.",
+    "invalid_b2b_endpoint": "The organizations, members, sso_connections, organization_connected_apps, member_connected_apps, scim_connections and scim_groups tables only exist for Stytch B2B projects, and this is a consumer project. Sync the users and sessions tables instead.",
 }
 CONSUMER_RBAC_POLICY_PATH = "/v1/rbac/policy"
 # Response field -> connection_type value for the rows of the sso_connections table.
@@ -67,6 +67,8 @@ class StytchResumeConfig:
     org_bookmark: str | None = None
     # member_connected_apps bookmark: next unread member on the member-search page at `cursor`.
     member_bookmark: str | None = None
+    # user_connected_apps bookmark: next unread user on the users-search page at `cursor`.
+    user_bookmark: str | None = None
 
 
 def base_url_for_project(project_id: str) -> str:
@@ -405,15 +407,47 @@ def _sso_connection_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _get_or_skip_deleted(
-    session: requests.Session, url: str, auth: tuple[str, str], logger: FilteringBoundLogger
+    session: requests.Session,
+    url: str,
+    auth: tuple[str, str],
+    logger: FilteringBoundLogger,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # An organization or member deleted after it was enumerated answers 404; it has no rows left.
+    # A user, organization or member deleted after it was enumerated answers 404; it has no rows left.
     try:
-        return _request(session, "GET", url, auth, logger)
+        return _request(session, "GET", url, auth, logger, params=params)
     except StytchAPIError as error:
         if error.status_code == 404:
             return {}
         raise
+
+
+def _remaining_organization_ids(
+    session: requests.Session,
+    base_url: str,
+    auth: tuple[str, str],
+    config: StytchEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[StytchResumeConfig],
+) -> list[str]:
+    org_ids = _collect_organization_ids(session, base_url, auth, logger)
+
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    if resume is None or resume.org_bookmark is None:
+        return org_ids
+    # Ids are sorted, so a bookmarked organization deleted since the last attempt resumes at the next one.
+    logger.debug(f"Stytch: resuming {config.name} fan-out from organization {resume.org_bookmark}")
+    return org_ids[bisect.bisect_left(org_ids, resume.org_bookmark) :]
+
+
+def _organization_rows(config: StytchEndpointConfig, payload: dict[str, Any], org_id: str) -> list[dict[str, Any]]:
+    if config.name == "sso_connections":
+        return _sso_connection_rows(payload)
+    if config.name == "scim_connections":
+        # An organization with no SCIM connection has no `connection` in the response.
+        connection = payload.get("connection")
+        return [{**connection, "organization_id": org_id}] if connection else []
+    return [{**item, "organization_id": org_id} for item in payload.get(config.data_key) or []]
 
 
 def _get_organization_fan_out_rows(
@@ -426,22 +460,11 @@ def _get_organization_fan_out_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     """One GET per organization. The bookmark is the next organization to fetch, staged before the
     current organization's rows are yielded."""
-    org_ids = _collect_organization_ids(session, base_url, auth, logger)
-
-    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
-    start = 0
-    if resume is not None and resume.org_bookmark is not None:
-        # Ids are sorted, so a bookmarked organization deleted since the last attempt resumes at the next one.
-        start = bisect.bisect_left(org_ids, resume.org_bookmark)
-        logger.debug(f"Stytch: resuming {config.name} fan-out from organization {resume.org_bookmark}")
-    remaining = org_ids[start:]
+    remaining = _remaining_organization_ids(session, base_url, auth, config, logger, resumable_source_manager)
 
     for index, org_id in enumerate(remaining):
         payload = _get_or_skip_deleted(session, f"{base_url}{config.path.format(organization_id=org_id)}", auth, logger)
-        if config.name == "sso_connections":
-            rows = _sso_connection_rows(payload)
-        else:
-            rows = [{**item, "organization_id": org_id} for item in payload.get(config.data_key) or []]
+        rows = _organization_rows(config, payload, org_id)
 
         if index + 1 < len(remaining):
             resumable_source_manager.save_state(StytchResumeConfig(org_bookmark=remaining[index + 1]))
@@ -449,6 +472,111 @@ def _get_organization_fan_out_rows(
             yield rows
         else:
             resumable_source_manager.safe_point()
+
+
+def _get_scim_group_rows(
+    session: requests.Session,
+    base_url: str,
+    auth: tuple[str, str],
+    config: StytchEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[StytchResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """Look up each organization's SCIM connection, then page through its groups. The bookmark is the
+    next organization, staged before the last page of the current one is yielded, so a resume
+    re-reads at most one organization's groups."""
+    remaining = _remaining_organization_ids(session, base_url, auth, config, logger, resumable_source_manager)
+
+    for index, org_id in enumerate(remaining):
+        after_org = StytchResumeConfig(org_bookmark=remaining[index + 1]) if index + 1 < len(remaining) else None
+        connection = _get_or_skip_deleted(session, f"{base_url}/v1/b2b/scim/{org_id}/connection", auth, logger).get(
+            "connection"
+        )
+        connection_id = connection.get("connection_id") if connection else None
+        cursor: str | None = None
+
+        while True:
+            groups: list[dict[str, Any]] = []
+            next_cursor: str | None = None
+            if connection_id:
+                params: dict[str, Any] = {"limit": PAGE_SIZE}
+                if cursor:
+                    params["cursor"] = cursor
+                path = config.path.format(organization_id=org_id, connection_id=connection_id)
+                page = _get_or_skip_deleted(session, f"{base_url}{path}", auth, logger, params=params)
+                groups = [
+                    {**group, "organization_id": org_id, "connection_id": connection_id}
+                    for group in page.get(config.data_key) or []
+                ]
+                # The groups response documents `next_cursor` at the top level, unlike the search endpoints.
+                next_cursor = page.get("next_cursor") or (page.get("results_metadata") or {}).get("next_cursor")
+
+            if not next_cursor and after_org is not None:
+                resumable_source_manager.save_state(after_org)
+            if groups:
+                yield groups
+            else:
+                resumable_source_manager.safe_point()
+
+            if not next_cursor:
+                break
+            cursor = next_cursor
+
+
+def _get_user_fan_out_rows(
+    session: requests.Session,
+    base_url: str,
+    auth: tuple[str, str],
+    config: StytchEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[StytchResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """One GET per user, enumerated via the users search. The staged state points at the next unread
+    user, so a resume skips the users already written."""
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    cursor = resume.cursor if resume else None
+    skip_to_user = resume.user_bookmark if resume else None
+
+    while True:
+        body: dict[str, Any] = {"limit": PAGE_SIZE}
+        if cursor:
+            body["cursor"] = cursor
+        page = _request(session, "POST", f"{base_url}/v1/users/search", auth, logger, json_body=body)
+        users = page.get("results", []) or []
+        next_cursor = (page.get("results_metadata") or {}).get("next_cursor")
+
+        if skip_to_user is not None:
+            # A bookmarked user deleted since the last attempt is not on the page; re-read the whole page.
+            user_ids = [user["user_id"] for user in users]
+            if skip_to_user in user_ids:
+                users = users[user_ids.index(skip_to_user) :]
+            skip_to_user = None
+
+        after_page = StytchResumeConfig(cursor=next_cursor) if next_cursor else None
+        if not users:
+            if after_page is not None:
+                resumable_source_manager.save_state(after_page)
+            resumable_source_manager.safe_point()
+
+        for index, user in enumerate(users):
+            payload = _get_or_skip_deleted(
+                session, f"{base_url}{config.path.format(user_id=user['user_id'])}", auth, logger
+            )
+            rows = [{**item, "user_id": user["user_id"]} for item in payload.get(config.data_key) or []]
+            if index + 1 < len(users):
+                resumable_source_manager.save_state(
+                    StytchResumeConfig(cursor=cursor, user_bookmark=users[index + 1]["user_id"])
+                )
+            elif after_page is not None:
+                resumable_source_manager.save_state(after_page)
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+
+        cursor = next_cursor
+        if not cursor:
+            break
 
 
 def _get_member_fan_out_rows(
@@ -541,6 +669,10 @@ def get_rows(
         yield from _get_rbac_policy_rows(session, base_url, auth, config, logger)
     elif config.fan_out == "users":
         yield from _get_session_rows(session, base_url, auth, config, logger, resumable_source_manager)
+    elif config.fan_out == "user":
+        yield from _get_user_fan_out_rows(session, base_url, auth, config, logger, resumable_source_manager)
+    elif config.fan_out == "scim_connection":
+        yield from _get_scim_group_rows(session, base_url, auth, config, logger, resumable_source_manager)
     elif config.fan_out == "organizations":
         yield from _get_member_rows(session, base_url, auth, config, logger, resumable_source_manager)
     elif config.fan_out == "organization":

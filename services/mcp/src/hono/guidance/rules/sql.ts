@@ -1,7 +1,6 @@
 import type { GuidanceRule } from '../rule-schema'
 
 export const MCP_GUIDANCE_REPLAY_VISION_FLAG = 'mcp-guidance-replay-vision'
-export const MCP_GUIDANCE_SQL_SCHEMA_FLAG = 'mcp-guidance-sql-schema'
 export const MCP_GUIDANCE_SQL_TYPED_RUNNER_FLAG = 'mcp-guidance-sql-typed-runner'
 
 const TYPED_RUNNER_TOOLS = [
@@ -64,7 +63,6 @@ const rules: GuidanceRule[] = [
     },
     {
         id: 'sql-failures-to-schema',
-        flag: MCP_GUIDANCE_SQL_SCHEMA_FLAG,
         trigger: {
             tool: 'execute-sql',
             outcome: 'error',

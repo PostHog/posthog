@@ -1,7 +1,9 @@
-from typing import Any
+from typing import Any, get_args
 
 from parameterized import parameterized
 
+from products.replay_vision.backend.api.schema_fields import AnyScannerConfig
+from products.replay_vision.backend.core.scanners import validate_scanner_config
 from products.replay_vision.backend.core.scanners.stored_config import (
     ClassifierConfig,
     ExperimentConfig,
@@ -128,3 +130,26 @@ class TestParseScannerConfig:
 
         assert isinstance(config, ExperimentConfig)
         assert config.experiment_scope() == expected
+
+
+class TestScannerConfigSchemaParity:
+    @parameterized.expand([(scanner_type,) for scanner_type in ScannerType])
+    def test_documented_keys_match_what_the_write_gate_accepts(self, scanner_type: ScannerType) -> None:
+        documented = next(
+            schema
+            for schema in get_args(AnyScannerConfig.model_fields["root"].annotation)
+            if schema.__name__ == f"{scanner_type.value.title()}ScannerConfig"
+        )
+        scanner = type(validate_scanner_config(scanner_config=_VALID_CONFIGS[scanner_type], scanner_type=scanner_type))
+        # Keys the gate lets through but no client should send: set by column, or injected per scan.
+        undocumented = scanner.session_fields | {"emits_signals", "scanner_type", "known_freeform_tags"}
+        assert set(documented.model_fields) == set(scanner.model_fields) - undocumented
+
+
+_VALID_CONFIGS: dict[ScannerType, dict[str, Any]] = {
+    ScannerType.MONITOR: {"prompt": "p"},
+    ScannerType.CLASSIFIER: {"prompt": "p", "tags": ["a"]},
+    ScannerType.SCORER: {"prompt": "p", "scale": {"min": 0, "max": 1}},
+    ScannerType.SUMMARIZER: {"prompt": "p"},
+    ScannerType.EXPERIMENT: {"prompt": "p", "experiment_id": 1},
+}

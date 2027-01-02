@@ -53,6 +53,7 @@ class TestPagination:
             ("subscription_events", "subscription_events"),
             ("contacts", "entries"),
             ("tasks", "entries"),
+            ("customer_notes", "entries"),
         ],
     )
     def test_paginates_across_cursors(self, endpoint: str, data_key: str) -> None:
@@ -149,6 +150,7 @@ class TestChartmogulSource:
             ("plan_group_plans", ["plan_group_uuid", "uuid"], None),
             ("contacts", ["uuid"], None),
             ("tasks", ["task_uuid"], "created_at"),
+            ("customer_notes", ["uuid"], "created_at"),
             ("subscription_events", ["id"], "created_at"),
             ("opportunities", ["uuid"], "created_at"),
             ("metrics", ["date"], "date"),

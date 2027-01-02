@@ -693,6 +693,51 @@ class SuggestedMetricsPageSerializer(serializers.Serializer):
     )
 
 
+class ProposedMetricSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Proposed metric name.")
+    description = serializers.CharField(help_text="What the proposed metric counts.")
+    definition = serializers.CharField(allow_blank=True, help_text="Proposed HogQL definition.")
+    measures = serializers.IntegerField(help_text="Recurring measures that this proposal merges.")
+    people = serializers.IntegerField(help_text="Distinct people across the measures, without scouts.")
+    views = serializers.IntegerField(
+        help_text="Runs of the measure that a person saw, in the web app or an agent session. At least the built count."
+    )
+    built = serializers.IntegerField(
+        help_text="Times a person or an agent wrote the most-built measure in the proposal, plus one "
+        "per chart, notebook query or canvas query."
+    )
+    charts = ChartSourceSerializer(many=True, help_text="The saved charts with the most people.")
+    other_charts = serializers.IntegerField(help_text="Saved charts that are not listed in charts.")
+    surfaces = SurfaceSourceSerializer(many=True, help_text="Web app areas that ran it outside a saved chart.")
+    agents = AgentSourceSerializer(allow_null=True, help_text="Agent use, or null when no agent ran it.")
+    complexity = serializers.IntegerField(
+        help_text="How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse."
+    )
+    priority = serializers.FloatField(
+        help_text="Rank score from complexity, the people who built or viewed the measures, and how many measures "
+        "the proposal merges. A higher score ranks first."
+    )
+
+
+class MetricSuggestionSerializer(serializers.Serializer):
+    id = serializers.UUIDField(help_text="ID of the suggestion.")
+    proposal = ProposedMetricSerializer(help_text="The proposed metric and the places where people use it.")
+
+
+# The list action returns this one object, so the schema must not wrap it in an array.
+@extend_schema_serializer(many=False)
+class MetricSuggestionListSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(
+        help_text="Whether proposed metrics are on for you. When false, results is empty and the refresh "
+        "endpoint returns 404."
+    )
+    results = MetricSuggestionSerializer(
+        many=True,
+        help_text="The project's proposed metrics from the latest run, best first. A proposal is left out when "
+        "it may read a table or view you can't access.",
+    )
+
+
 class SectionFailureSerializer(serializers.Serializer):
     section = serializers.ChoiceField(choices=UsageSection.choices, help_text="The payload section whose step failed.")
     reason = serializers.CharField(help_text="Why the scan step failed.")

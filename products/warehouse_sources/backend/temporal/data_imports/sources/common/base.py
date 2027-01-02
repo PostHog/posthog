@@ -97,6 +97,7 @@ def _documented_table_from_schema(schema: SourceSchema, canonical: Mapping[str, 
         "sync_methods": sync_methods,
         "incremental_fields": _incremental_field_labels(schema.incremental_fields),
         "primary_keys": schema.detected_primary_keys or [],
+        "resync_history_limit_days": schema.resync_history_limit_days,
     }
 
 

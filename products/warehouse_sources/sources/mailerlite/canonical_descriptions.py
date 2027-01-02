@@ -247,6 +247,30 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "variants": "The variants of the product.",
         },
     },
+    "ecommerce_product_variants": {
+        "description": "A variant of a product synced from a connected shop, one row per shop, product and variant.",
+        "docs_url": "https://developers.mailerlite.com/ecommerce/product-variants",
+        "columns": {
+            "id": "Unique identifier for the variant.",
+            "shop_id": "The ID of the shop the product belongs to.",
+            "product_id": "The ID of the product the variant belongs to.",
+            "name": "The variant's name.",
+            "attributes": "The variant's attributes, such as color or size.",
+            "price": "The variant's price, in the shop's currency.",
+            "price_type": "How the price applies: `fixed`, or `increment` on top of the product price.",
+            "resource_id": "The variant's ID in the shop.",
+            "image_url": "The URL of the variant's image.",
+        },
+    },
+    "ecommerce_category_products": {
+        "description": "The assignment of a product to a category in a connected shop, one row per shop, category and product.",
+        "docs_url": "https://developers.mailerlite.com/ecommerce/categories-products",
+        "columns": {
+            "shop_id": "The ID of the shop the category and product belong to.",
+            "category_id": "The ID of the category.",
+            "product_id": "The ID of the product assigned to the category.",
+        },
+    },
     "ecommerce_categories": {
         "description": "A product category synced from a connected shop, one row per shop and category.",
         "docs_url": "https://developers.mailerlite.com/ecommerce/categories",

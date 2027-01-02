@@ -116,6 +116,7 @@ export const eventsSceneLogic = kea<eventsSceneLogicType>([
     actions({
         // The URL holds the query as JSON, which drops keys set to undefined. A date edit writes before: undefined.
         // The scene stores the query in its JSON form, so that the scene's own URL update matches the stored query.
+        // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
         setQuery: (query: Node) => ({ query: JSON.parse(JSON.stringify(query)) as Node }),
         nameFlagCallLookup: (query: Node) => ({ query }),
     }),

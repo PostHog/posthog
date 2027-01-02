@@ -24,12 +24,12 @@ const makeSchema = (overrides: Partial<ExternalDataSourceSchema> = {}): External
     ...overrides,
 })
 
-const rowMenu = (schema: ExternalDataSourceSchema): JSX.Element => (
+const rowMenu = (schema: ExternalDataSourceSchema, resyncSchema = jest.fn()): JSX.Element => (
     <SchemaRowMore
         source={null}
         schema={schema}
         reloadSchema={jest.fn()}
-        resyncSchema={jest.fn()}
+        resyncSchema={resyncSchema}
         cancelSchema={jest.fn()}
         deleteTable={jest.fn()}
     />
@@ -65,5 +65,29 @@ describe('SchemaRowMore', () => {
 
         expect(screen.queryByText('Sync now')).not.toBeInTheDocument()
         expect(screen.getByLabelText('more')).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('asks before a resync that re-imports only part of the history, and names the window', async () => {
+        const resyncSchema = jest.fn()
+        const schema = makeSchema({ incremental: true, sync_type: 'incremental', resync_history_limit_days: 30 })
+        render(rowMenu(schema, resyncSchema))
+        fireEvent.click(screen.getByLabelText('more'))
+        fireEvent.click(screen.getByText('Delete table and resync'))
+
+        expect(resyncSchema).not.toHaveBeenCalled()
+        expect(await screen.findByText(/re-imports only the last 30 days of this table/)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByText('Delete and resync'))
+        expect(resyncSchema).toHaveBeenCalledWith(schema)
+    })
+
+    it('resyncs at once when a resync restores all the history', () => {
+        const resyncSchema = jest.fn()
+        const schema = makeSchema({ incremental: true, sync_type: 'incremental', resync_history_limit_days: null })
+        render(rowMenu(schema, resyncSchema))
+        fireEvent.click(screen.getByLabelText('more'))
+        fireEvent.click(screen.getByText('Delete table and resync'))
+
+        expect(resyncSchema).toHaveBeenCalledWith(schema)
     })
 })

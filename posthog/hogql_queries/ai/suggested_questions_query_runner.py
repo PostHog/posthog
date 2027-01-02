@@ -25,7 +25,7 @@ class SuggestedQuestionsQueryRunner(QueryRunner):
     query: SuggestedQuestionsQuery
     cached_response: CachedSuggestedQuestionsQueryResponse
 
-    def _calculate(self):
+    def _calculate(self) -> SuggestedQuestionsQueryResponse:
         team = self.team
         assert team.project is not None
 
@@ -55,7 +55,9 @@ class SuggestedQuestionsQueryRunner(QueryRunner):
                 "role": "user",
                 "content": (
                     "For context, here's a list of event types seen in the last 30 days, most popular ones first:\n"
-                    + "\n".join(f"- {e.event} ({e.count} occurrences)" for e in team_taxonomy_response.results)
+                    + "\n".join(
+                        f"- {e.event} ({e.count} occurrences)" for e in team_taxonomy_response.results if e.count > 0
+                    )
                 ),
             },
             {

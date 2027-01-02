@@ -107,9 +107,13 @@ class TestTrack:
             telemetry.track("command_completed", {"command": "test"})
             telemetry.flush(timeout=2.0)
             mock_post.assert_called_once()
-            assert mock_post.call_args[0][0] == "http://localhost/batch/"
-            body = mock_post.call_args[1]["json"]
-            assert body["api_key"] == "test-key"
+            assert mock_post.call_args[0][0] == "http://localhost/i/v1/analytics/events"
+            assert mock_post.call_args[1]["headers"]["Authorization"] == "Bearer test-key"
+            (event,) = mock_post.call_args[1]["json"]["batch"]
+            assert event["event"] == "command_completed"
+            assert event["uuid"] and event["timestamp"]
+            assert event["properties"] == {"command": "test"}
+            assert event["options"] == {"process_person_profile": False}
 
     def test_noops_when_disabled(self, telemetry_config: Path):
         telemetry_config.write_text(json.dumps({"enabled": False}))

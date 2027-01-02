@@ -629,13 +629,11 @@ class RedshiftQueryStreamTransformer:
 
         async for record_batch in record_batches:
             for record in record_batch.select(self.table_columns).to_pylist():
-                for json_column in self.known_json_columns:
-                    if record.get(json_column, None) is None:
-                        continue
-
-                    record[json_column] = json.dumps(
-                        remove_escaped_whitespace_recursive(record[json_column]), ensure_ascii=False
-                    )
+                for column, value in record.items():
+                    if column not in self.known_json_columns:
+                        record[column] = remove_nul_bytes_recursive(value)
+                    elif value is not None:
+                        record[column] = json.dumps(remove_escaped_whitespace_recursive(value), ensure_ascii=False)
 
                 chunk = await self.mogrify_record(record)
 
@@ -708,6 +706,30 @@ def remove_escaped_whitespace_recursive(value):
 
         case {**mapping}:
             return {k: remove_escaped_whitespace_recursive(v) for k, v in mapping.items()}
+
+        case value:
+            return value
+
+
+def remove_nul_bytes_recursive(value: typing.Any) -> typing.Any:
+    """Remove all NUL (0x00) characters from strings in given value.
+
+    psycopg refuses to quote a string that contains a NUL character and raises a
+    `DataError`, because PostgreSQL text fields cannot store it. Redshift has the same
+    limitation. JSON columns do not need this, as `json.dumps` escapes NUL as `\\u0000`.
+    """
+    match value:
+        case str(s):
+            return s.replace("\x00", "")
+
+        case [*sequence]:
+            return type(value)(remove_nul_bytes_recursive(sequence_value) for sequence_value in sequence)
+
+        case set(elements):
+            return {remove_nul_bytes_recursive(element) for element in elements}
+
+        case {**mapping}:
+            return {remove_nul_bytes_recursive(k): remove_nul_bytes_recursive(v) for k, v in mapping.items()}
 
         case value:
             return value

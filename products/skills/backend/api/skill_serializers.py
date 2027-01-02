@@ -1,5 +1,5 @@
 from dataclasses import asdict
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
 from django.db.models import F, Value
@@ -11,6 +11,9 @@ from rest_framework import serializers
 from posthog.api.shared import UserBasicSerializer
 
 from products.ai_observability.backend.markdown_outline import get_markdown_outline
+
+if TYPE_CHECKING:
+    from products.signals.backend.facade.api import ScoutSkillVariantFile
 
 from ..activity_logging import log_skill_activity
 from ..marketplace.packaging import (
@@ -784,9 +787,23 @@ class LLMSkillSerializer(serializers.ModelSerializer):
             size=F("content_size"),
             sha256=F("content_sha256"),
         )
-        return [
+        rows = [
             dict(row) for row in annotated.values("path", "content_type", "line_count", "char_count", "size", "sha256")
         ]
+        file_overrides: dict[str, ScoutSkillVariantFile] = self.context.get("file_overrides") or {}
+        if not file_overrides:
+            return rows
+        served = {row["path"]: row for row in rows}
+        for path, file in sorted(file_overrides.items()):
+            served[path] = {
+                "path": path,
+                "content_type": served[path]["content_type"] if path in served else "text/plain",
+                "line_count": file.line_count,
+                "char_count": file.char_count,
+                "size": file.size,
+                "sha256": file.sha256,
+            }
+        return list(served.values())
 
     @extend_schema_field(LLMSkillSpecProblemSerializer(many=True))
     def get_spec_problems(self, instance: LLMSkill) -> list[dict[str, Any]]:

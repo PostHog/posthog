@@ -1,3 +1,3 @@
-from posthog.egress.google_workspace.transport import google_workspace_request
+from posthog.egress.google_workspace.transport import GoogleWorkspaceApi, google_workspace_request
 
-__all__ = ["google_workspace_request"]
+__all__ = ["GoogleWorkspaceApi", "google_workspace_request"]

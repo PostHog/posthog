@@ -17,6 +17,7 @@ from posthog.models import Team
 
 from products.signals.backend.contracts import HOGQL_FILTER_KEY, scope_ids_problem
 from products.signals.backend.emission.registry import SignalSourceTableConfig
+from products.signals.backend.github_recovery import SIGNAL_BACKLOG_WINDOW
 from products.signals.backend.source_filters import SavedSourceFilter, saved_filter_predicate
 
 logger = structlog.get_logger(__name__)
@@ -101,7 +102,9 @@ def data_warehouse_record_fetcher(
         placeholders["last_synced_at"] = ast.Constant(value=datetime.fromisoformat(last_synced_at))
     # First ever sync — look back a limited window
     else:
-        where_parts.append(f"{partition_expr} > now() - interval {config.first_sync_lookback_days} day")
+        where_parts.append(f"{partition_expr} > now() - interval {config.initial_backlog_days} day")
+    if last_synced_at is not None:
+        where_parts.append(f"{partition_expr} > now() - interval {SIGNAL_BACKLOG_WINDOW.days} day")
     if config.where_clause:
         where_parts.append(config.where_clause)
     # Filtered in the query rather than in Python so the LIMIT below counts only allowlisted records.
@@ -115,9 +118,10 @@ def data_warehouse_record_fetcher(
     drain = bool(context.get(DRAIN_WINDOW_KEY))
     # Limiting can cause a data loss, as the missed records won't be picked in the next sync, but it's acceptable for the current use case
     order_sql = f"ORDER BY {config.order_by}" if config.order_by else ""
+    fields_sql = (
+        f"{fields_sql}, toUnixTimestamp64Milli(toDateTime64({partition_expr}, 3, 'UTC')) AS {WINDOW_POSITION_COLUMN}"
+    )
     if drain:
-        # Milliseconds since the epoch in UTC, so the stored position does not depend on the result timezone.
-        fields_sql = f"{fields_sql}, toUnixTimestamp64Milli(toDateTime64({partition_expr}, 3, 'UTC')) AS {WINDOW_POSITION_COLUMN}"
         order_sql = f"ORDER BY {partition_expr} ASC"
         if cursor_id_expr:
             fields_sql = f"{fields_sql}, {cursor_id_expr} AS {WINDOW_POSITION_ID_COLUMN}"
@@ -133,7 +137,7 @@ def data_warehouse_record_fetcher(
         "Querying new records for signal emission",
         sync_type="continuous" if last_synced_at is not None else "first",
         last_synced_at=last_synced_at,
-        lookback_days=config.first_sync_lookback_days if last_synced_at is None else None,
+        lookback_days=config.initial_backlog_days if last_synced_at is None else None,
         table_name=table_name,
         where_clause=where_sql,
         scope_ids_count=len(scope_ids),
@@ -177,10 +181,11 @@ def data_warehouse_record_fetcher(
     if not result.results or not result.columns:
         return []
     records = [dict(zip(result.columns, row)) for row in result.results]
+    for record in records:
+        record["_signal_observed_at"] = _EPOCH + timedelta(milliseconds=int(record.pop(WINDOW_POSITION_COLUMN)))
     if drain:
-        positions = [record.pop(WINDOW_POSITION_COLUMN) for record in records]
         position_ids = [record.pop(WINDOW_POSITION_ID_COLUMN, None) for record in records]
-        context[WINDOW_END_KEY] = _EPOCH + timedelta(milliseconds=int(positions[-1]))
+        context[WINDOW_END_KEY] = records[-1]["_signal_observed_at"]
         context[WINDOW_END_ID_KEY] = position_ids[-1]
         context[WINDOW_CAPPED_KEY] = len(records) >= config.max_records
     if filter_context is None:

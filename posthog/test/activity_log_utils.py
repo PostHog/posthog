@@ -611,6 +611,23 @@ class ActivityLogTestHelper(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         return response.json()
 
+    def create_insight_owned_alert_configuration(self, name: str = "Test Alert", **kwargs) -> dict[str, Any]:
+        """Builds an alert with an insight row, which the API no longer creates, and returns the API's read of it."""
+        from products.alerts.backend.facade.testing import create_insight_owned_alert
+
+        insight = self.create_insight()
+        request = {
+            "name": name,
+            "insight": insight["id"],
+            "condition": {"type": "absolute_value"},
+            "config": {"type": "TrendsAlertConfig", "series_index": 0},
+            "threshold": {"configuration": {"type": "absolute", "bounds": {"lower": 100, "upper": 1000}}},
+            "enabled": True,
+            "subscribed_users": [self.user.id],
+            **kwargs,
+        }
+        return create_insight_owned_alert(self.client, team=self.team, user=self.user, request=request)
+
     def update_alert_configuration(self, alert_id: str, updates: dict[str, Any]) -> dict[str, Any]:
         """Update an alert configuration via API."""
         response = self.client.patch(f"/api/projects/{self.team.id}/alerts/{alert_id}/", updates, format="json")

@@ -3,6 +3,7 @@ import json
 import time
 import hashlib
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
@@ -59,7 +60,12 @@ def test_http_retry_classification(
 
 @pytest.mark.parametrize(
     "name,path,page_size_param",
-    [("transfer_batches", "/v2/transfer_batches", "limit"), ("refunds", "/v1/refunds", "per_page")],
+    [
+        ("transfer_batches", "/v2/transfer_batches", "limit"),
+        ("refunds", "/v1/refunds", "per_page"),
+        ("payment_links", "/v1/payment_links", "per_page"),
+        ("account_numbers", "/v2/account_numbers", "limit"),
+    ],
 )
 def test_top_level_endpoint_walks_link_pages_to_the_end(
     http_mock: MagicMock,
@@ -85,6 +91,35 @@ def test_top_level_endpoint_walks_link_pages_to_the_end(
     assert rows == [{"id": "first"}, {"id": "last"}]
     assert [call_path for call_path, _ in calls] == [path, path]
     assert calls[0][1][page_size_param] == ["300"]
+
+
+@pytest.mark.parametrize(
+    "use_incremental,last_value,expected_since",
+    [
+        (False, datetime(2026, 1, 15, 14, 30, tzinfo=UTC), None),
+        (True, None, None),
+        (True, datetime(2026, 1, 15, 14, 30, 0, 123456, tzinfo=UTC), "2026-01-15T14:30:00.123Z"),
+        (True, "2026-01-15T14:30:00.123Z", "2026-01-15T14:30:00.123Z"),
+    ],
+)
+def test_events_filter_by_creation_time_only_on_incremental_runs(
+    http_mock: MagicMock,
+    manager: MagicMock,
+    inputs: MagicMock,
+    use_incremental: bool,
+    last_value: Any,
+    expected_since: str | None,
+) -> None:
+    inputs.should_use_incremental_field = use_incremental
+    inputs.db_incremental_field_last_value = last_value
+    http_mock.return_value = (200, [{"id": "evt_example", "created_at": "2026-01-16T00:00:00.000Z"}], {})
+    items = FintocAPI("sk_test_example", "2026-02-01").source("events", [], inputs, manager).items()
+    assert len(list(cast(Iterable[Any], items))) == 1
+    request = http_mock.call_args.args[0]
+    query = parse_qs(urlsplit(request.url).query)
+    assert urlsplit(request.url).path == "/v2/events"
+    assert query.get("since") == ([expected_since] if expected_since else None)
+    assert query["limit"] == ["300"]
 
 
 def test_movements_fanout_keeps_account_keys_and_tokens_private(
@@ -162,6 +197,67 @@ def test_business_account_movements_fan_out_with_api_key_only(
     ]
     assert result.primary_keys == ["account_id", "id"]
     assert all("link_token" not in query and "confirmed_only" not in query for _, query in calls)
+
+
+@pytest.mark.parametrize("completed_types", [(), ("charge", "refund_adjustment")])
+def test_payout_resources_fan_out_over_payout_events_and_resource_types(
+    http_mock: MagicMock,
+    manager: MagicMock,
+    inputs: MagicMock,
+    completed_types: tuple[str, ...],
+) -> None:
+    for resource_type in completed_types:
+        done = manager.with_namespace(resource_type)
+        done.can_resume.return_value = True
+        done.load_state.return_value = FintocResumeState(complete=True)
+    calls: list[tuple[str, dict[str, list[str]]]] = []
+
+    def respond(request: PreparedRequest) -> tuple[int, object, dict[str, str]]:
+        parts = urlsplit(request.url or "")
+        query = parse_qs(parts.query)
+        calls.append((parts.path, query))
+        if parts.path == "/v2/events":
+            return (
+                200,
+                [
+                    {"id": "evt_one", "type": "payout.created", "data": {"id": "po_one", "object": "payout"}},
+                    {"id": "evt_two", "type": "payout.created", "data": {"id": "po_two", "object": "payout"}},
+                ],
+                {},
+            )
+        payout = parts.path.split("/")[3]
+        kind = query["resource_type"][0]
+        if "page" not in query:
+            return (
+                200,
+                [{"id": f"{kind}_{payout}_first", "resource_type": "payment_intent"}],
+                {"Link": f'<https://api.fintoc.com{parts.path}?page=2&resource_type={kind}>; rel="next"'},
+            )
+        return 200, [{"id": f"{kind}_{payout}_last", "resource_type": "payment_intent"}], {}
+
+    http_mock.side_effect = respond
+    result = FintocAPI("sk_test_example", "2026-02-01").source("payout_resources", [], inputs, manager)
+    rows = [row for page in cast(Iterable[Any], result.items()) for row in page]
+    kinds = [
+        kind for kind in ("payment_intent", "charge", "refund", "refund_adjustment") if kind not in completed_types
+    ]
+    assert rows == [
+        {
+            "id": f"{kind}_{payout}_{position}",
+            "resource_type": "payment_intent",
+            "payout_id": payout,
+            "payout_resource_type": kind,
+        }
+        for kind in kinds
+        for payout in ("po_one", "po_two")
+        for position in ("first", "last")
+    ]
+    assert result.primary_keys == ["payout_id", "payout_resource_type", "id"]
+    event_calls = [query for path, query in calls if path == "/v2/events"]
+    assert len(event_calls) == len(kinds)
+    assert all(query["type"] == ["payout.created"] for query in event_calls)
+    for kind in kinds:
+        assert manager.with_namespace(kind).save_state.call_args.args[0] == FintocResumeState(complete=True)
 
 
 def test_movements_resume_restores_token_and_skips_finished_accounts(

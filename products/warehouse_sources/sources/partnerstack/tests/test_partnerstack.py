@@ -31,14 +31,22 @@ def _response(
 
 
 class TestPagination:
-    def test_follows_cursor_until_has_more_false(self) -> None:
+    @parameterized.expand(
+        [
+            ("partnerships", "/api/v2/partnerships"),
+            ("actions", "/api/v2/actions"),
+            ("groups", "/api/v2/groups"),
+        ]
+    )
+    def test_follows_cursor_until_has_more_false(self, endpoint: str, path: str) -> None:
         result = _driver().run(
-            "partnerships",
+            endpoint,
             [_response([{"key": "a"}, {"key": "b"}], has_more=True), _response([{"key": "c"}])],
         )
 
         assert result.raised is None
         assert result.rows == [{"key": "a"}, {"key": "b"}, {"key": "c"}]
+        assert [request.path for request in result.requests] == [path, path]
         # The second request advances the cursor to the last key of the first page.
         assert result.params("starting_after") == [None, "b"]
         assert result.params("limit") == [str(PAGE_SIZE), str(PAGE_SIZE)]
@@ -65,10 +73,27 @@ class TestPagination:
         assert result.saved_states == []
 
     @parameterized.expand(
-        [("deal_stages", "/api/v2/sales_cycles/deal/stages"), ("lead_stages", "/api/v2/sales_cycles/lead/stages")]
+        [
+            (
+                "deal_stages",
+                "/api/v2/sales_cycles/deal/stages",
+                {"data": {"items": [{"key": "stg_a"}, {"key": "stg_b"}], "has_more": True}},
+            ),
+            (
+                "lead_stages",
+                "/api/v2/sales_cycles/lead/stages",
+                {"data": {"items": [{"key": "stg_a"}, {"key": "stg_b"}], "has_more": True}},
+            ),
+            ("tiers", "/api/v2/tiers", {"data": [{"key": "stg_a"}, {"key": "stg_b"}]}),
+            (
+                "tier_collections",
+                "/api/v2/tiers/collection",
+                {"data": {"tier_collections": [{"key": "stg_a"}, {"key": "stg_b"}]}},
+            ),
+        ]
     )
-    def test_stage_lookups_fetch_a_single_unpaginated_page(self, endpoint: str, path: str) -> None:
-        result = _driver().run(endpoint, [_response([{"key": "stg_a"}, {"key": "stg_b"}], has_more=True)])
+    def test_lookups_fetch_a_single_unpaginated_page(self, endpoint: str, path: str, body: Any) -> None:
+        result = _driver().run(endpoint, [_response(body=body)])
 
         assert result.raised is None
         assert result.rows == [{"key": "stg_a"}, {"key": "stg_b"}]
@@ -95,14 +120,16 @@ class TestRetryAndFailure:
 
     @parameterized.expand(
         [
-            ("bare_list", [{"key": "a"}]),
-            ("missing_data", {"items": []}),
-            ("data_not_dict", {"data": []}),
-            ("non_list_items", {"data": {"items": "nope", "has_more": False}}),
+            ("bare_list", [{"key": "a"}], "partnerships"),
+            ("missing_data", {"items": []}, "partnerships"),
+            ("data_not_dict", {"data": []}, "partnerships"),
+            ("non_list_items", {"data": {"items": "nope", "has_more": False}}, "partnerships"),
+            ("tiers_paginated_envelope", {"data": {"items": []}}, "tiers"),
+            ("tier_collections_missing_key", {"data": {"items": []}}, "tier_collections"),
         ]
     )
-    def test_unexpected_envelope_is_retried_then_raises(self, _name: str, body: Any) -> None:
-        result = _driver().run("partnerships", always(_response(body=body)))
+    def test_unexpected_envelope_is_retried_then_raises(self, _name: str, body: Any, endpoint: str) -> None:
+        result = _driver().run(endpoint, always(_response(body=body)))
 
         # An unexpected 200 body shape is treated as transient: retried, then raised.
         assert isinstance(result.raised, RESTClientRetryableError)
@@ -141,7 +168,8 @@ class TestValidateCredentials:
 class TestSourceResponseShape:
     @parameterized.expand([(e,) for e in ENDPOINTS])
     def test_source_response_shape(self, endpoint: str) -> None:
-        result = _driver().run(endpoint, [_response()])
+        empty_bodies: dict[str, Any] = {"tiers": {"data": []}, "tier_collections": {"data": {"tier_collections": []}}}
+        result = _driver().run(endpoint, [_response(body=empty_bodies.get(endpoint, "__default__"))])
 
         assert result.raised is None
         assert result.response is not None

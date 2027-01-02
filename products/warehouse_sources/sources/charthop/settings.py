@@ -31,6 +31,8 @@ class ChartHopEndpointConfig:
     primary_key: list[str] = field(default_factory=lambda: ["id"])
     extra_params: dict[str, Any] = field(default_factory=dict)
     """Static query params sent on every request for the endpoint."""
+    cursor_param: str = "from"
+    """Query param the response's ``next`` token is re-sent as."""
     incremental_param: Optional[str] = None
     """Server-side "start from" query param. Only set where the API genuinely filters."""
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -42,7 +44,8 @@ class ChartHopEndpointConfig:
 
 
 # Every ChartHop list endpoint paginates the same way: cursor-by-id via ``from=<last id>``
-# plus ``limit=<n>``, with the response envelope ``{"data": [...], "next": "<from token>"}``.
+# (``fromId`` on goals) plus ``limit=<n>``, with the response envelope
+# ``{"data": [...], "next": "<from token>"}``.
 #
 # Incremental sync is only advertised on ``changes``: /v1/org/{orgId}/change accepts a
 # server-side ``date`` (start, inclusive) filter on the change's effective date and returns
@@ -127,6 +130,21 @@ CHARTHOP_ENDPOINTS: dict[str, ChartHopEndpointConfig] = {
         # descending date order (no ``desc`` param to flip it), and the vendor spec leaves the
         # row's ``date`` type undeclared, so neither the watermark nor a datetime partition can
         # be trusted here. One row per comp change keeps a full re-read cheap.
+    ),
+    "comp_reviews": ChartHopEndpointConfig(
+        name="comp_reviews",
+        path="/v1/org/{org_id}/comp-review",
+    ),
+    "stock_grants": ChartHopEndpointConfig(
+        name="stock_grants",
+        path="/v1/org/{org_id}/stockgrant",
+        # Full refresh: ``fromDate``/``untilDate`` filter on the grant date, not on when the
+        # grant was entered, so grants synced in later from a cap table system would be skipped.
+    ),
+    "goals": ChartHopEndpointConfig(
+        name="goals",
+        path="/v1/org/{org_id}/goal",
+        cursor_param="fromId",
     ),
 }
 

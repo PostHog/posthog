@@ -97,6 +97,7 @@ export function applyEmailBrand(
     if (draftParagraphs.length === 0 || typeof DOMParser === 'undefined') {
         return null
     }
+    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
     const design = JSON.parse(JSON.stringify(brand.design))
     const columns = designContents(design)
     if (!columns) {

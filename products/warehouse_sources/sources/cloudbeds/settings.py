@@ -30,6 +30,13 @@ class CloudbedsEndpointConfig:
     # Read from the Accounting API (POST search, cursor pagination) rather than the PMS API, so the
     # path is relative to the Accounting API base URL and the PMS version pin does not apply.
     accounting_api: bool = False
+    # Fixed query parameters sent on every request to the endpoint.
+    extra_params: dict[str, str] = field(default_factory=dict)
+    # getTaxesAndFees lists fees and taxes together, and each row carries only the ID of its own type
+    # (feeID or taxID). When set, the first of `row_id_sources` that has a value is copied into this
+    # field, so the primary key is never null.
+    row_id_field: str | None = None
+    row_id_sources: list[str] = field(default_factory=list)
 
 
 # getRatePlans prices a stay, so it needs a window. A rolling month forward covers the rate plans a
@@ -106,6 +113,45 @@ CLOUDBEDS_ENDPOINTS: dict[str, CloudbedsEndpointConfig] = {
         paginated=False,
         property_param="property_ids",
         keyed_by_field="propertyID",
+    ),
+    # Booking sources are listed per property, and the docs do not say that a sourceID is unique
+    # across properties, so the property is part of the key.
+    "sources": CloudbedsEndpointConfig(
+        name="sources",
+        path="/getSources",
+        primary_keys=["propertyID", "sourceID"],
+        paginated=False,
+        property_param="propertyIDs",
+    ),
+    "items": CloudbedsEndpointConfig(
+        name="items",
+        path="/getItems",
+        primary_keys=["itemID"],
+        paginated=False,
+    ),
+    "item_categories": CloudbedsEndpointConfig(
+        name="item_categories",
+        path="/getItemCategories",
+        primary_keys=["categoryID"],
+        paginated=False,
+    ),
+    # Editing a tax or fee creates a new version with a new ID, and transactions keep the ID of the
+    # version they were charged under, so deleted and expired versions are synced too.
+    "taxes_and_fees": CloudbedsEndpointConfig(
+        name="taxes_and_fees",
+        path="/getTaxesAndFees",
+        primary_keys=["type", "taxOrFeeID"],
+        paginated=False,
+        extra_params={"includeDeleted": "true", "includeExpired": "true"},
+        row_id_field="taxOrFeeID",
+        row_id_sources=["taxID", "feeID"],
+    ),
+    # getHouseAccountList lists active house accounts only, so an inactive account leaves the table.
+    "house_accounts": CloudbedsEndpointConfig(
+        name="house_accounts",
+        path="/getHouseAccountList",
+        primary_keys=["accountID"],
+        paginated=False,
     ),
 }
 

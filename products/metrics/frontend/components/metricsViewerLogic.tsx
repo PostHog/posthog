@@ -32,6 +32,7 @@ import {
     MetricsQueryFilter,
     MetricsReducer,
     MetricsQueryLanguage,
+    MetricsStatGoodDirection,
     MetricsYAxisSettings,
     NodeKind,
 } from '~/queries/schema/schema-general'
@@ -625,6 +626,7 @@ export interface metricsViewerLogicValues {
     selectedMetricType: OtelMetricTypeEnumApi | null
     selectedServices: string[]
     seriesCapReached: boolean
+    statGoodDirection: MetricsStatGoodDirection
     statSparkline: boolean
     viewerClauses: MetricsViewerClause[]
     yAxisSettings: MetricsYAxisSettings
@@ -857,6 +859,9 @@ export interface metricsViewerLogicActions {
     setSelectedMetricType: (metricType: OtelMetricTypeEnumApi | null) => {
         metricType: OtelMetricTypeEnumApi | null
     }
+    setStatGoodDirection: (statGoodDirection: MetricsStatGoodDirection) => {
+        statGoodDirection: MetricsStatGoodDirection
+    }
     setStatSparkline: (statSparkline: boolean) => {
         statSparkline: boolean
     }
@@ -914,7 +919,8 @@ export interface metricsViewerLogicMeta {
             goalLines: GoalLine[],
             yAxisSettings: MetricsYAxisSettings,
             reduce: MetricsReducer,
-            statSparkline: boolean
+            statSparkline: boolean,
+            statGoodDirection: MetricsStatGoodDirection
         ) => MetricsDisplaySettings | undefined
         metricsQueryNode: (
             namedClauses: MetricsViewerClause[],
@@ -1051,6 +1057,7 @@ export const metricsViewerLogic = kea<metricsViewerLogicType>([
         }),
         setReduce: (reduce: MetricsReducer) => ({ reduce }),
         setStatSparkline: (statSparkline: boolean) => ({ statSparkline }),
+        setStatGoodDirection: (statGoodDirection: MetricsStatGoodDirection) => ({ statGoodDirection }),
         // PromQL and SQL modes: the draft follows each keystroke, and only a run moves it into the
         // query, so typing does not run a half-written query.
         setQueryDraft: (queryDraft: string) => ({ queryDraft }),
@@ -1277,6 +1284,10 @@ export const metricsViewerLogic = kea<metricsViewerLogicType>([
         statSparkline: [
             props.initialQuery?.display?.statSparkline !== false,
             { setStatSparkline: (_, { statSparkline }) => statSparkline },
+        ],
+        statGoodDirection: [
+            (props.initialQuery?.display?.statGoodDirection ?? 'up') as MetricsStatGoodDirection,
+            { setStatGoodDirection: (_, { statGoodDirection }) => statGoodDirection },
         ],
         isAddToDashboardModalOpen: [
             false,
@@ -1813,13 +1824,14 @@ export const metricsViewerLogic = kea<metricsViewerLogicType>([
         // Chart settings as they'd be persisted, with every default omitted — an all-defaults
         // object would change the shape of newly-saved nodes for no gain.
         metricsDisplay: [
-            (s) => [s.displayType, s.goalLines, s.yAxisSettings, s.reduce, s.statSparkline],
+            (s) => [s.displayType, s.goalLines, s.yAxisSettings, s.reduce, s.statSparkline, s.statGoodDirection],
             (
                 displayType: MetricsDisplayType,
                 goalLines: GoalLine[],
                 yAxisSettings: MetricsYAxisSettings,
                 reduce: MetricsReducer,
-                statSparkline: boolean
+                statSparkline: boolean,
+                statGoodDirection: MetricsStatGoodDirection
             ): MetricsDisplaySettings | undefined => {
                 const display: MetricsDisplaySettings = {
                     ...(displayType !== DEFAULT_DISPLAY_TYPE ? { type: displayType } : {}),
@@ -1827,6 +1839,7 @@ export const metricsViewerLogic = kea<metricsViewerLogicType>([
                     ...(Object.keys(yAxisSettings).length ? { yAxis: yAxisSettings } : {}),
                     ...(reduce !== DEFAULT_REDUCER ? { reduce } : {}),
                     ...(statSparkline ? {} : { statSparkline: false }),
+                    ...(statGoodDirection === 'up' ? {} : { statGoodDirection }),
                 }
                 return Object.keys(display).length ? display : undefined
             },

@@ -88,6 +88,8 @@ class TestSSRFHostPinning:
             ("extra_host_in_allowlist_permitted", ["cdn.example.com"], "cdn.example.com", False),
             ("host_not_in_allowlist_rejected", ["cdn.example.com"], "evil.com", True),
             ("no_allowlist_disables_enforcement", None, "evil.com", False),
+            ("origin_entry_allows_its_port", ["https://cdn.example.com:8443"], "cdn.example.com:8443", False),
+            ("origin_entry_rejects_other_port", ["https://cdn.example.com:8443"], "cdn.example.com", True),
         ]
     )
     @patch(f"{MODULE}.make_tracked_session")
@@ -96,7 +98,8 @@ class TestSSRFHostPinning:
     ) -> None:
         mock_session = _session_echoing_url(MockSession)
         mock_session.send.side_effect = [
-            _make_response({"results": [{"id": 1}], "next": f"https://{next_host}/page2"}),
+            # The query carries a credential in its percent-encoded form, which value redaction can't match.
+            _make_response({"results": [{"id": 1}], "next": f"https://{next_host}/page2?api_key=s%2Bk"}),
             _make_response({"results": [{"id": 2}], "next": None}),
         ]
 
@@ -106,8 +109,9 @@ class TestSSRFHostPinning:
         )
 
         if expect_reject:
-            with pytest.raises(ValueError, match="disallowed host"):
+            with pytest.raises(ValueError, match="disallowed host") as exc_info:
                 list(pager)
+            assert "s%2Bk" not in str(exc_info.value)
             # The first page was yielded, but the off-host second request never went out.
             assert mock_session.send.call_count == 1
         else:
@@ -118,8 +122,8 @@ class TestSSRFHostPinning:
         [
             # base origin is https://api.example.com (implicit :443); an allowed hostname reached
             # over a downgraded scheme or a different port is still off-origin and must be rejected.
-            ("http_downgrade_same_host_rejected", "http://api.example.com/page2", True),
-            ("different_port_same_host_rejected", "https://api.example.com:8443/page2", True),
+            ("http_downgrade_same_host_rejected", "http://api.example.com/page2?api_key=s%2Bk", True),
+            ("different_port_same_host_rejected", "https://api.example.com:8443/page2?api_key=s%2Bk", True),
             ("https_default_port_allowed", "https://api.example.com/page2", False),
             ("https_explicit_default_port_allowed", "https://api.example.com:443/page2", False),
         ]
@@ -140,8 +144,9 @@ class TestSSRFHostPinning:
         )
 
         if expect_reject:
-            with pytest.raises(ValueError, match="scheme|port"):
+            with pytest.raises(ValueError, match="scheme|port") as exc_info:
                 list(pager)
+            assert "s%2Bk" not in str(exc_info.value)
             # The first page was yielded, but the downgraded/off-port second request never went out.
             assert mock_session.send.call_count == 1
         else:
@@ -174,8 +179,9 @@ class TestSSRFHostPinning:
             presigned_redirect_host_pattern=presigned_pattern,
         )
         with pytest.raises(ValueError, match="Unexpected redirect") as exc_info:
-            list(client.paginate(path="/items", data_selector="results"))
+            list(client.paginate(path="/items?api_key=s%2Bk", data_selector="results"))
         assert "sekret" not in str(exc_info.value)
+        assert "s%2Bk" not in str(exc_info.value)
         assert mock_session.send.call_count == 1
 
         # The redirect target was never followed: send ran once and got no allow_redirects.
@@ -241,3 +247,7 @@ class TestSSRFHostPinning:
 
         assert "X-Amz-Signature" not in str(exc_info.value)
         assert exc_info.value.__cause__ is None
+
+    def test_redirect_following_requires_allowed_hosts(self) -> None:
+        with pytest.raises(ValueError, match="requires allowed_hosts"):
+            RESTClient(base_url="https://api.example.com", follow_redirects_within_allowed_hosts=True)

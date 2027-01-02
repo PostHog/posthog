@@ -102,6 +102,7 @@ export function ThreadAttachments({
                                 key={key}
                                 attachment={attachment}
                                 href={projectId ? threadAttachmentDownloadUrl(projectId, attachment) : null}
+                                // oxlint-disable-next-line react-doctor/no-inline-prop-on-memo-component
                                 onUnavailable={() => setUnavailable((seen) => new Set(seen).add(key))}
                             />
                         )

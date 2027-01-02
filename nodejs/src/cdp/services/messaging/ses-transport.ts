@@ -17,7 +17,7 @@ export type SesClientOptions = Pick<SESv2ClientConfig, 'region' | 'endpoint' | '
 export type SesClientMode = 'one_attempt' | 'pooled'
 
 export type SesSend =
-    | { email: SesEmail; mode: SesClientMode }
+    | { email: SesEmail; mode: SesClientMode; deadline?: AbortSignal }
     | { email: SesEmail; files: LoadedAttachment[]; deadline: AbortSignal; mode?: 'one_attempt' }
 
 export const sesClientMode = (send: SesSend): SesClientMode => ('files' in send ? 'one_attempt' : send.mode)
@@ -40,8 +40,8 @@ export type SesSendOutcome =
     | { kind: 'not_sent'; reason: 'throttled'; errorName: SesThrottleErrorName; message: string }
     | { kind: 'not_sent'; reason: 'before_deadline'; cause: unknown }
     | { kind: 'not_sent'; reason: 'never_reached_ses'; message: string }
-    | { kind: 'refused'; errorName: string; message: string }
-    | { kind: 'unknown'; message: string }
+    | { kind: 'refused'; errorName: string; message: string; requestId?: string }
+    | { kind: 'unknown'; message: string; requestId?: string }
 
 export type SesSendOutcomeKind = SesSendOutcome['kind']
 
@@ -129,7 +129,7 @@ const sesThrottleResponsesTotal = new Counter({
 
 const sesSendResultsTotal = new Counter({
     name: 'cdp_ses_send_results_total',
-    help: 'SES SendEmail calls by result: success, throttled (rescheduled, with the error code in cdp_ses_throttle_responses_total), never_reached_ses (rescheduled, because the call failed before its request left the worker), before_deadline (a send with files rescheduled because its deadline passed before its request reached SES), may_have_sent (failed without a resend, because its request may have reached SES), or the error name SES refused it with (a known name, or other).',
+    help: 'SES SendEmail calls by result: success, throttled (rescheduled, with the error code in cdp_ses_throttle_responses_total), never_reached_ses (rescheduled, because the call failed before its request left the worker), before_deadline (a send with a deadline rescheduled because the deadline passed before its request reached SES), may_have_sent (failed without a resend, because its request may have reached SES), or the error name SES refused it with (a known name, or other).',
     labelNames: ['result'],
 })
 
@@ -149,8 +149,6 @@ const isTheSdkConnectionTimeout = (error: unknown): boolean =>
 
 const isOneOf = <T extends string>(names: readonly T[], name: string | undefined): name is T =>
     (names as readonly (string | undefined)[]).includes(name)
-
-export const isSesThrottle = (error: unknown): boolean => isOneOf(SES_THROTTLE_ERROR_NAMES, errorNameOf(error))
 
 const connectionTriesOf = (error: unknown): unknown[] => {
     const tries = (error as { errors?: unknown } | null | undefined)?.errors
@@ -203,6 +201,11 @@ function watchTheAttempts(command: SendEmailCommand): () => Attempts {
         { step: FIRST_STEP_AFTER_SIGNING, priority: BENEATH_THE_DESERIALIZER, name: 'watchTheAttempts' }
     )
     return () => ({ last: attempt, anEarlierMayHaveReachedSes })
+}
+
+function withSesRequestId(failure: FailedSend, error: unknown): FailedSend {
+    const requestId = (error as { $metadata?: { requestId?: string } } | null | undefined)?.$metadata?.requestId
+    return requestId && (failure.kind === 'refused' || failure.kind === 'unknown') ? { ...failure, requestId } : failure
 }
 
 function failedSend(failure: FailedSend, anEarlierMayHaveReachedSes: boolean): FailedSend {
@@ -285,7 +288,7 @@ export class SesTransport {
 
     async send(send: SesSend): Promise<SesSendOutcome> {
         const kind: SendKind = 'files' in send ? 'files' : 'plain'
-        const deadline = 'files' in send ? send.deadline : undefined
+        const deadline = 'deadline' in send ? send.deadline : undefined
         const mode = sesClientMode(send)
         const client = mode === 'one_attempt' ? this.oneAttempt : this.pooled
         const command = new SendEmailCommand('files' in send ? withAttachments(send.email, send.files) : send.email)
@@ -303,7 +306,7 @@ export class SesTransport {
                   )
                 : await client.send(command)
             if (!response.MessageId) {
-                throw new Error('No messageId returned from SES')
+                throw Object.assign(new Error('No messageId returned from SES'), { $metadata: response.$metadata })
             }
             observeDuration('success')
             sesSendResultsTotal.inc({ result: 'success' })
@@ -315,7 +318,7 @@ export class SesTransport {
             if (lastAttempt.kind === 'not_sent' && lastAttempt.reason === 'throttled') {
                 sesThrottleResponsesTotal.inc({ error_code: lastAttempt.errorName })
             }
-            const failure = failedSend(lastAttempt, anEarlierMayHaveReachedSes)
+            const failure = withSesRequestId(failedSend(lastAttempt, anEarlierMayHaveReachedSes), error)
             sesSendResultsTotal.inc({ result: resultLabelOf(failure) })
             return failure
         }
@@ -325,13 +328,4 @@ export class SesTransport {
         this.oneAttempt.destroy()
         this.pooled.destroy()
     }
-}
-
-export type SandboxSesSender = { send(email: SesEmail, abortSignal: AbortSignal): Promise<{ MessageId?: string }> }
-
-export function createSandboxSesSender(
-    options: Pick<SESv2ClientConfig, 'region' | 'endpoint' | 'credentials'>
-): SandboxSesSender {
-    const client = new SESv2Client({ ...options, maxAttempts: 1 })
-    return { send: (email, abortSignal) => client.send(new SendEmailCommand(email), { abortSignal }) }
 }

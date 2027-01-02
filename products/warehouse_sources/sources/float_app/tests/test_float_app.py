@@ -142,32 +142,50 @@ class TestReportWindows:
         assert [row["people_id"] for row in result.rows] == [2]
         assert [request.read_timeout for request in result.requests] == [REQUEST_TIMEOUT_SECONDS]
 
+    @pytest.mark.parametrize(
+        "endpoint,envelope,id_field",
+        [("reports_people", "people", "people_id"), ("reports_projects", "projects", "project_id")],
+    )
     @mock.patch(MONTH_WINDOWS_PATCH, return_value=WINDOWS)
-    def test_a_month_with_no_people_yields_nothing_and_still_advances(self, _windows: mock.MagicMock) -> None:
+    def test_an_empty_month_yields_nothing_and_still_advances(
+        self, _windows: mock.MagicMock, endpoint: str, envelope: str, id_field: str
+    ) -> None:
         result = _driver().run(
-            "reports_people",
+            endpoint,
             [
-                ScriptedResponse(json={"people": []}),
-                ScriptedResponse(json={"people": [{"people_id": 2}]}),
+                ScriptedResponse(json={envelope: []}),
+                ScriptedResponse(json={envelope: [{id_field: 2}]}),
             ],
         )
 
         assert result.raised is None
-        assert [row["people_id"] for row in result.rows] == [2]
+        assert result.rows == [{id_field: 2, "start_date": "2026-02-01", "end_date": "2026-02-28"}]
         assert result.saved_states == [FloatAppResumeConfig(next_window_start="2026-02-01")]
         assert [request.read_timeout for request in result.requests] == [REQUEST_TIMEOUT_SECONDS] * 2
 
-    @pytest.mark.parametrize("body", [{}, {"people": None}, {"people": {"1": {}}}, []])
+    @pytest.mark.parametrize(
+        "endpoint,envelope,body",
+        [
+            ("reports_people", "people", {}),
+            ("reports_people", "people", {"people": None}),
+            ("reports_people", "people", {"people": {"1": {}}}),
+            ("reports_people", "people", []),
+            ("reports_projects", "projects", {"people": []}),
+            ("reports_projects", "projects", {"projects": None}),
+        ],
+    )
     @mock.patch(MONTH_WINDOWS_PATCH, return_value=WINDOWS)
     def test_a_changed_envelope_fails_loud(
         self,
         _windows: mock.MagicMock,
+        endpoint: str,
+        envelope: str,
         body: dict[str, Any] | list[Any],
     ) -> None:
         # Silently reading a changed shape as an empty month would drop that month from a table
         # that is fully replaced every sync.
-        result = _driver().run("reports_people", [ScriptedResponse(json=body)])
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
 
         assert isinstance(result.raised, ValueError)
-        assert "people" in str(result.raised)
+        assert envelope in str(result.raised)
         assert [request.read_timeout for request in result.requests] == [REQUEST_TIMEOUT_SECONDS]

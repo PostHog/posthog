@@ -20,6 +20,7 @@ from posthog.models import Team, User
 from posthog.models.integration.email import (
     MAX_UNVERIFIED_EMAIL_DOMAINS_PER_ORGANIZATION,
     EmailIntegration,
+    EmailProviderBusy,
     UnverifiedEmailDomainLimitReached,
     disposable_email_domains_list,
     free_email_domains_list,
@@ -81,6 +82,7 @@ def domain_setup_step(provider_label: str, uses: str, extra_counts: tuple[tuple[
             ("not_verified", f"Not verified in {provider_label}, left out"),
             ("over_limit", "Add later, once a domain verifies"),
             ("rate_limited", "Add later, the hourly limit was reached"),
+            ("provider_busy", "Add later, the email provider was busy"),
             ("failed", "Couldn't be added"),
             *extra_counts,
         ),
@@ -238,6 +240,14 @@ def save_domain_setup(context: ImportContext, domains: list[ProviderDomain], pro
                     organization_id=str(team.organization_id),
                     created_by=created_by,
                 )
+        except EmailProviderBusy:
+            # Waiting here would hold the page's domain locks, so the domain is left for the next import.
+            listed(
+                domain,
+                "provider_busy",
+                "The email provider was busy checking other domains. Import again later to add this one.",
+            )
+            continue
         except UnverifiedEmailDomainLimitReached:
             listed(
                 domain,

@@ -287,7 +287,12 @@ class TestSandboxEmailSteps(APIBaseTest):
             return self.client.post(self._url(), _flow(_sandbox_step(), status="active"), format="json")
         if path == "test_run_new_workflow":
             return self.client.post(
-                f"{self._url('new')}/invocations", {"configuration": _flow(_sandbox_step())}, format="json"
+                f"{self._url('new')}/invocations",
+                {
+                    "configuration": _flow(_sandbox_step()),
+                    "globals": {"event": {"event": "$pageview", "properties": {}}},
+                },
+                format="json",
             )
         sandbox_flow = _flow(_sandbox_step())
         staged = path == "publish_staged_draft"
@@ -302,7 +307,11 @@ class TestSandboxEmailSteps(APIBaseTest):
         if path == "activate_draft":
             return self.client.patch(self._url(str(flow.id)), {"status": "active"}, format="json")
         if path == "test_run_saved_workflow":
-            return self.client.post(f"{self._url(str(flow.id))}/invocations", {"globals": {}}, format="json")
+            return self.client.post(
+                f"{self._url(str(flow.id))}/invocations",
+                {"globals": {"event": {"event": "$pageview", "properties": {}}}},
+                format="json",
+            )
         return self._publish(flow)
 
     def _publish(self, flow: HogFlow) -> Any:
@@ -479,7 +488,10 @@ class TestSandboxEmailSteps(APIBaseTest):
                 )
                 response = self.client.post(
                     f"{self._url(str(owned.id))}/invocations",
-                    {"configuration": _flow(_sandbox_step(), **override_extra), "globals": {}},
+                    {
+                        "configuration": _flow(_sandbox_step(), **override_extra),
+                        "globals": {"event": {"event": "$pageview", "properties": {}}},
+                    },
                     format="json",
                 )
 
@@ -715,7 +727,10 @@ class TestSandboxEmailStepsOverTheApi(APIBaseTest):
             )
             response = self.client.post(
                 f"/api/projects/{self.team.id}/hog_flows/{flow.id}/invocations",
-                {"configuration": _flow(_own_email_step(None)), "globals": {}},
+                {
+                    "configuration": _flow(_own_email_step(None)),
+                    "globals": {"event": {"event": "$pageview", "properties": {}}},
+                },
                 format="json",
                 HTTP_USER_AGENT="posthog-cli",
             )

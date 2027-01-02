@@ -13,6 +13,7 @@ import { HogFunctionType } from '~/cdp/types'
 import { setupExpressApp } from '~/common/api/router'
 import { GroupReadRepository } from '~/common/groups/repositories/group-repository.interface'
 import { closeHub, createHub } from '~/common/utils/db/hub'
+import { PostgresUse } from '~/common/utils/db/postgres'
 import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
@@ -262,6 +263,77 @@ describe('BatchExportHogFunctionService', () => {
                     }),
                 ])
             )
+        })
+    })
+
+    describe('in enforce mode', () => {
+        let enforcingApi: CdpApi
+        let enforcingApp: express.Application
+        let enforcingServer: Server
+
+        beforeAll(() => {
+            enforcingApi = new CdpApi(
+                { ...hub, CDP_DEACTIVATED_ORGANIZATIONS_MODE: 'enforce' },
+                createCdpConsumerDeps(hub),
+                {
+                    hogQueue: createMockJobQueue(),
+                    hogflowQueue: createMockJobQueue(),
+                }
+            )
+            enforcingApp = setupExpressApp()
+            enforcingApp.use('/', enforcingApi.router())
+            enforcingServer = enforcingApp.listen(0, () => {})
+        })
+
+        afterAll(async () => {
+            await enforcingApi.stop()
+            enforcingServer.close()
+        })
+
+        it('cancels the run of a deactivated organization without calling the destination', async () => {
+            enforcingApi['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await enforcingApi.start()
+            const buildInputs = jest.spyOn(enforcingApi['hogExecutorAsync'].hogExecutor, 'buildInputsWithGlobals')
+
+            const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
+
+            expect([res.status, res.body.status]).toEqual([200, 'skipped'])
+            expect(res.body.logs.map((x: any) => x.message)).toEqual(['Run canceled: the organization is deactivated'])
+            expect(buildInputs).not.toHaveBeenCalled()
+            expect(mockFetch).not.toHaveBeenCalled()
+        })
+
+        it('cancels the run of a deactivated organization before looking up its groups', async () => {
+            enforcingApi['hogFunctionManager']['onHogFunctionsReloaded'](team.id, [hogFunction.id])
+            await updateOrganizationAvailableFeatures(hub.postgres, team.organization_id, [
+                { key: 'data_pipelines', name: 'Data Pipelines' },
+                { key: 'group_analytics', name: 'Group Analytics' },
+            ])
+            hub.teamManager['lazyLoader'].clear()
+            const unavailable = jest.fn().mockRejectedValue(new Error('groups unavailable'))
+            enforcingApi['batchExportHogFunctionService']['groupsManager'] = new GroupsManagerService(hub.teamManager, {
+                fetchGroupsByKeys: unavailable,
+                fetchGroupTypesByTeamIds: unavailable,
+                fetchGroupTypesByProjectIds: unavailable,
+            })
+            await hub.postgres.query(
+                PostgresUse.COMMON_WRITE,
+                'UPDATE posthog_organization SET is_active = false WHERE id = $1',
+                [team.organization_id],
+                'setOrganizationActive'
+            )
+            await enforcingApi['organizationAdmission'].refreshSnapshot()
+            clickhouseEvent.properties = JSON.stringify({ $groups: { company: 'acme-inc' } })
+
+            const res = await supertest(enforcingApp).post(invocationUrl()).send({ clickhouse_event: clickhouseEvent })
+
+            expect([res.status, res.body.status]).toEqual([200, 'skipped'])
         })
     })
 

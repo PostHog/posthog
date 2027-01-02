@@ -8,6 +8,7 @@ import { percentage } from 'lib/utils/numbers'
 import type { AEOBrandSentimentSentenceApi } from '../generated/api.schemas'
 import type { AnswerMentions, AnswerSegment } from './answerMentions'
 import { SENTIMENT_LABELS, answerSentimentBlocks } from './answerSentiment'
+import { emptyAnswerText } from './utils'
 
 const SENTENCE_TINTS: Record<string, string> = {
     positive: 'bg-success',
@@ -18,10 +19,12 @@ const SENTENCE_TINTS: Record<string, string> = {
 /** The engine's answer with our brand and confirmed competitors marked, so who the answer recommends reads at a
  *  glance. A sentence scored for sentiment is tinted in the color of its own label. */
 export const ContentAutopilotAnswerText = ({
+    engine,
     text,
     mentions,
     sentences,
 }: {
+    engine: string
     text: string
     mentions: AnswerMentions | null
     sentences: AEOBrandSentimentSentenceApi[]
@@ -53,7 +56,7 @@ export const ContentAutopilotAnswerText = ({
             data-attr="content-autopilot-prompt-answer-text"
         >
             {!text
-                ? 'The engine returned an empty answer.'
+                ? emptyAnswerText(engine)
                 : answerSentimentBlocks(text, mentions?.segments ?? [{ text, brandKey: null }], sentences).map(
                       (block, index) =>
                           block.sentence ? (

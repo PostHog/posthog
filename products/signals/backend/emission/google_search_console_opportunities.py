@@ -61,6 +61,7 @@ OPPORTUNITY_WHERE_CLAUSE = (
 # GSC data lags ~3 days, and a schedule can miss a day, so look back far enough to catch up without
 # re-scanning the whole 16-month history. SignalEmissionRecord dedupe keeps re-emission at zero.
 GSC_LOOKBACK_DAYS = 7
+GSC_PUBLICATION_LAG = dt.timedelta(days=3)
 
 GSC_FIELDS = ("date", "query", "page", "clicks", "impressions", "ctr", "position")
 
@@ -156,17 +157,22 @@ def google_search_console_record_fetcher(
     table_name: str = context["table_name"]
     extra: dict[str, Any] = context.get("extra", {})
     fields_sql = ", ".join(config.fields)
+    lookback_days = (
+        config.initial_backlog_days + GSC_PUBLICATION_LAG.days
+        if context.get("catching_up", not context.get("last_synced_at"))
+        else GSC_LOOKBACK_DAYS
+    )
     query = f"""
         SELECT {fields_sql}
         FROM {escape_table_name(table_name)}
-        WHERE date > now() - interval {GSC_LOOKBACK_DAYS} day AND {config.where_clause}
+        WHERE date > now() - interval {lookback_days} day AND {config.where_clause}
         ORDER BY date DESC, impressions DESC
         LIMIT {config.max_records}
     """
     logger.info(
         "Querying Google Search Console opportunities for signal emission",
         table_name=table_name,
-        lookback_days=GSC_LOOKBACK_DAYS,
+        lookback_days=lookback_days,
         where_clause=config.where_clause,
         max_records=config.max_records,
         signals_type="data-import-signals",
@@ -216,6 +222,9 @@ def google_search_console_record_fetcher(
         ],
         ignore_conflicts=True,
     )
+    for row in new_rows:
+        search_day = dt.datetime.fromisoformat(_date_str(row["date"])).replace(tzinfo=dt.UTC)
+        row["_signal_observed_at"] = search_day + GSC_PUBLICATION_LAG
     return new_rows
 
 

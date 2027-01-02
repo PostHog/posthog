@@ -103,12 +103,12 @@ export function VisionUsageTab(): JSX.Element {
         },
         {
             title: 'Observations',
-            key: 'observations_this_month',
+            key: 'observations_this_period',
             align: 'right',
             tooltip: 'Succeeded observations this billing period.',
             render: (_, scanner) => (
                 <div className="text-sm tabular-nums text-right whitespace-nowrap">
-                    {scanner.observations_this_month.toLocaleString()}
+                    {scanner.observations_this_period.toLocaleString()}
                 </div>
             ),
         },
@@ -124,11 +124,11 @@ export function VisionUsageTab(): JSX.Element {
         },
         {
             title: 'Spent this period',
-            key: 'credits_this_month',
+            key: 'credits_this_period',
             align: 'right',
             render: (_, scanner) => (
                 <div className="text-sm tabular-nums text-right whitespace-nowrap">
-                    {formatCreditsMaybeUsd(scanner.credits_this_month, showUsd)}
+                    {formatCreditsMaybeUsd(scanner.credits_this_period, showUsd)}
                 </div>
             ),
         },
@@ -139,7 +139,7 @@ export function VisionUsageTab(): JSX.Element {
             render: (_, scanner) => {
                 const sharePct =
                     usageRowsTotalCredits > 0
-                        ? Math.round((scanner.credits_this_month / usageRowsTotalCredits) * 100)
+                        ? Math.round((scanner.credits_this_period / usageRowsTotalCredits) * 100)
                         : 0
                 return (
                     <div className="flex items-center gap-2">

@@ -597,6 +597,7 @@ export function SlackChannelPicker(props: SlackChannelPickerProps): JSX.Element 
             // Pin into the by-id slot so the post-select bulk reload can't drop the
             // channel from slackChannels and unresolve the label.
             const [channelId] = key.split('|')
+            // oxlint-disable-next-line react-doctor/js-index-maps
             const channel = slackChannels.find((c: SlackChannelType) => c.id === channelId)
             if (channel) {
                 loadSlackChannelByIdSuccess(channel)

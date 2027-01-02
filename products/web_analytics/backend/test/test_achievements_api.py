@@ -1,10 +1,16 @@
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from parameterized import parameterized
 from rest_framework import status
 
 from posthog.models import Team
+from posthog.models.organization import OrganizationMembership
+from posthog.models.user import User
+from posthog.test.project_access import enable_access_control
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.web_analytics.backend.models import (
     WebAnalyticsAchievementProgress,
     WebAnalyticsInteraction,
@@ -20,15 +26,57 @@ class TestAchievementsAPI(APIBaseTest):
     def _url(self, action: str) -> str:
         return f"/api/projects/{self.team.id}/web_analytics_achievements/{action}/"
 
-    @patch(f"{_VIEWSET}.recompute_web_analytics_achievements")
-    def test_record_visit_creates_one_row_per_day(self, mock_recompute) -> None:
-        first = self.client.post(self._url("record_visit"))
+    @parameterized.expand(
+        [
+            ("no_body", None, True),
+            ("recompute_on", {"recompute_achievements": True}, True),
+            ("recompute_off", {"recompute_achievements": False}, False),
+        ]
+    )
+    def test_record_visit_creates_one_row_per_day_and_recomputes_when_asked(
+        self, _name: str, body: dict | None, expect_progress: bool
+    ) -> None:
+        with patch(f"{_TASKS}.streak_arm_for_user", return_value=None):
+            first = self.client.post(self._url("record_visit"), body, format="json")
+            self.client.post(self._url("record_visit"), body, format="json")
+
         self.assertEqual(first.status_code, status.HTTP_200_OK)
         self.assertTrue(first.json()["recorded"])
+        self.assertEqual(WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=self.user).count(), 1)
+        self.assertEqual(
+            WebAnalyticsAchievementProgress.objects.for_team(self.team.id).filter(user=self.user).exists(),
+            expect_progress,
+        )
 
-        self.client.post(self._url("record_visit"))
-        count = WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=self.user).count()
-        self.assertEqual(count, 1)
+    @pytest.mark.ee
+    def test_a_web_analytics_viewer_can_record_a_visit(self) -> None:
+        enable_access_control(self.organization)
+        viewer = User.objects.create_and_join(self.organization, "viewer@posthog.com", "testtest")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="web_analytics",
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(user=viewer, organization=self.organization),
+        )
+        self.client.force_login(viewer)
+
+        response = self.client.post(self._url("record_visit"), {"recompute_achievements": False}, format="json")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=viewer).exists())
+
+    def test_a_read_scoped_api_key_records_nothing(self) -> None:
+        key = self.create_personal_api_key_with_scopes(["web_analytics:read"])
+        self.client.logout()
+
+        response = self.client.post(
+            self._url("record_visit"), {}, format="json", headers={"authorization": f"Bearer {key}"}
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["recorded"])
+        self.assertFalse(WebAnalyticsVisit.objects.for_team(self.team.id).filter(user=self.user).exists())
+        self.assertFalse(WebAnalyticsAchievementProgress.objects.for_team(self.team.id).filter(user=self.user).exists())
 
     def test_record_interaction_recomputes_progress(self) -> None:
         with patch(f"{_TASKS}.streak_arm_for_user", return_value=None):

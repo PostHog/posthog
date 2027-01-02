@@ -285,6 +285,12 @@ def _fits_input(value: object, schema: dict) -> bool:
     return isinstance(value, EDITABLE_INPUT_VALUE_TYPES[schema["type"]])
 
 
+class InvalidInputValuesError(PydanticOutputParserException):
+    def __init__(self, llm_output: str, validation_message: str, inputs_schema: list) -> None:
+        super().__init__(llm_output=llm_output, validation_message=validation_message)
+        self.inputs_schema = inputs_schema
+
+
 class CreateHogFunctionInputsTool(MaxTool):
     name: str = "create_hog_function_inputs"
     description: str = "Generate or modify input variables for hog functions, and change their configured values, based on the current code and requirements"
@@ -311,6 +317,7 @@ class CreateHogFunctionInputsTool(MaxTool):
         messages = [SystemMessage(content=system_content), HumanMessage(content=user_content)]
 
         final_error: Optional[BaseException] = None
+        unparsed_values_message: Optional[str] = None
         for _ in range(3):
             try:
                 result = self._model.invoke(messages)
@@ -322,8 +329,12 @@ class CreateHogFunctionInputsTool(MaxTool):
                 messages[0] = SystemMessage(content=system_content)
                 final_error = e
         else:
-            assert final_error is not None
-            raise final_error
+            # A valid schema is still worth returning when only the value changes stay unparseable.
+            if not isinstance(final_error, InvalidInputValuesError):
+                assert final_error is not None
+                raise final_error
+            parsed_result = HogFunctionInputsOutput(inputs_schema=final_error.inputs_schema)
+            unparsed_values_message = final_error.validation_message
 
         # A browser tab that loaded the editor before this tool could change values sends no
         # current_inputs. Its callback reads the artifact as the bare schema list and cannot apply values.
@@ -336,6 +347,8 @@ class CreateHogFunctionInputsTool(MaxTool):
         content = f"```json\n{json.dumps(parsed_result.inputs_schema, indent=2)}\n```"
         if changed_values:
             content += f"\n\nChanged values:\n```json\n{json.dumps(changed_values, indent=2)}\n```"
+        if unparsed_values_message:
+            content += f"\n\nNo input values were changed, because the value changes could not be parsed: {unparsed_values_message}"
 
         if not editor_applies_values:
             return content, parsed_result.inputs_schema
@@ -353,7 +366,6 @@ class CreateHogFunctionInputsTool(MaxTool):
         )
 
     def _parse_output(self, output: str) -> HogFunctionInputsOutput:
-        input_values = self._parse_input_values(output)
         output_without_values = re.sub(r"<input_values>.*?</input_values>", "", output, flags=re.DOTALL)
 
         match = re.search(r"<inputs_schema>(.*?)</inputs_schema>", output_without_values, re.DOTALL)
@@ -380,20 +392,25 @@ class CreateHogFunctionInputsTool(MaxTool):
                 llm_output=output, validation_message=f"Invalid JSON in inputs schema: {str(e)}"
             )
 
+        input_values = self._parse_input_values(output, inputs_schema)
         return HogFunctionInputsOutput(inputs_schema=inputs_schema, input_values=input_values)
 
-    def _parse_input_values(self, output: str) -> dict:
+    def _parse_input_values(self, output: str, inputs_schema: list) -> dict:
         match = re.search(r"<input_values>(.*?)</input_values>", output, re.DOTALL)
         if not match:
             return {}
         try:
             input_values = json.loads(match.group(1).strip())
         except json.JSONDecodeError as e:
-            raise PydanticOutputParserException(
-                llm_output=output, validation_message=f"Invalid JSON in input values: {str(e)}"
+            raise InvalidInputValuesError(
+                llm_output=output,
+                validation_message=f"Invalid JSON in input values: {str(e)}",
+                inputs_schema=inputs_schema,
             )
         if not isinstance(input_values, dict):
-            raise PydanticOutputParserException(
-                llm_output=output, validation_message="Input values must be a JSON object keyed by input key."
+            raise InvalidInputValuesError(
+                llm_output=output,
+                validation_message="Input values must be a JSON object keyed by input key.",
+                inputs_schema=inputs_schema,
             )
         return input_values

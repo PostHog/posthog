@@ -48,7 +48,7 @@ export function withoutStepUpChallenge(error: unknown): unknown {
     }
     return new PostHogPermissionError({
         detail: permissionError.detail,
-        missingScope: permissionError.missingScope,
+        missingScopes: permissionError.missingScopes,
         url: permissionError.url,
         method: permissionError.method,
     })
@@ -82,7 +82,7 @@ export function classifyAuthFailure(error: unknown): McpAuthFailure {
     if (permissionError) {
         const missingScope = permissionError.challengeScopes
             ? permissionError.requiredScopes?.join(' ')
-            : permissionError.missingScope
+            : permissionError.missingScopes?.join(' ')
         return { reason: 'insufficient_scope', status, missingScope }
     }
 

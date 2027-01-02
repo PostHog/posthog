@@ -1,8 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { urls } from 'scenes/urls'
 
 import { initKeaTests } from '~/test/init'
@@ -34,66 +32,66 @@ describe('firstErroredScannerStep', () => {
     })
 })
 
-describe('step order by experiment arm', () => {
-    it('asks for the prompt before the recordings in control, and after them in recordings-first', () => {
-        expect(scannerEditorSteps(false)).toEqual(['goal', 'details', 'configure', 'triggers', 'budget'])
-        expect(scannerEditorSteps(true)).toEqual(['goal', 'details', 'triggers', 'configure', 'budget'])
+describe('step order', () => {
+    it('asks which recordings to watch before what to look for in them', () => {
+        expect(scannerEditorSteps()).toEqual(['goal', 'details', 'triggers', 'configure', 'budget'])
     })
 
-    it.each([false, true])('keeps the overview between goal and details (recordingsFirst=%s)', (recordingsFirst) => {
-        const order = scannerEditorStepOrder(recordingsFirst)
+    it('keeps the overview between goal and details', () => {
+        const order = scannerEditorStepOrder()
         expect(order.goal).toBeLessThan(order.overview)
         expect(order.overview).toBeLessThan(order.details)
     })
 
-    it('derives the recordings-first order from its step list', () => {
-        const order = scannerEditorStepOrder(true)
+    it('derives the order from its step list', () => {
+        const order = scannerEditorStepOrder()
         expect(order.triggers).toBeLessThan(order.configure)
         expect(order.configure).toBeLessThan(order.budget)
     })
 
     it('ends the stepper on budget and leaves the overview outside it', () => {
-        expect(nextScannerEditorStep('triggers', scannerEditorSteps(true))).toBe('configure')
-        expect(nextScannerEditorStep('budget', scannerEditorSteps(true))).toBeNull()
-        expect(nextScannerEditorStep('overview', scannerEditorSteps(true))).toBeNull()
+        expect(nextScannerEditorStep('triggers', scannerEditorSteps())).toBe('configure')
+        expect(nextScannerEditorStep('budget', scannerEditorSteps())).toBeNull()
+        expect(nextScannerEditorStep('overview', scannerEditorSteps())).toBeNull()
     })
 
-    it('renames the steps in recordings-first but keeps their autocapture data-attrs', () => {
-        const labels = (recordingsFirst: boolean): Record<string, string> =>
-            Object.fromEntries(scannerStepperSteps(recordingsFirst).map(({ step, label }) => [step, label]))
-        const dataAttrs = (recordingsFirst: boolean): Record<string, string | undefined> =>
-            Object.fromEntries(scannerStepperSteps(recordingsFirst).map(({ step, dataAttr }) => [step, dataAttr]))
-        expect(labels(true)).toEqual({
+    it('labels the steps and keeps their autocapture data-attrs', () => {
+        const steps = scannerStepperSteps()
+        expect(Object.fromEntries(steps.map(({ step, label }) => [step, label]))).toEqual({
             goal: 'Goal',
             details: 'Details',
             triggers: 'Target recordings',
             configure: 'Prompt & output',
             budget: 'Sampling & limits',
         })
-        expect(dataAttrs(true)).toEqual(dataAttrs(false))
+        // pinned: renaming a data-attr breaks the dashboards built on it.
+        expect(Object.fromEntries(steps.map(({ step, dataAttr }) => [step, dataAttr]))).toEqual({
+            goal: 'vision-editor-step-template',
+            details: 'vision-editor-step-details',
+            triggers: 'vision-editor-step-triggers',
+            configure: 'vision-editor-step-configure',
+            budget: 'vision-editor-step-budget',
+        })
     })
 
-    it('routes a failed submit to the earliest errored step in the arm’s order', () => {
+    it('routes a failed submit to the earliest errored step', () => {
         const errors = { ...PROMPT_ERROR, ...DURATION_ERROR }
-        expect(firstErroredScannerStep(errors, scannerEditorSteps(false))).toBe('configure')
-        expect(firstErroredScannerStep(errors, scannerEditorSteps(true))).toBe('triggers')
+        expect(firstErroredScannerStep(errors, scannerEditorSteps())).toBe('triggers')
     })
 })
 
 describe('advancesWithoutSubmit', () => {
     it.each([
-        ['control goal', 'goal', false, PROMPT_ERROR, true],
-        ['control details', 'details', false, PROMPT_ERROR, true],
-        ['control configure even when clean', 'configure', false, {}, false],
-        ['control triggers with a prompt error', 'triggers', false, PROMPT_ERROR, false],
-        ['recordings-first triggers past an unreached prompt', 'triggers', true, PROMPT_ERROR, true],
-        ['recordings-first triggers with its own duration error', 'triggers', true, DURATION_ERROR, false],
-        ['recordings-first configure with a prompt error', 'configure', true, PROMPT_ERROR, false],
-        ['recordings-first configure past a later budget error', 'configure', true, { sampling_rate: 'Bad' }, true],
-        ['recordings-first budget, the final step', 'budget', true, {}, false],
-        ['recordings-first overview, outside the stepper', 'overview', true, {}, false],
-    ] as const)('%s → %s', (_label, step, recordingsFirst, errors, expected) => {
-        expect(advancesWithoutSubmit(step, recordingsFirst, errors)).toBe(expected)
+        ['goal past an unreached prompt', 'goal', PROMPT_ERROR, true],
+        ['details past an unreached prompt', 'details', PROMPT_ERROR, true],
+        ['triggers past an unreached prompt', 'triggers', PROMPT_ERROR, true],
+        ['triggers with its own duration error', 'triggers', DURATION_ERROR, false],
+        ['configure with a prompt error', 'configure', PROMPT_ERROR, false],
+        ['configure past a later budget error', 'configure', { sampling_rate: 'Bad' }, true],
+        ['budget, the final step', 'budget', {}, false],
+        ['overview, outside the stepper', 'overview', {}, false],
+    ] as const)('%s → %s', (_label, step, errors, expected) => {
+        expect(advancesWithoutSubmit(step, errors)).toBe(expected)
     })
 })
 
@@ -114,6 +112,15 @@ describe('scannerStepErrors', () => {
             budget: ['Sampling rate must be between 0% and 100%'],
         })
     })
+
+    it('sends a scope error to the step that renders the scope field', () => {
+        const errors = { scope: { experiment_id: 'Pick the experiment to watch, or choose all sessions' } }
+        expect(scannerStepErrors(errors).triggers).toEqual(['Pick the experiment to watch, or choose all sessions'])
+        expect(scannerStepErrors(errors).configure).toEqual([])
+        // Next must not leave the step while the field it renders is unanswered.
+        expect(advancesWithoutSubmit('triggers', errors)).toBe(false)
+        expect(firstErroredScannerStep(errors)).toBe('triggers')
+    })
 })
 
 describe('scannerEditorSceneLogic', () => {
@@ -132,7 +139,7 @@ describe('scannerEditorSceneLogic', () => {
 
     describe('isScannerEditorPath', () => {
         it.each<[string, boolean]>([
-            ...scannerEditorSteps(false).map((step): [string, boolean] => [scannerStepUrl(step, 'abc'), true]),
+            ...scannerEditorSteps().map((step): [string, boolean] => [scannerStepUrl(step, 'abc'), true]),
             [scannerStepUrl('overview', 'new'), true],
             [`/project/123${urls.replayVisionScannerBudget('abc')}`, true],
             [urls.replayVision('abc'), false],
@@ -164,34 +171,11 @@ describe('scannerEditorSceneLogic', () => {
         })
     })
 
-    describe('recordings-first experiment', () => {
-        afterEach(() => {
-            // Flags persist across kea resets, so the variant would leak into later tests.
-            featureFlagLogic.actions.setFeatureFlags([], {})
-        })
-
-        it.each([
-            ['test', urls.replayVisionScannerTriggers('new'), true],
-            ['control', urls.replayVisionScannerTriggers('new'), false],
-            // Editing an existing scanner stays on the control order, so only creation is exposed.
-            ['test', urls.replayVisionScannerTriggers('abc-123'), false],
-        ])('variant %s at %s → %s', async (variant, url, expected) => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: variant,
-            })
-            router.actions.push(url)
-            await expectLogic(logic).toMatchValues({
-                recordingsFirst: expected,
-                steps: scannerEditorSteps(expected),
-            })
-        })
-
-        it('names the current step with the arm’s label in the breadcrumb', async () => {
-            featureFlagLogic.actions.setFeatureFlags([], {
-                [FEATURE_FLAGS.VISION_SCANNER_WIZARD_RECORDINGS_FIRST]: 'test',
-            })
+    describe('step labels', () => {
+        it('names the current step in the breadcrumb while creating', async () => {
             router.actions.push(urls.replayVisionScannerTriggers('new'))
             await expectLogic(logic).toMatchValues({
+                steps: scannerEditorSteps(),
                 breadcrumbs: expect.arrayContaining([
                     expect.objectContaining({ key: 'new-scanner-step', name: 'Target recordings' }),
                 ]),
@@ -251,7 +235,7 @@ describe('scannerEditorSceneLogic', () => {
                         name: 'New scanner',
                         path: urls.replayVisionNewScanner(),
                     }),
-                    expect.objectContaining({ key: 'new-scanner-step', name: 'Configure' }),
+                    expect.objectContaining({ key: 'new-scanner-step', name: 'Prompt & output' }),
                 ],
             })
         })

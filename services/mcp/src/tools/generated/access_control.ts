@@ -442,7 +442,7 @@ const AccessControlMembersListSchema = () => {
                 .describe('Project id. If omitted, uses the active project.')
                 .optional(),
             member_id: OrganizationsProjectsAccessControlMembersRetrieveQueryParams.shape['member_id'].describe(
-                'Optional. Narrow the result to one member, by organization membership id.'
+                'Filter by organization membership ID.'
             ),
         })
 }
@@ -464,6 +464,7 @@ const accessControlMembersList = (): ToolBase<
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/projects/${encodeURIComponent(String(id))}/access_control_members/`,
             query: {
                 member_id: params.member_id,
+                user_type: params.user_type,
             },
         })
         const filtered = {
@@ -479,7 +480,7 @@ const accessControlMembersList = (): ToolBase<
         } as typeof result
         return withAgentNote(
             await withPostHogUrl(context, filtered, '/settings/environment-access-control'),
-            'For a question about one object, for example a dashboard or a table, call access-control-member-objects-list; for a person or event property, access-control-member-properties-list. Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level bounds per tool are on access-control-defaults-get.\n'
+            "For permissions on individual objects, use access-control-member-objects-list. For person or event properties, use access-control-member-properties-list. These tools return the member's own rules; check the corresponding role and default tools for rules inherited from those sources. Use access-control-defaults-get to find the allowed permission levels.\n"
         )
     },
 })

@@ -6,6 +6,8 @@ Each pytest process writes one gzipped record into that directory; `tools/runtim
 Functions are seen through `sys.monitoring` PY_START events, disabled after the first call
 and re-armed for every test. Files and directory listings are seen through the `open`,
 `os.listdir` and `os.scandir` audit events. Reads done by subprocesses are not seen.
+
+Recording starts before pytest-django runs `django.setup()`, so code that runs at startup is recorded as global.
 """
 
 from __future__ import annotations
@@ -206,7 +208,8 @@ class RuntimeTestMapRecorder:
             sys.stderr.write(f"runtime test map: dropped {self.dropped_events} file events that raised\n")
 
 
-def pytest_configure(config: pytest.Config) -> None:
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config) -> None:
     output_dir = os.environ.get(OUTPUT_DIR_ENV)
     if not output_dir:
         return
@@ -214,4 +217,4 @@ def pytest_configure(config: pytest.Config) -> None:
     if not recorder.start():
         sys.stderr.write("runtime test map: no free sys.monitoring tool id, so this process records nothing\n")
         return
-    config.pluginmanager.register(recorder, "runtime_test_map_recorder")
+    early_config.pluginmanager.register(recorder, "runtime_test_map_recorder")

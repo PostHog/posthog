@@ -19,6 +19,7 @@ from posthog.helpers.dev_oauth_connectors import seed_dev_oauth_connectors
 from posthog.management.commands.sync_feature_flags_from_api import sync_feature_flags_from_api
 from posthog.models.team.setup_tasks import SetupTaskId
 from posthog.models.team.team import Team
+from posthog.models.user import email_allows_staff
 from posthog.taxonomy.taxonomy import PERSON_PROPERTIES_ADAPTED_FROM_EVENT
 
 from products.demo.backend.facade.api import (
@@ -198,7 +199,7 @@ class Command(BaseCommand):
                         email,
                         "Employee 427",
                         "Hedgebox Inc.",
-                        is_staff=bool(options.get("staff")),
+                        is_staff=bool(options.get("staff")) and email_allows_staff(email),
                         password=password,
                         email_collision_handling="disambiguate",
                         api_token=demo_api_token,

@@ -270,3 +270,13 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
 class TeamMemberSlackDmOutcome(LabeledStrEnum):
     SENT = "sent"
     SKIPPED = "skipped"
+
+
+class MessagingFailureKind(StrEnum):
+    WORKFLOW_FAILING = "workflow_failing"
+
+
+class NoticeSkipReason(StrEnum):
+    FLAG_OFF = "flag_off"
+    DEDUPED = "deduped"
+    NO_RECIPIENTS = "no_recipients"

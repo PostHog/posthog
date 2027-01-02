@@ -2550,6 +2550,6 @@ class HedgeboxMatrix(Matrix):
         parsed = urlparse(endpoint)
         if parsed.hostname not in {"localhost", "127.0.0.1"}:
             return endpoint
-        host = "host.docker.internal"
-        netloc = f"{host}:{parsed.port}" if parsed.port else host
+        # ClickHouse runs in docker-compose, and the host publishes object storage on loopback only.
+        netloc = f"objectstorage:{parsed.port}" if parsed.port else "objectstorage"
         return urlunparse(parsed._replace(netloc=netloc))

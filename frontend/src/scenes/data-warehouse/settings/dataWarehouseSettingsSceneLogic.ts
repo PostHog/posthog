@@ -271,6 +271,7 @@ export const dataWarehouseSettingsSceneLogic = kea<dataWarehouseSettingsSceneLog
                         return state
                     }
 
+                    // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                     return JSON.parse(JSON.stringify(table))
                 },
             },

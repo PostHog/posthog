@@ -337,8 +337,9 @@ class BingAdsSource(ResumableSource[BingAdsSourceConfig, BingAdsResumeConfig], O
                     for column_name, column_type in ads_incremental_fields.get(endpoint, [])
                 ],
                 default_incremental_lookback_seconds=BING_ADS_INCREMENTAL_LOOKBACK_SECONDS.get(endpoint),
+                should_sync_default=bing_ads_schema.should_sync_default,
             )
-            for endpoint in bing_ads_schemas.keys()
+            for endpoint, bing_ads_schema in bing_ads_schemas.items()
         ]
 
         if names is not None:

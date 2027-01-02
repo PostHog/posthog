@@ -398,6 +398,7 @@ export function QuillConversionGoalsConfiguration({
                 <Heading size="sm" render={<h3 className="m-0" />}>
                     {getConfiguredConversionGoalsLabel(conversionGoals.length)}
                 </Heading>
+                {/* oxlint-disable-next-line react-doctor/context-provider-value-from-unmemoized-local-literal */}
                 <ConversionGoalRowEditingContext.Provider value={rowEditing}>
                     <DataTable
                         columns={COLUMNS}

@@ -16,7 +16,9 @@ import { makeToolExecutorState } from '../shared/test-utils'
 import { makeGuidanceRedis } from './helpers/guidance-redis-stubs'
 import { inboxStatusReads, stubSelfDrivingRequests } from './helpers/self-driving-api-stubs'
 
-const rule: GuidanceRule = {
+type FlaggedRule = GuidanceRule & { flag: string }
+
+const rule: FlaggedRule = {
     id: 'test-rule',
     flag: 'mcp-guidance-test',
     trigger: {
@@ -243,7 +245,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('reports a suppressed outcome on a later call when another rule wins the threshold call', async () => {
-        const second: GuidanceRule = {
+        const second: FlaggedRule = {
             ...rule,
             id: 'second-rule',
             flag: 'mcp-guidance-second',
@@ -269,7 +271,7 @@ describe('GuidanceEngine', () => {
     })
 
     it('lets a later rule keep its allowance when an earlier rule fires on the same call', async () => {
-        const second: GuidanceRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
+        const second: FlaggedRule = { ...rule, id: 'second-rule', flag: 'mcp-guidance-second' }
         const redis = makeGuidanceRedis()
         const engine = new GuidanceEngine(redis, [rule, second])
         const state = makeState({ toolFeatureFlags: { [rule.flag]: true, [second.flag]: true } })
@@ -950,7 +952,7 @@ describe('Self-driving activation guidance', () => {
     ])(
         'lets an empty-result hint fire when the activation flag is %s only if activation sends no text',
         async (enabled, expected) => {
-            const emptyHint: GuidanceRule = {
+            const emptyHint: FlaggedRule = {
                 id: 'empty-hint',
                 flag: 'mcp-guidance-empty-hint',
                 trigger: { tool: listCall.toolName, resultEmpty: true, outcome: 'success', presets: ['user'] },

@@ -21,7 +21,7 @@ class AircallEndpointConfig:
     # For a list endpoint, the key the objects are nested under (e.g. {"calls": [...]}). For a
     # per-call Conversation Intelligence sub-resource, "$" — the whole body is the single row.
     data_key: str
-    primary_key: str = "id"
+    primary_keys: list[str] = field(default_factory=lambda: ["id"])
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     # Stable creation-time field used for datetime partitioning. Never an updated_at-style
     # field, which would rewrite partitions on every sync.
@@ -145,7 +145,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_transcriptions",
         path="/calls/{call_id}/transcription",
         data_key="$",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -153,7 +153,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_sentiments",
         path="/calls/{call_id}/sentiments",
         data_key="$",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -161,7 +161,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_topics",
         path="/calls/{call_id}/topics",
         data_key="$",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -169,7 +169,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_evaluations",
         path="/calls/{call_id}/evaluations",
         data_key="$",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -178,7 +178,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_predicted_csats",
         path="/calls/{call_id}/predicted_csat",
         data_key="csat",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -186,7 +186,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_summaries",
         path="/calls/{call_id}/summary",
         data_key="summary",
-        primary_key="call_id",
+        primary_keys=["call_id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -195,7 +195,17 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="call_custom_summary_results",
         path="/calls/{call_id}/custom_summary_result",
         data_key="$",
-        primary_key="call_id",
+        primary_keys=["call_id"],
+        paginated=False,
+        fanout=_CALL_CI_FANOUT,
+    ),
+    # Several action items per call, in one unpaginated list. The docs don't say the item id is
+    # unique across calls, so the parent call id is part of the key.
+    "call_action_items": AircallEndpointConfig(
+        name="call_action_items",
+        path="/calls/{call_id}/action_items",
+        data_key="action_items",
+        primary_keys=["call_id", "id"],
         paginated=False,
         fanout=_CALL_CI_FANOUT,
     ),
@@ -216,7 +226,7 @@ AIRCALL_ENDPOINTS: dict[str, AircallEndpointConfig] = {
         name="campaign_stats",
         path="/campaigns/{campaign_id}/stats",
         data_key="stats",
-        primary_key="campaign_id",
+        primary_keys=["campaign_id"],
         paginated=False,
         fanout=_CAMPAIGN_FANOUT,
     ),

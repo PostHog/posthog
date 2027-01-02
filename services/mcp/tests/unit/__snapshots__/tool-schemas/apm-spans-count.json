@@ -159,6 +159,18 @@
                     },
                     "type": "array"
                 },
+                "sessionId": {
+                    "anyOf": [
+                        {
+                            "maxLength": 200,
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Only include spans whose session id equals this value, read from any of the project's session id attribute keys on span or resource attributes. An empty value matches no spans, and null means no session scope."
+                },
                 "statusCodes": {
                     "description": "Filter by OTel span status codes (0 Unset, 1 OK, 2 Error) — not HTTP status codes. Use [2] to select error spans.",
                     "items": {

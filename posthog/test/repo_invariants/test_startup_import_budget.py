@@ -22,7 +22,9 @@ FORBIDDEN_AT_SETUP = [
     "chdb",  # embedded ClickHouse
     "posthog.temporal.ai_observability",  # eval/clustering workers (pulls scipy, etc.)
     "scipy",  # only reached via ai_observability clustering — must not be at startup
-    "products.session_replay.backend.api.session_recording_api",  # pulls the session_summary workflow
+    "products.session_replay.backend.presentation.views.recordings",  # pulls the session_summary workflow
+    "products.session_replay.backend.presentation.views.recording_serializers",  # DRF serializers + the person API
+    "products.session_replay.backend.presentation.views.recording_snapshots",  # DRF snapshot serializers + replay proxy auth
     "google.genai",  # Gemini SDK — only reached via the session-summary video workflow
     "mimesis",  # fake-data generator — only used by demo-data tasks
     "stripe",  # Stripe SDK — only on the billing/agentic-provisioning request path (deferred there)

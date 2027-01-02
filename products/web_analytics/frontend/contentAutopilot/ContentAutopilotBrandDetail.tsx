@@ -30,10 +30,20 @@ const TABS: { key: BrandDetailTab; label: string }[] = [
 
 /** One catalog brand's page, on its own URL in place of the workspace tabs. */
 export const ContentAutopilotBrandDetail = (): JSX.Element | null => {
-    const { brandId, detail, detailLoading, detailError, kpis, pickerGroups, tab } = useValues(
+    const {
+        brandId,
+        detail,
+        detailLoading,
+        detailError,
+        kpis,
+        pickerGroups,
+        pickerBrandsFailed,
+        pickerBrandsLoading,
+        tab,
+    } = useValues(contentAutopilotBrandDetailLogic)
+    const { openBrandDetail, loadDetail, loadPickerBrands, setTab, openBrandPrompt } = useActions(
         contentAutopilotBrandDetailLogic
     )
-    const { openBrandDetail, loadDetail, setTab, openBrandPrompt } = useActions(contentAutopilotBrandDetailLogic)
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
     const backToRankings = (): void => setWorkspaceTab('rankings')
 
@@ -53,7 +63,7 @@ export const ContentAutopilotBrandDetail = (): JSX.Element | null => {
                     onBack={backToRankings}
                 />
                 <Text size="xs" className="m-0">
-                    This brand isn't in the project's brand catalog, or the link is wrong.
+                    This brand isn't tracked in this project, or the link is wrong.
                 </Text>
             </div>
         )
@@ -68,13 +78,29 @@ export const ContentAutopilotBrandDetail = (): JSX.Element | null => {
                 backDataAttr="content-autopilot-brand-back"
                 onBack={backToRankings}
                 actions={
-                    pickerGroups.length > 0 ? (
-                        <ContentAutopilotBrandPicker
-                            brandId={brandId}
-                            groups={pickerGroups}
-                            onChange={openBrandDetail}
-                        />
-                    ) : null
+                    <>
+                        {pickerBrandsFailed ? (
+                            <Text size="xs" variant="muted" className="m-0">
+                                Couldn't load the other brands.{' '}
+                                <Button
+                                    variant="link-muted"
+                                    size="inline"
+                                    onClick={loadPickerBrands}
+                                    loading={pickerBrandsLoading}
+                                    data-attr="content-autopilot-brand-picker-retry"
+                                >
+                                    Try again
+                                </Button>
+                            </Text>
+                        ) : null}
+                        {pickerGroups.length > 0 ? (
+                            <ContentAutopilotBrandPicker
+                                brandId={brandId}
+                                groups={pickerGroups}
+                                onChange={openBrandDetail}
+                            />
+                        ) : null}
+                    </>
                 }
             />
             <ContentAutopilotFilterBar tab="brand" filters={AI_VISIBILITY_TAB_FILTERS.brand} />

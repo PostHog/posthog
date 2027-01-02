@@ -79,11 +79,18 @@ interface FilterSubMenuRowProps {
     /** The choice differs from the default, so the value takes the primary color. */
     active?: boolean
     dataAttr?: string
+    className?: string
 }
 
-function FilterSubMenuRow({ label, value, active = false, dataAttr }: FilterSubMenuRowProps): React.ReactElement {
+function FilterSubMenuRow({
+    label,
+    value,
+    active = false,
+    dataAttr,
+    className,
+}: FilterSubMenuRowProps): React.ReactElement {
     return (
-        <DropdownMenuSubTrigger data-attr={dataAttr}>
+        <DropdownMenuSubTrigger data-attr={dataAttr} className={className}>
             <span>{label}</span>
             <span
                 title={value}
@@ -289,6 +296,7 @@ export function FilterSearchSubMenu({
     onRetry,
     dataAttr,
     optionDataAttr,
+    className,
 }: {
     label: string
     allLabel: string
@@ -298,6 +306,8 @@ export function FilterSearchSubMenu({
     onChange: (selected: string[]) => void
     loading?: boolean
     searchPlaceholder: string
+    /** Set on the row and the list, e.g. to keep option labels out of click analytics. */
+    className?: string
     emptyText: string
     /** Called when the submenu opens, to load its options only once someone wants them. */
     onOpen?: () => void
@@ -344,9 +354,10 @@ export function FilterSearchSubMenu({
                     )}
                     active={selected.length > 0}
                     dataAttr={dataAttr}
+                    className={className}
                 />
                 {/* Flush because the list scrolls on its own, under a search field that stays put. */}
-                <DropdownMenuSubContent flush className="w-64">
+                <DropdownMenuSubContent flush className={cn('w-64', className)}>
                     {/* Autofocus because Base UI leaves the focus on the row when hover opens the submenu, and typing would go nowhere. */}
                     <DropdownMenuInput autoFocus placeholder={searchPlaceholder} aria-label={searchPlaceholder} />
                     {!loading && !error && <DropdownMenuEmpty>{emptyText}</DropdownMenuEmpty>}

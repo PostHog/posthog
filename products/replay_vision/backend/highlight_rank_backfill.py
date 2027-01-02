@@ -33,15 +33,9 @@ from products.replay_vision.backend.embeddings import (
     observation_scope_params,
     team_embeddings_params,
 )
-from products.replay_vision.backend.highlight_rank import (
-    ANCHOR_VERSION,
-    HighlightCategory,
-    HighlightRank,
-    anchor_vectors,
-    classify,
-    current_ranks,
-    normalize,
-)
+from products.replay_vision.backend.highlight_rank.classification import anchor_vectors, classify, normalize
+from products.replay_vision.backend.highlight_rank.rank_store import current_ranks
+from products.replay_vision.backend.highlight_rank.taxonomy import ANCHOR_VERSION, HighlightCategory, HighlightRank
 from products.replay_vision.backend.models.replay_highlight_feed import HighlightWindow
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks

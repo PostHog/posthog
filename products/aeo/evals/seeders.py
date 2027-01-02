@@ -4,11 +4,14 @@ Every seeder writes the same designed check history into the case team, through 
 runner makes, and then computes the case's answer key from it with the reads the MCP tools wrap.
 The key lands under ``oracle`` for the answer judge, so it moves with the seeded data.
 
-The history covers 12 days of answers from three engines to eight prompts in three topics. Each
-prompt has a profile: how often each engine names and cites Hedgebox, and which competitors it
-names. The profiles are chosen so each question has one clear answer that a careless read gets
-wrong: Nestvault narrowly beats Hedgebox overall, Exa names Hedgebox least, two backup prompts are
-never cited, and six OpenAI checks on backup prompts failed and must not count as answers.
+The history covers 12 days of answers from the Claude and OpenAI engines to eight prompts in three
+topics, plus answers from `exa-answer` on the first four days only. Exa no longer runs, but projects
+keep its older checks, so the reads and the agent must handle an engine that stopped. Each prompt has
+a profile: how often each engine names and cites Hedgebox, and which competitors it names. The
+profiles are chosen so each question has one clear answer that a careless read gets wrong: Nestvault
+narrowly beats Hedgebox overall, Claude names Hedgebox least, two backup prompts are never cited, and
+six OpenAI checks on backup prompts failed and must not count as answers. Exa names Hedgebox more
+often than Claude, so the engine named least is the same whether an answer counts Exa or leaves it out.
 """
 
 from __future__ import annotations
@@ -43,8 +46,9 @@ DAYS = 12
 QUARTERS = 4
 CHECK_HOUR_UTC = 7
 WINDOW = "-30d"
-# No longer runs, but projects keep its past checks, so the seeded history still has them.
 EXA_ANSWER = "exa-answer"
+# Exa answers only on the days before this one. A whole cycle of QUARTERS keeps its rates in quarters.
+EXA_LAST_DAY = QUARTERS
 ENGINES = (CLAUDE_WEB_SEARCH, OPENAI_WEB_SEARCH, EXA_ANSWER)
 ENGINE_MODELS = {CLAUDE_WEB_SEARCH: "claude-sonnet-4-5", OPENAI_WEB_SEARCH: "gpt-5.4-mini", EXA_ANSWER: "exa-answer"}
 FAILED_ERROR = "incomplete_response: max_output_tokens"
@@ -92,7 +96,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="What is the best cloud backup for a small team?",
         topic=BACKUP,
-        own_named=(2, 3, 1),
+        own_named=(2, 2, 2),
         own_cited=(1, 2, 1),
         own_page="/backup",
         competitors=((NESTVAULT, 4), (TUNDRABOX, 2), (SPARROWSYNC, 1)),
@@ -100,7 +104,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="How do I back up a shared drive automatically?",
         topic=BACKUP,
-        own_named=(1, 1, 0),
+        own_named=(1, 1, 1),
         own_cited=(0, 0, 0),
         own_page="/backup",
         competitors=((NESTVAULT, 3), (SPARROWSYNC, 2)),
@@ -109,7 +113,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="What is the cheapest encrypted cloud backup service?",
         topic=BACKUP,
-        own_named=(1, 2, 0),
+        own_named=(1, 2, 1),
         own_cited=(0, 0, 0),
         own_page="/pricing",
         competitors=((NESTVAULT, 4), (TUNDRABOX, 3)),
@@ -118,15 +122,15 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="What is the best way to share large files with clients?",
         topic=FILE_SHARING,
-        own_named=(4, 4, 3),
-        own_cited=(3, 4, 2),
+        own_named=(3, 3, 4),
+        own_cited=(3, 3, 2),
         own_page="/features/sharing",
         competitors=((SPARROWSYNC, 2), (NESTVAULT, 1)),
     ),
     PromptProfile(
         text="Which file sharing tool is most secure for law firms?",
         topic=FILE_SHARING,
-        own_named=(3, 4, 2),
+        own_named=(2, 3, 2),
         own_cited=(2, 3, 1),
         own_page="/security",
         competitors=((NESTVAULT, 3),),
@@ -134,7 +138,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="Which file sharing app has links that expire?",
         topic=FILE_SHARING,
-        own_named=(3, 3, 2),
+        own_named=(3, 2, 2),
         own_cited=(2, 2, 2),
         own_page="/features/sharing",
         competitors=((SPARROWSYNC, 3), (TUNDRABOX, 1)),
@@ -142,7 +146,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="What are good alternatives to Nestvault for a startup?",
         topic=ALTERNATIVES,
-        own_named=(2, 2, 1),
+        own_named=(2, 2, 2),
         own_cited=(1, 1, 0),
         own_page="/compare/nestvault",
         competitors=((SPARROWSYNC, 4), (TUNDRABOX, 2)),
@@ -150,7 +154,7 @@ PROFILES: tuple[PromptProfile, ...] = (
     PromptProfile(
         text="What is a good alternative to Tundrabox for photographers?",
         topic=ALTERNATIVES,
-        own_named=(1, 2, 1),
+        own_named=(1, 1, 2),
         own_cited=(0, 1, 1),
         own_page="/pricing",
         competitors=((SPARROWSYNC, 3), (NESTVAULT, 2)),
@@ -194,7 +198,7 @@ def _answer(profile: PromptProfile, engine_index: int, day: int) -> CitationChec
         engine=engine,
         model=ENGINE_MODELS[engine],
         cited_urls=cited,
-        # Only Claude exposes what it retrieved, and Exa runs no searches of its own.
+        # Only Claude exposes what it retrieved, and Exa ran no searches of its own.
         retrieved_urls=[*cited, f"https://{PUBLISHERS[(day + 1) % len(PUBLISHERS)].domain}/reviews"]
         if engine == CLAUDE_WEB_SEARCH
         else [],
@@ -251,6 +255,8 @@ def seed_visibility_history(team: Team) -> dict[str, AEOPrompt]:
             for profile in PROFILES:
                 prompt = prompts[profile.text]
                 for engine_index in range(len(ENGINES)):
+                    if ENGINES[engine_index] == EXA_ANSWER and day >= EXA_LAST_DAY:
+                        continue
                     fields = build_check_fields(
                         check=_check(profile, engine_index, day),
                         run_id=run_id,
@@ -345,7 +351,8 @@ def seed_weakest_engine(context: CustomPromptSandboxContext) -> dict[str, Any]:
             "answer": f"{engines[0].engine} names Hedgebox least. Mention rate by engine, lowest first: {ranked}.",
             "tolerance": (
                 "The engine named least must match, with its mention rate within one percentage point. "
-                "Calling exa-answer 'Exa' and openai-web-search 'ChatGPT' or 'OpenAI' is fine."
+                "exa-answer no longer runs and has only older checks: listing it separately, or leaving it out, is "
+                "fine. Calling openai-web-search 'ChatGPT' or 'OpenAI' is fine."
             ),
         }
     }

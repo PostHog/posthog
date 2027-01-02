@@ -9,10 +9,11 @@ from requests import Request, Response
 
 from products.warehouse_sources.sources.omni.settings import (
     DEFAULT_PAGE_SIZE,
+    EMAIL_ONLY_USERS_PAGE_SIZE,
     FANOUT_ENDPOINTS,
+    ORG_KEY_ENDPOINTS,
     PARTITION_KEYS,
     PRIMARY_KEYS,
-    SCIM_ENDPOINTS,
 )
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
@@ -41,7 +42,7 @@ HOST_NOT_ALLOWED_ERROR = "Omni host is not allowed"
 
 @dataclasses.dataclass(frozen=True)
 class OmniResumeConfig:
-    # Documents/Folders/Schedules resume via an opaque `nextCursor`; the SCIM Users/UserGroups
+    # Documents/Folders/Schedules resume via an opaque `nextCursor`; the SCIM Users/UserGroups/EmbedUsers
     # endpoints resume via a numeric `startIndex`; fan-out endpoints resume via the framework's
     # per-parent state. Only one is ever populated for a given endpoint.
     cursor: Optional[str] = None
@@ -430,6 +431,64 @@ def get_resource(
             "table_format": "delta",
         }
 
+    if name == "DocumentFavorites":
+        endpoint = {
+            "path": "/v1/documents/{documentId}/favorites",
+            "params": {"sortDirection": "asc"},
+            "paginator": OmniPageInfoPaginator(),
+            "data_selector": "records",
+        }
+        return {
+            "name": name,
+            "table_name": "document_favorites",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+
+    if name == "DocumentDrafts":
+        # The response is a bare array of the document's drafts, at most one per branch.
+        endpoint = {
+            "path": "/v1/documents/{documentId}/drafts",
+            "paginator": SinglePagePaginator(),
+        }
+        return {
+            "name": name,
+            "table_name": "document_drafts",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+
+    if name == "EmbedUsers":
+        endpoint = {
+            "path": "/scim/v2/embed/users",
+            "paginator": OmniScimPaginator(),
+            "data_selector": "Resources",
+        }
+        return {
+            "name": name,
+            "table_name": "embed_users",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+
+    if name == "EmailOnlyUsers":
+        endpoint = {
+            "path": "/v1/users/email-only",
+            "params": {"sortDirection": "asc"},
+            "paginator": OmniPageInfoPaginator(page_size=EMAIL_ONLY_USERS_PAGE_SIZE),
+            "data_selector": "records",
+        }
+        return {
+            "name": name,
+            "table_name": "email_only_users",
+            "write_disposition": "replace",
+            "endpoint": endpoint,
+            "table_format": "delta",
+        }
+
     raise ValueError(f"Unknown Omni endpoint: {name}")
 
 
@@ -546,7 +605,7 @@ def validate_credentials(
 
 def get_key_scope(host: str, api_key: str) -> Optional[str]:
     """Return the caller's API key scope (``"organization"`` or ``"user"``) via ``/v1/whoami``, or
-    ``None`` if it can't be determined (used to warn that SCIM endpoints need an Organization key,
+    ``None`` if it can't be determined (used to warn that some endpoints need an Organization key,
     since Personal Access Tokens are documented as unsupported for them)."""
     try:
         base_api_url = _base_api_url(host)
@@ -566,14 +625,14 @@ def get_key_scope(host: str, api_key: str) -> Optional[str]:
 
 def get_endpoint_permissions(host: str, api_key: str, endpoints: list[str]) -> dict[str, str | None]:
     result: dict[str, str | None] = dict.fromkeys(endpoints)
-    scim_requested = [name for name in endpoints if name in SCIM_ENDPOINTS]
-    if not scim_requested:
+    org_key_requested = [name for name in endpoints if name in ORG_KEY_ENDPOINTS]
+    if not org_key_requested:
         return result
 
     key_scope = get_key_scope(host, api_key)
     if key_scope == "user":
-        reason = "Requires an Organization API key — Personal Access Tokens can't access SCIM user/group endpoints."
-        for name in scim_requested:
+        reason = "Requires an Organization API key. Personal Access Tokens can't read this table."
+        for name in org_key_requested:
             result[name] = reason
     return result
 

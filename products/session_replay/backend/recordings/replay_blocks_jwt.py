@@ -6,9 +6,10 @@ from django.conf import settings
 
 import posthoganalytics
 
-from posthog.dataclasses import frozen
 from posthog.jwt import PosthogJwtAudience
 from posthog.scoped_service_jwt import ScopedServiceJwtPurpose
+
+from products.session_replay.backend.facade.contracts import ReplayBlocksToken
 
 # recording-api refuses a token older than 2 hours. One hour leaves room for clock skew, and the player gets a new
 # token each time it lists sources.
@@ -46,12 +47,6 @@ def is_direct_blocks_enabled(team_id: int) -> bool:
 
 # recording-api gives the browser tier a budget per viewer and the API tiers one budget per team.
 ReplayBlocksTier = Literal["browser", "free", "paid", "enterprise"]
-
-
-@frozen
-class ReplayBlocksToken:
-    token: str
-    expires_at: datetime
 
 
 def mint_replay_blocks_token(

@@ -67,6 +67,7 @@
         "markdownlint-cli2": "^0.18.1",
         "oxfmt": "catalog:",
         "oxlint": "^1.78.0",
+        "oxlint-plugin-react-doctor": "0.9.23",
         "playwright": "1.60.0",
         "postcss": "^8.5.15",
         "postcss-preset-env": "^10.1.4",
@@ -97,6 +98,7 @@
             "bin/hogli format:js"
         ],
         "{playwright,frontend,products,common,ee,services,docs,hog}/**/*.{js,jsx,mjs,mts,ts,tsx}": "bin/hogli format:js",
+        "{frontend/src,products/*/frontend}/**/*.{ts,tsx}": "pnpm exec oxlint -c .oxlintrc.react-doctor.json --no-error-on-unmatched-pattern",
         "products/desktop/**/*.{js,mjs,ts,tsx,json,jsonc,css}": "pnpm --dir products/desktop exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true",
         "products/mobile/**/*.{js,mjs,ts,tsx,json,jsonc}": "sh -c 'cd products/mobile && pnpm exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true \"$@\"' _",
         "packages/agent/**/*.{js,mjs,mts,ts,tsx,json,jsonc}": "pnpm --dir packages/agent exec biome check --write --no-errors-on-unmatched --files-ignore-unknown=true",

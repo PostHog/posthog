@@ -94,6 +94,19 @@ describe('Generated llma-prompt-* tools', () => {
         })
     })
 
+    it('passes limit and offset to the API so agents can read past the first page', async () => {
+        const { context, requestMock } = createContext({ count: 150, next: null, previous: null, results: [] })
+        const tool = getToolByName(GENERATED_TOOLS, 'llma-prompt-list')
+
+        await tool.handler(context, { limit: 100, offset: 100 })
+
+        expect(requestMock).toHaveBeenCalledWith({
+            method: 'GET',
+            path: '/api/projects/17/llm_prompts/',
+            query: { content: 'none', limit: 100, offset: 100 },
+        })
+    })
+
     it('wires prompt-get to GET /name/{prompt_name}/ with version query', async () => {
         const response = { id: '2f53a52a-06f5-4025-9ea7-f763f74f17f5', name: 'checkout_prompt', version: 2 }
         const { context, requestMock } = createContext(response)

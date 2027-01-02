@@ -4,8 +4,7 @@ use common::TestContext;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use personhog_replica::storage::postgres::ConsistencyLevel;
 use personhog_replica::storage::types::{
-    DistinctIdWrite, DistinctIdWriteAction, DistinctIdWriteOutcome, RaiseOutcome, RestoreOutcome,
-    RestoredPerson,
+    DistinctIdWrite, DistinctIdWriteAction, DistinctIdWriteOutcome, RestoreOutcome, RestoredPerson,
 };
 use personhog_replica::storage::{
     GroupKey, PersonVersionFloorResult, StorageError, TimeoutKind, TombstoneTarget,
@@ -571,40 +570,6 @@ async fn test_delete_cohort_members_by_person_ids_with_repeats_across_chunks(
     ctx.cleanup().await.ok();
 }
 
-#[tokio::test]
-async fn test_delete_persons_clears_cohort_memberships() {
-    // posthog_cohortpeople has no FK to posthog_person (no DB cascade), so the
-    // per-person DeletePersons path must clear memberships itself.
-    let ctx = TestContext::new().await;
-    let cohort_id: i64 = 8800;
-    let person = ctx
-        .insert_person("cohort_delete@example.com", None)
-        .await
-        .expect("insert person");
-    ctx.add_person_to_cohort(person.id, cohort_id)
-        .await
-        .expect("add person to cohort");
-    assert_eq!(
-        cohort_row_count(&ctx.pool, cohort_id, &[person.id]).await,
-        1
-    );
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .expect("delete persons")
-        .deleted;
-
-    assert_eq!(deleted, 1);
-    assert_eq!(
-        cohort_row_count(&ctx.pool, cohort_id, &[person.id]).await,
-        0
-    );
-
-    ctx.cleanup().await.ok();
-}
-
 async fn tombstone_state(
     pool: &sqlx::PgPool,
     team_id: i64,
@@ -627,101 +592,6 @@ async fn tombstone_state(
     .await
     .unwrap();
     (is_deleted, version, properties, distinct_ids)
-}
-
-async fn hash_key_override_count(pool: &sqlx::PgPool, team_id: i64, person_id: i64) -> i64 {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM posthog_featureflaghashkeyoverride WHERE team_id = $1 AND person_id = $2",
-    )
-    .bind(team_id)
-    .bind(person_id)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_keeps_the_rows() {
-    let ctx = TestContext::new().await;
-    let cohort_id: i64 = 8802;
-    let person = ctx
-        .insert_person(
-            "tombstone_a@example.com",
-            Some(serde_json::json!({"email": "tombstone_a@example.com"})),
-        )
-        .await
-        .unwrap();
-    ctx.add_distinct_id_to_person(person.id, "tombstone_b")
-        .await
-        .unwrap();
-    ctx.add_person_to_cohort(person.id, cohort_id)
-        .await
-        .unwrap();
-    ctx.insert_hash_key_override(person.id, "flag", "hash")
-        .await
-        .unwrap();
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .expect("delete persons")
-        .deleted;
-    assert_eq!(deleted, 1);
-
-    // The rows survive as tombstones: the counter continued from 0 to 1 on
-    // every row and the properties are gone.
-    let (is_deleted, version, properties, distinct_ids) =
-        tombstone_state(&ctx.pool, ctx.team_id, person.id).await;
-    assert!(is_deleted);
-    assert_eq!(version, 1);
-    assert_eq!(properties, serde_json::json!({}));
-    assert_eq!(distinct_ids, vec![(true, 1), (true, 1)]);
-    assert_eq!(
-        cohort_row_count(&ctx.pool, cohort_id, &[person.id]).await,
-        0
-    );
-    assert_eq!(
-        hash_key_override_count(&ctx.pool, ctx.team_id, person.id).await,
-        0
-    );
-
-    // Reads treat a tombstone as absent.
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, person.id)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "tombstone_b")
-        .await
-        .unwrap()
-        .is_none());
-
-    // Deleting again is a no-op: no second version bump.
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .unwrap()
-        .deleted;
-    assert_eq!(deleted, 0);
-    let (_, version, _, _) = tombstone_state(&ctx.pool, ctx.team_id, person.id).await;
-    assert_eq!(version, 1);
-
-    assert_eq!(lifecycle_op_count(&ctx.pool, ctx.team_id).await, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-async fn lifecycle_op_count(pool: &sqlx::PgPool, team_id: i64) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM lifecycle_op WHERE team_id = $1")
-        .bind(team_id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 async fn claim_merge_mark(
@@ -754,361 +624,11 @@ async fn claim_merge_mark(
 }
 
 #[tokio::test]
-async fn test_delete_persons_tombstone_mode_waits_for_an_inflight_attach_and_tombstones_it() {
-    let ctx = TestContext::new().await;
-    let person = ctx.insert_person("attach_race_a", None).await.unwrap();
-
-    let mut attach = ctx.pool.begin().await.unwrap();
-    let attach_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *attach)
-        .await
-        .unwrap();
-    let op_id = claim_merge_mark(&mut attach, ctx.team_id, &person).await;
-    sqlx::query(
-        "INSERT INTO posthog_persondistinctid (distinct_id, person_id, team_id, version) VALUES ('attach_race_b', $1, $2, 1)",
-    )
-    .bind(person.id)
-    .bind(ctx.team_id)
-    .execute(&mut *attach)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM lifecycle_op WHERE op_id = $1")
-        .bind(op_id)
-        .execute(&mut *attach)
-        .await
-        .unwrap();
-
-    let storage = ctx.storage.clone();
-    let team_id = ctx.team_id;
-    let uuid = person.uuid;
-    let delete = tokio::spawn(async move { storage.delete_persons(team_id, &[uuid]).await });
-
-    // Commit the attach only once the delete waits on the mark, so the delete cannot finish first.
-    wait_for_a_mark_claim_blocked_by(&ctx.pool, attach_pid).await;
-    attach.commit().await.unwrap();
-
-    let outcome = delete.await.unwrap().expect("delete persons");
-    assert_eq!(outcome.deleted, 1);
-    let (is_deleted, _, _, distinct_ids) = tombstone_state(&ctx.pool, ctx.team_id, person.id).await;
-    assert!(is_deleted);
-    assert_eq!(distinct_ids, vec![(true, 1), (true, 2)]);
-    assert_eq!(lifecycle_op_count(&ctx.pool, ctx.team_id).await, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-async fn wait_for_a_mark_claim_blocked_by(pool: &sqlx::PgPool, holder_pid: i32) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_stat_activity
-             WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
-               AND query LIKE '%INSERT INTO lifecycle_op_person%'",
-        )
-        .bind(holder_pid)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-        if waiting > 0 {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the delete never waited on the held mark"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_leaves_a_person_created_after_the_claim_live() {
-    let ctx = TestContext::new().await;
-    let held = ctx.insert_person("recreate_held", None).await.unwrap();
-    let recreated_uuid = Uuid::now_v7();
-
-    let mut holder = ctx.pool.begin().await.unwrap();
-    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *holder)
-        .await
-        .unwrap();
-    let op_id = claim_merge_mark(&mut holder, ctx.team_id, &held).await;
-    sqlx::query("DELETE FROM lifecycle_op WHERE op_id = $1")
-        .bind(op_id)
-        .execute(&mut *holder)
-        .await
-        .unwrap();
-
-    let storage = ctx.storage.clone();
-    let team_id = ctx.team_id;
-    let uuids = [held.uuid, recreated_uuid];
-    let delete = tokio::spawn(async move { storage.delete_persons(team_id, &uuids).await });
-
-    // Create the second person only after the delete's claim read missed it.
-    wait_for_a_mark_claim_blocked_by(&ctx.pool, holder_pid).await;
-    let recreated = ctx
-        .insert_person_with_uuid("recreate_new", None, recreated_uuid)
-        .await
-        .unwrap();
-    holder.commit().await.unwrap();
-
-    let outcome = delete.await.unwrap().expect("delete persons");
-    assert_eq!(outcome.deleted, 1);
-    let tombstoned: Vec<Uuid> = outcome.tombstones.unwrap().iter().map(|t| t.uuid).collect();
-    assert_eq!(tombstoned, vec![held.uuid]);
-    let (is_deleted, version, _, distinct_ids) =
-        tombstone_state(&ctx.pool, ctx.team_id, recreated.id).await;
-    assert!(!is_deleted);
-    assert_eq!(version, 0);
-    assert_eq!(distinct_ids, vec![(false, 0)]);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_fails_when_a_lifecycle_op_holds_the_person() {
-    let ctx = TestContext::new().await;
-    let held = ctx.insert_person("held_by_op", None).await.unwrap();
-    let free = ctx.insert_person("not_held", None).await.unwrap();
-    let mut conn = ctx.pool.acquire().await.unwrap();
-    claim_merge_mark(&mut conn, ctx.team_id, &held).await;
-    drop(conn);
-
-    let result = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[held.uuid, free.uuid])
-        .await;
-
-    assert!(
-        matches!(
-            result,
-            Err(personhog_replica::storage::StorageError::FailedPrecondition(_))
-        ),
-        "expected FailedPrecondition, got {result:?}"
-    );
-    for person in [&held, &free] {
-        let (is_deleted, version, _, _) = tombstone_state(&ctx.pool, ctx.team_id, person.id).await;
-        assert!(!is_deleted);
-        assert_eq!(version, 0);
-    }
-    assert_eq!(lifecycle_op_count(&ctx.pool, ctx.team_id).await, 1);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_reports_the_versions() {
-    let ctx = TestContext::new().await;
-    let person = ctx.insert_person("versions_a", None).await.unwrap();
-    ctx.add_distinct_id_to_person(person.id, "versions_b")
-        .await
-        .unwrap();
-
-    let outcome = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .unwrap();
-
-    assert_eq!(outcome.deleted, 1);
-    // The versions the caller publishes to ClickHouse: exactly what the rows now hold.
-    assert_eq!(
-        outcome.tombstones,
-        Some(vec![TombstonedPerson {
-            uuid: person.uuid,
-            version: 1,
-            distinct_ids: vec![
-                TombstonedDistinctId {
-                    distinct_id: "versions_a".to_string(),
-                    version: 1,
-                },
-                TombstonedDistinctId {
-                    distinct_id: "versions_b".to_string(),
-                    version: 1,
-                },
-            ],
-        }])
-    );
-    let (is_deleted, version, _, _) = tombstone_state(&ctx.pool, ctx.team_id, person.id).await;
-    assert!(is_deleted);
-    assert_eq!(version, 1);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_reports_versions_again_on_retry() {
-    let ctx = TestContext::new().await;
-    let person = ctx.insert_person("retry_versions", None).await.unwrap();
-    let live = ctx.insert_person("retry_live", None).await.unwrap();
-
-    let first = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .unwrap();
-    // A caller that lost the first response must get the same versions back, or
-    // its ClickHouse tombstones never get published. A live person in the same
-    // request is tombstoned and counted; the earlier one is reported, not counted.
-    let retry = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[person.uuid, live.uuid])
-        .await
-        .unwrap();
-
-    assert_eq!(first.deleted, 1);
-    assert_eq!(retry.deleted, 1);
-    let mut expected = first.tombstones.clone().unwrap();
-    expected.push(TombstonedPerson {
-        uuid: live.uuid,
-        version: 1,
-        distinct_ids: vec![TombstonedDistinctId {
-            distinct_id: "retry_live".to_string(),
-            version: 1,
-        }],
-    });
-    expected.sort_by(|a, b| a.uuid.cmp(&b.uuid));
-    assert_eq!(retry.tombstones, Some(expected));
-
-    let mut queued: Vec<(uuid::Uuid, i64)> = sqlx::query_as(
-        "SELECT person_uuid, person_version FROM person_tombstone_publish_queue WHERE team_id = $1",
-    )
-    .bind(ctx.team_id as i32)
-    .fetch_all(&ctx.pool)
-    .await
-    .unwrap();
-    queued.sort();
-    let mut expected_queue = vec![(person.uuid, 1), (live.uuid, 1)];
-    expected_queue.sort();
-    assert_eq!(queued, expected_queue);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_tombstone_mode_requeues_a_revived_person() {
-    let ctx = TestContext::new().await;
-    let person = ctx.insert_person("requeue", None).await.unwrap();
-    ctx.storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .unwrap();
-    sqlx::query(
-        "UPDATE person_tombstone_publish_queue SET attempts = 12, last_error = 'x', given_up_at = now() WHERE team_id = $1",
-    )
-    .bind(ctx.team_id as i32)
-    .execute(&ctx.pool)
-    .await
-    .unwrap();
-    for table in ["posthog_person", "posthog_persondistinctid"] {
-        let key = if table == "posthog_person" {
-            "id"
-        } else {
-            "person_id"
-        };
-        sqlx::query(&format!(
-            "UPDATE {table} SET is_deleted = false, version = version + 1 WHERE team_id = $1 AND {key} = $2"
-        ))
-        .bind(ctx.team_id as i32)
-        .bind(person.id)
-        .execute(&ctx.pool)
-        .await
-        .unwrap();
-    }
-
-    ctx.storage
-        .delete_persons(ctx.team_id, &[person.uuid])
-        .await
-        .unwrap();
-
-    let row: (i64, i32, Option<String>, bool) = sqlx::query_as(
-        "SELECT person_version, attempts, last_error, given_up_at IS NULL FROM person_tombstone_publish_queue WHERE team_id = $1",
-    )
-    .bind(ctx.team_id as i32)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
-    assert_eq!(row, (3, 0, None, true));
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_ack_person_tombstones_clears_only_rows_at_or_below_the_acked_version() {
-    let ctx = TestContext::new().await;
-    let acked = ctx.insert_person("ack_delivered", None).await.unwrap();
-    let stale = ctx.insert_person("ack_stale", None).await.unwrap();
-    ctx.storage
-        .delete_persons(ctx.team_id, &[acked.uuid, stale.uuid])
-        .await
-        .unwrap();
-
-    let cleared = ctx
-        .storage
-        .ack_person_tombstones(ctx.team_id, &[(acked.uuid, 1), (stale.uuid, 0)])
-        .await
-        .unwrap();
-
-    assert_eq!(cleared, 1);
-    let remaining: Vec<(uuid::Uuid,)> =
-        sqlx::query_as("SELECT person_uuid FROM person_tombstone_publish_queue WHERE team_id = $1")
-            .bind(ctx.team_id as i32)
-            .fetch_all(&ctx.pool)
-            .await
-            .unwrap();
-    assert_eq!(remaining, vec![(stale.uuid,)]);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_list_person_tombstone_queue_pages_in_key_order() {
-    let ctx = TestContext::new().await;
-    let mut uuids = Vec::new();
-    for name in ["list_a", "list_b", "list_c"] {
-        uuids.push(ctx.insert_person(name, None).await.unwrap().uuid);
-    }
-    ctx.storage
-        .delete_persons(ctx.team_id, &uuids)
-        .await
-        .unwrap();
-    uuids.sort();
-
-    let first = ctx
-        .storage
-        .list_person_tombstone_queue((0, uuid::Uuid::nil()), Some(ctx.team_id), 2)
-        .await
-        .unwrap();
-    let last = first.last().unwrap();
-    let rest = ctx
-        .storage
-        .list_person_tombstone_queue((last.team_id, last.person_uuid), Some(ctx.team_id), 2)
-        .await
-        .unwrap();
-
-    let listed: Vec<(uuid::Uuid, i64)> = first
-        .iter()
-        .chain(rest.iter())
-        .map(|entry| (entry.person_uuid, entry.person_version))
-        .collect();
-    assert_eq!(
-        listed,
-        uuids.iter().map(|uuid| (*uuid, 1)).collect::<Vec<_>>()
-    );
-    assert_eq!(first.len(), 2);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
 async fn test_get_person_tombstones_reports_only_tombstoned_persons() {
     let ctx = TestContext::new().await;
     let tombstoned = ctx.insert_person("get_tombstoned", None).await.unwrap();
     let live = ctx.insert_person("get_live", None).await.unwrap();
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[tombstoned.uuid])
-        .await
-        .unwrap();
+    ctx.tombstone_person(tombstoned.id, None).await.unwrap();
 
     let tombstones = ctx
         .storage
@@ -1119,7 +639,17 @@ async fn test_get_person_tombstones_reports_only_tombstoned_persons() {
         .await
         .unwrap();
 
-    assert_eq!(Some(tombstones), deleted.tombstones);
+    assert_eq!(
+        tombstones,
+        vec![TombstonedPerson {
+            uuid: tombstoned.uuid,
+            version: 1,
+            distinct_ids: vec![TombstonedDistinctId {
+                distinct_id: "get_tombstoned".to_string(),
+                version: 1,
+            }],
+        }]
+    );
     let (is_deleted, _, _, _) = tombstone_state(&ctx.pool, ctx.team_id, live.id).await;
     assert!(!is_deleted);
 
@@ -1131,12 +661,7 @@ async fn test_delete_persons_batch_for_team_removes_tombstoned_rows() {
     let ctx = TestContext::new().await;
     let live = ctx.insert_person("batch_live", None).await.unwrap();
     let tombstoned = ctx.insert_person("batch_tombstoned", None).await.unwrap();
-    ctx.storage
-        .delete_persons(ctx.team_id, &[tombstoned.uuid])
-        .await
-        .unwrap();
-    let (is_deleted, _, _, _) = tombstone_state(&ctx.pool, ctx.team_id, tombstoned.id).await;
-    assert!(is_deleted);
+    ctx.tombstone_person(tombstoned.id, None).await.unwrap();
 
     // Team teardown removes every row, tombstoned or not, and terminates.
     let mut counts = Vec::new();
@@ -1149,14 +674,6 @@ async fn test_delete_persons_batch_for_team_removes_tombstoned_rows() {
         );
     }
     assert_eq!(counts, vec![2, 0]);
-    let queued: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM person_tombstone_publish_queue WHERE team_id = $1",
-    )
-    .bind(ctx.team_id as i32)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
-    assert_eq!(queued, 0);
 
     for person in [&live, &tombstoned] {
         let remaining: i64 = sqlx::query_scalar(
@@ -1179,6 +696,271 @@ async fn test_delete_persons_batch_for_team_removes_tombstoned_rows() {
         assert_eq!(mappings, 0);
     }
 
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
+async fn test_delete_persons_batch_for_team() {
+    let ctx = TestContext::new().await;
+
+    let p1 = ctx.insert_person("batch_del_1", None).await.unwrap();
+    let p2 = ctx.insert_person("batch_del_2", None).await.unwrap();
+    let p3 = ctx.insert_person("batch_del_3", None).await.unwrap();
+
+    // Delete batch_size=2 — should delete 2 of the 3 persons
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 2)
+        .await
+        .expect("Failed to delete persons batch");
+
+    assert_eq!(deleted, 2);
+
+    // Second call — should delete the remaining 1
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 2)
+        .await
+        .expect("Failed to delete persons batch");
+
+    assert_eq!(deleted, 1);
+
+    // Third call — nothing left
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 2)
+        .await
+        .expect("Failed to delete persons batch");
+
+    assert_eq!(deleted, 0);
+
+    // Verify all persons are gone
+    assert!(ctx
+        .storage
+        .get_person_by_id(ctx.team_id, p1.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ctx
+        .storage
+        .get_person_by_id(ctx.team_id, p2.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ctx
+        .storage
+        .get_person_by_id(ctx.team_id, p3.id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Verify distinct IDs are gone too
+    assert!(ctx
+        .storage
+        .get_person_by_distinct_id(ctx.team_id, "batch_del_1")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ctx
+        .storage
+        .get_person_by_distinct_id(ctx.team_id, "batch_del_2")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(ctx
+        .storage
+        .get_person_by_distinct_id(ctx.team_id, "batch_del_3")
+        .await
+        .unwrap()
+        .is_none());
+
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
+async fn test_delete_persons_batch_for_team_empty() {
+    let ctx = TestContext::new().await;
+
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 1000)
+        .await
+        .expect("Failed to delete persons batch");
+
+    assert_eq!(deleted, 0);
+
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
+async fn test_delete_persons_batch_for_team_large_batch() {
+    let ctx = TestContext::new().await;
+
+    // Create 150 persons. batch_size=100 selects 100, chunk_size=50 means
+    // two parallel chunks per call — exercises the parallel delete path.
+    for i in 0..150 {
+        let p = ctx
+            .insert_person(&format!("batch_team_del_{i}"), None)
+            .await
+            .unwrap();
+        if i % 10 == 0 {
+            for j in 0..5 {
+                ctx.add_distinct_id_to_person(p.id, &format!("batch_team_del_{i}_extra_{j}"))
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    // First call: selects and deletes 100 of 150
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 100)
+        .await
+        .expect("Failed to delete persons batch");
+    assert_eq!(deleted, 100);
+
+    // Second call: deletes the remaining 50
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 100)
+        .await
+        .expect("Failed to delete persons batch");
+    assert_eq!(deleted, 50);
+
+    // Third call: nothing left
+    let remaining = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 100)
+        .await
+        .expect("Failed to delete persons batch");
+    assert_eq!(remaining, 0);
+
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
+async fn test_delete_persons_batch_for_team_cross_team_isolation() {
+    let ctx = TestContext::new().await;
+
+    let _p1 = ctx.insert_person("team_a_person", None).await.unwrap();
+
+    // Insert a person in a different team directly via SQL
+    let other_team_id = ctx.team_id + 1;
+    let other_person_id: i64 = rand::thread_rng().gen_range(1_000_000..100_000_000);
+    sqlx::query(
+        r#"INSERT INTO posthog_person
+        (id, uuid, team_id, properties, created_at, version, is_identified, is_user_id)
+        VALUES ($1, $2, $3, '{}', NOW(), 0, false, NULL)
+        ON CONFLICT DO NOTHING"#,
+    )
+    .bind(other_person_id)
+    .bind(uuid::Uuid::now_v7())
+    .bind(other_team_id)
+    .execute(&ctx.pool)
+    .await
+    .unwrap();
+
+    // Delete only ctx.team_id persons
+    let deleted = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 1000)
+        .await
+        .expect("Failed to delete persons batch");
+
+    assert_eq!(deleted, 1);
+
+    // Other team's person should still exist
+    let other_person = ctx
+        .storage
+        .get_person_by_id(other_team_id, other_person_id)
+        .await
+        .unwrap();
+    assert!(other_person.is_some());
+
+    // Cleanup both teams
+    sqlx::query("DELETE FROM posthog_person WHERE team_id = $1")
+        .bind(other_team_id)
+        .execute(&ctx.pool)
+        .await
+        .ok();
+    ctx.cleanup().await.ok();
+}
+
+#[tokio::test]
+async fn test_delete_persons_batch_for_team_rolls_back_on_partial_failure() {
+    let ctx = TestContext::new().await;
+
+    let p1 = ctx.insert_person("rollback_user_1", None).await.unwrap();
+    let p2 = ctx.insert_person("rollback_user_2", None).await.unwrap();
+
+    // Create a table with a RESTRICT FK to posthog_person. When
+    // delete_persons_batch_for_team reaches step 3 (DELETE FROM posthog_person),
+    // this FK will cause the delete to fail — after step 2 already deleted the
+    // distinct_ids within the same transaction.
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS _test_person_fk_block (
+            id SERIAL PRIMARY KEY,
+            team_id INTEGER NOT NULL,
+            person_id BIGINT NOT NULL,
+            FOREIGN KEY (team_id, person_id)
+                REFERENCES posthog_person(team_id, id) ON DELETE RESTRICT
+        )",
+    )
+    .execute(&ctx.pool)
+    .await
+    .expect("Failed to create blocking FK table");
+
+    // Block deletion of p1 — both p1 and p2 are selected in the same batch,
+    // so the entire transaction should fail and roll back
+    sqlx::query("INSERT INTO _test_person_fk_block (team_id, person_id) VALUES ($1, $2)")
+        .bind(ctx.team_id as i32)
+        .bind(p1.id)
+        .execute(&ctx.pool)
+        .await
+        .expect("Failed to insert blocking reference");
+
+    let result = ctx
+        .storage
+        .delete_persons_batch_for_team(ctx.team_id, 100)
+        .await;
+
+    assert!(result.is_err());
+
+    // Both persons should still exist — transaction rolled back
+    assert!(ctx
+        .storage
+        .get_person_by_id(ctx.team_id, p1.id)
+        .await
+        .unwrap()
+        .is_some());
+    assert!(ctx
+        .storage
+        .get_person_by_id(ctx.team_id, p2.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // Distinct IDs should also still exist — proves the step 2 deletes were rolled back
+    assert!(ctx
+        .storage
+        .get_person_by_distinct_id(ctx.team_id, "rollback_user_1")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(ctx
+        .storage
+        .get_person_by_distinct_id(ctx.team_id, "rollback_user_2")
+        .await
+        .unwrap()
+        .is_some());
+
+    // Cleanup
+    sqlx::query("DELETE FROM _test_person_fk_block WHERE team_id = $1")
+        .bind(ctx.team_id as i32)
+        .execute(&ctx.pool)
+        .await
+        .ok();
     ctx.cleanup().await.ok();
 }
 
@@ -2030,543 +1812,9 @@ async fn test_delete_hash_key_overrides_by_teams_zero_batch_size() {
 // Delete persons batch for team tests
 // ============================================================
 
-#[tokio::test]
-async fn test_delete_persons_batch_for_team() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("batch_del_1", None).await.unwrap();
-    let p2 = ctx.insert_person("batch_del_2", None).await.unwrap();
-    let p3 = ctx.insert_person("batch_del_3", None).await.unwrap();
-
-    // Delete batch_size=2 — should delete 2 of the 3 persons
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 2)
-        .await
-        .expect("Failed to delete persons batch");
-
-    assert_eq!(deleted, 2);
-
-    // Second call — should delete the remaining 1
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 2)
-        .await
-        .expect("Failed to delete persons batch");
-
-    assert_eq!(deleted, 1);
-
-    // Third call — nothing left
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 2)
-        .await
-        .expect("Failed to delete persons batch");
-
-    assert_eq!(deleted, 0);
-
-    // Verify all persons are gone
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p1.id)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p2.id)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p3.id)
-        .await
-        .unwrap()
-        .is_none());
-
-    // Verify distinct IDs are gone too
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "batch_del_1")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "batch_del_2")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "batch_del_3")
-        .await
-        .unwrap()
-        .is_none());
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_batch_for_team_empty() {
-    let ctx = TestContext::new().await;
-
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 1000)
-        .await
-        .expect("Failed to delete persons batch");
-
-    assert_eq!(deleted, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_batch_for_team_cross_team_isolation() {
-    let ctx = TestContext::new().await;
-
-    let _p1 = ctx.insert_person("team_a_person", None).await.unwrap();
-
-    // Insert a person in a different team directly via SQL
-    let other_team_id = ctx.team_id + 1;
-    let other_person_id: i64 = rand::thread_rng().gen_range(1_000_000..100_000_000);
-    sqlx::query(
-        r#"INSERT INTO posthog_person
-        (id, uuid, team_id, properties, created_at, version, is_identified, is_user_id)
-        VALUES ($1, $2, $3, '{}', NOW(), 0, false, NULL)
-        ON CONFLICT DO NOTHING"#,
-    )
-    .bind(other_person_id)
-    .bind(uuid::Uuid::now_v7())
-    .bind(other_team_id)
-    .execute(&ctx.pool)
-    .await
-    .unwrap();
-
-    // Delete only ctx.team_id persons
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 1000)
-        .await
-        .expect("Failed to delete persons batch");
-
-    assert_eq!(deleted, 1);
-
-    // Other team's person should still exist
-    let other_person = ctx
-        .storage
-        .get_person_by_id(other_team_id, other_person_id)
-        .await
-        .unwrap();
-    assert!(other_person.is_some());
-
-    // Cleanup both teams
-    sqlx::query("DELETE FROM posthog_person WHERE team_id = $1")
-        .bind(other_team_id)
-        .execute(&ctx.pool)
-        .await
-        .ok();
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_batch_for_team_rolls_back_on_partial_failure() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("rollback_user_1", None).await.unwrap();
-    let p2 = ctx.insert_person("rollback_user_2", None).await.unwrap();
-
-    // Create a table with a RESTRICT FK to posthog_person. When
-    // delete_persons_batch_for_team reaches step 3 (DELETE FROM posthog_person),
-    // this FK will cause the delete to fail — after step 2 already deleted the
-    // distinct_ids within the same transaction.
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS _test_person_fk_block (
-            id SERIAL PRIMARY KEY,
-            team_id INTEGER NOT NULL,
-            person_id BIGINT NOT NULL,
-            FOREIGN KEY (team_id, person_id)
-                REFERENCES posthog_person(team_id, id) ON DELETE RESTRICT
-        )",
-    )
-    .execute(&ctx.pool)
-    .await
-    .expect("Failed to create blocking FK table");
-
-    // Block deletion of p1 — both p1 and p2 are selected in the same batch,
-    // so the entire transaction should fail and roll back
-    sqlx::query("INSERT INTO _test_person_fk_block (team_id, person_id) VALUES ($1, $2)")
-        .bind(ctx.team_id as i32)
-        .bind(p1.id)
-        .execute(&ctx.pool)
-        .await
-        .expect("Failed to insert blocking reference");
-
-    let result = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 100)
-        .await;
-
-    assert!(result.is_err());
-
-    // Both persons should still exist — transaction rolled back
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p1.id)
-        .await
-        .unwrap()
-        .is_some());
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p2.id)
-        .await
-        .unwrap()
-        .is_some());
-
-    // Distinct IDs should also still exist — proves the step 2 deletes were rolled back
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "rollback_user_1")
-        .await
-        .unwrap()
-        .is_some());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "rollback_user_2")
-        .await
-        .unwrap()
-        .is_some());
-
-    // Cleanup
-    sqlx::query("DELETE FROM _test_person_fk_block WHERE team_id = $1")
-        .bind(ctx.team_id as i32)
-        .execute(&ctx.pool)
-        .await
-        .ok();
-    ctx.cleanup().await.ok();
-}
-
 // ============================================================
 // Delete persons by UUID tests
 // ============================================================
-
-#[tokio::test]
-async fn test_delete_persons_small_batch() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("del_uuid_1", None).await.unwrap();
-    let p2 = ctx.insert_person("del_uuid_2", None).await.unwrap();
-    let p3 = ctx.insert_person("del_uuid_3", None).await.unwrap();
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[p1.uuid, p2.uuid])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-
-    assert_eq!(deleted, 2);
-
-    // p1 and p2 gone, p3 remains
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p1.id)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p2.id)
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_id(ctx.team_id, p3.id)
-        .await
-        .unwrap()
-        .is_some());
-
-    // Distinct IDs for deleted persons should also be gone
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "del_uuid_1")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "del_uuid_2")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "del_uuid_3")
-        .await
-        .unwrap()
-        .is_some());
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_empty_uuids() {
-    let ctx = TestContext::new().await;
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-    assert_eq!(deleted, 0);
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_nonexistent_uuids() {
-    let ctx = TestContext::new().await;
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[Uuid::now_v7(), Uuid::now_v7()])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-    assert_eq!(deleted, 0);
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_with_multiple_distinct_ids() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("multi_did_1", None).await.unwrap();
-    ctx.add_distinct_id_to_person(p1.id, "multi_did_1b")
-        .await
-        .unwrap();
-    ctx.add_distinct_id_to_person(p1.id, "multi_did_1c")
-        .await
-        .unwrap();
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[p1.uuid])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-
-    assert_eq!(deleted, 1);
-
-    // All three distinct IDs should be gone
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "multi_did_1")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "multi_did_1b")
-        .await
-        .unwrap()
-        .is_none());
-    assert!(ctx
-        .storage
-        .get_person_by_distinct_id(ctx.team_id, "multi_did_1c")
-        .await
-        .unwrap()
-        .is_none());
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_large_batch_tombstones_every_chunk() {
-    let ctx = TestContext::new().await;
-
-    // 150 persons with chunk_size=50 make 3 chunks in one transaction.
-    let mut uuids = Vec::new();
-    let mut persons_with_extra_ids = Vec::new();
-    for i in 0..150 {
-        let p = ctx
-            .insert_person(&format!("large_batch_del_{i}"), None)
-            .await
-            .unwrap();
-        // Give some persons extra distinct_ids to exercise bin-packing
-        if i % 10 == 0 {
-            for j in 0..5 {
-                ctx.add_distinct_id_to_person(p.id, &format!("large_batch_del_{i}_extra_{j}"))
-                    .await
-                    .unwrap();
-            }
-            persons_with_extra_ids.push(p.id);
-        }
-        uuids.push(p.uuid);
-    }
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &uuids)
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-
-    assert_eq!(deleted, 150);
-
-    // Verify all are gone
-    for i in 0..150 {
-        assert!(
-            ctx.storage
-                .get_person_by_distinct_id(ctx.team_id, &format!("large_batch_del_{i}"))
-                .await
-                .unwrap()
-                .is_none(),
-            "Person {i} should have been deleted"
-        );
-    }
-
-    for person_id in persons_with_extra_ids {
-        let (is_deleted, _, _, distinct_ids) =
-            tombstone_state(&ctx.pool, ctx.team_id, person_id).await;
-        assert!(is_deleted, "Person {person_id} should be tombstoned");
-        assert_eq!(distinct_ids.len(), 6);
-        assert!(
-            distinct_ids.iter().all(|(is_deleted, _)| *is_deleted),
-            "Every distinct id of person {person_id} should be tombstoned"
-        );
-    }
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_batch_for_team_large_batch() {
-    let ctx = TestContext::new().await;
-
-    // Create 150 persons. batch_size=100 selects 100, chunk_size=50 means
-    // two parallel chunks per call — exercises the parallel delete path.
-    for i in 0..150 {
-        let p = ctx
-            .insert_person(&format!("batch_team_del_{i}"), None)
-            .await
-            .unwrap();
-        if i % 10 == 0 {
-            for j in 0..5 {
-                ctx.add_distinct_id_to_person(p.id, &format!("batch_team_del_{i}_extra_{j}"))
-                    .await
-                    .unwrap();
-            }
-        }
-    }
-
-    // First call: selects and deletes 100 of 150
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 100)
-        .await
-        .expect("Failed to delete persons batch");
-    assert_eq!(deleted, 100);
-
-    // Second call: deletes the remaining 50
-    let deleted = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 100)
-        .await
-        .expect("Failed to delete persons batch");
-    assert_eq!(deleted, 50);
-
-    // Third call: nothing left
-    let remaining = ctx
-        .storage
-        .delete_persons_batch_for_team(ctx.team_id, 100)
-        .await
-        .expect("Failed to delete persons batch");
-    assert_eq!(remaining, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_idempotent() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("idem_1", None).await.unwrap();
-    let p2 = ctx.insert_person("idem_2", None).await.unwrap();
-
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[p1.uuid, p2.uuid])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-    assert_eq!(deleted, 2);
-
-    // Second call with the same UUIDs should be a no-op
-    let deleted_again = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[p1.uuid, p2.uuid])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-    assert_eq!(deleted_again, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
-async fn test_delete_persons_cross_team_isolation() {
-    let ctx = TestContext::new().await;
-
-    let p1 = ctx.insert_person("cross_team_1", None).await.unwrap();
-
-    // Create a person in a different team
-    let other_team_id = ctx.team_id + 1;
-    let other_person_id: i64 =
-        rand::Rng::gen_range(&mut rand::thread_rng(), 1_000_000..100_000_000);
-    let other_uuid = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO posthog_person \
-         (id, uuid, team_id, properties, created_at, version, is_identified, is_user_id) \
-         VALUES ($1, $2, $3, '{}', NOW(), 0, false, NULL) \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(other_person_id)
-    .bind(other_uuid)
-    .bind(other_team_id as i32)
-    .execute(&ctx.pool)
-    .await
-    .unwrap();
-
-    // Delete from ctx.team_id — should not touch the other team's person
-    let deleted = ctx
-        .storage
-        .delete_persons(ctx.team_id, &[p1.uuid, other_uuid])
-        .await
-        .expect("Failed to delete persons")
-        .deleted;
-    assert_eq!(deleted, 1);
-
-    // Other team's person should still exist
-    let still_exists = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM posthog_person WHERE team_id = $1 AND uuid = $2",
-    )
-    .bind(other_team_id as i32)
-    .bind(other_uuid)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
-    assert_eq!(still_exists, 1);
-
-    // Cleanup
-    sqlx::query("DELETE FROM posthog_person WHERE team_id = $1")
-        .bind(other_team_id as i32)
-        .execute(&ctx.pool)
-        .await
-        .ok();
-    ctx.cleanup().await.ok();
-}
 
 // ============================================================
 // Bulk read chunking tests — exercise the parallel path
@@ -4511,14 +3759,12 @@ async fn test_delete_tombstoned_persons_cross_team_isolation() {
 enum HeldRowWrite {
     DeleteTombstoned,
     EnsurePersonFloor,
-    RaisePersonFloor,
     WriteDistinctId,
 }
 
 #[rstest]
 #[case::delete_tombstoned(HeldRowWrite::DeleteTombstoned)]
 #[case::ensure_person_floor(HeldRowWrite::EnsurePersonFloor)]
-#[case::raise_person_floor(HeldRowWrite::RaisePersonFloor)]
 #[case::write_distinct_id(HeldRowWrite::WriteDistinctId)]
 #[tokio::test]
 async fn test_primary_writes_give_up_when_a_writer_holds_the_row(#[case] write: HeldRowWrite) {
@@ -4543,11 +3789,6 @@ async fn test_primary_writes_give_up_when_a_writer_holds_the_row(#[case] write: 
         HeldRowWrite::EnsurePersonFloor => ctx
             .storage
             .ensure_person_version_floors(ctx.team_id, &[(person.uuid, 5)])
-            .await
-            .map(|_| ()),
-        HeldRowWrite::RaisePersonFloor => ctx
-            .storage
-            .raise_person_version_floors(ctx.team_id, &[(person.uuid, 5)])
             .await
             .map(|_| ()),
         HeldRowWrite::WriteDistinctId => ctx
@@ -5083,65 +4324,6 @@ async fn test_get_distinct_ids_for_person_paginated() {
 }
 
 #[tokio::test]
-async fn test_raise_person_version_floors_raises_only_live_persons() {
-    let ctx = TestContext::new().await;
-    let low = ctx.insert_person("raise_low", None).await.unwrap();
-    let high = ctx.insert_person("raise_high", None).await.unwrap();
-    sqlx::query("UPDATE posthog_person SET version = 50 WHERE team_id = $1 AND id = $2")
-        .bind(ctx.team_id)
-        .bind(high.id)
-        .execute(&ctx.pool)
-        .await
-        .unwrap();
-    let tombstoned = ctx.insert_person("raise_tombstoned", None).await.unwrap();
-    ctx.tombstone_person(tombstoned.id, None).await.unwrap();
-    let missing = Uuid::new_v4();
-
-    let results = ctx
-        .storage
-        .raise_person_version_floors(
-            ctx.team_id,
-            &[
-                (low.uuid, 10),
-                (high.uuid, 10),
-                (tombstoned.uuid, 10),
-                (missing, 10),
-            ],
-        )
-        .await
-        .expect("raise");
-
-    let got: Vec<(Uuid, RaiseOutcome, i64)> = results
-        .iter()
-        .map(|r| (r.uuid, r.outcome, r.version))
-        .collect();
-    assert_eq!(
-        got,
-        vec![
-            (low.uuid, RaiseOutcome::Raised, 10),
-            (high.uuid, RaiseOutcome::AtOrAbove, 50),
-            (tombstoned.uuid, RaiseOutcome::NotLive, 1),
-            (missing, RaiseOutcome::Missing, 0),
-        ]
-    );
-    let (tomb_deleted, tomb_version, _, _) =
-        tombstone_state(&ctx.pool, ctx.team_id, tombstoned.id).await;
-    assert!(tomb_deleted);
-    assert_eq!(tomb_version, 1);
-    let raised = ctx
-        .storage
-        .get_person_by_uuid(ctx.team_id, low.uuid)
-        .await
-        .unwrap()
-        .expect("live");
-    assert_eq!(raised.version, Some(10));
-    // A mark left behind blocks every later lifecycle write to these persons.
-    assert_eq!(lifecycle_op_count(&ctx.pool, ctx.team_id).await, 0);
-
-    ctx.cleanup().await.ok();
-}
-
-#[tokio::test]
 async fn test_restore_persons_inserts_only_absent_uuids() {
     let ctx = TestContext::new().await;
     let live = ctx
@@ -5463,52 +4645,32 @@ async fn test_write_distinct_ids_applies_each_write_only_from_its_expected_state
     ctx.cleanup().await.ok();
 }
 
-#[rstest]
-#[case::write_distinct_ids(false)]
-#[case::raise_person_version_floors(true)]
 #[tokio::test]
-async fn test_repair_writes_fail_when_another_operation_holds_the_person(#[case] raise: bool) {
+async fn test_repair_writes_fail_when_another_operation_holds_the_person() {
     let ctx = TestContext::new().await;
     let person = ctx.insert_person("w_marked", None).await.unwrap();
     let mut conn = ctx.pool.acquire().await.unwrap();
     let op_id = claim_merge_mark(&mut conn, ctx.team_id, &person).await;
 
-    let result = if raise {
-        ctx.storage
-            .raise_person_version_floors(ctx.team_id, &[(person.uuid, 9)])
-            .await
-            .map(|_| ())
-    } else {
-        ctx.storage
-            .write_distinct_ids(
-                ctx.team_id,
-                &[DistinctIdWrite {
-                    distinct_id: "w_blocked".to_string(),
-                    action: DistinctIdWriteAction::Insert,
-                    person_uuid: person.uuid,
-                    min_version: 1,
-                    expected_version: None,
-                }],
-            )
-            .await
-            .map(|_| ())
-    };
-    let err = result.expect_err("a held mark fails the call");
+    let err = ctx
+        .storage
+        .write_distinct_ids(
+            ctx.team_id,
+            &[DistinctIdWrite {
+                distinct_id: "w_blocked".to_string(),
+                action: DistinctIdWriteAction::Insert,
+                person_uuid: person.uuid,
+                min_version: 1,
+                expected_version: None,
+            }],
+        )
+        .await
+        .expect_err("a held mark fails the call");
     assert!(
         err.to_string()
             .contains("claimed by another lifecycle operation"),
         "{err}"
     );
-    let version: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(version, 0)::bigint FROM posthog_person WHERE team_id = $1 AND id = $2",
-    )
-    .bind(ctx.team_id)
-    .bind(person.id)
-    .fetch_one(&ctx.pool)
-    .await
-    .unwrap();
-    assert_eq!(version, 0);
-
     let inserted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM posthog_persondistinctid WHERE team_id = $1 AND distinct_id = 'w_blocked'",
     )

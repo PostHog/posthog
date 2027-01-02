@@ -4,6 +4,19 @@
         "id": {
             "description": "A UUID string identifying this signal report.",
             "type": "string"
+        },
+        "relationships_limit": {
+            "default": 50,
+            "description": "How many links one page of `relationships` holds. Defaults to 50, at most 200.",
+            "maximum": 200,
+            "minimum": 1,
+            "type": "number"
+        },
+        "relationships_offset": {
+            "default": 0,
+            "description": "Where the page of `relationships` starts. Pass the previous page's `relationships.next_offset`.",
+            "minimum": 0,
+            "type": "number"
         }
     },
     "required": ["id"],

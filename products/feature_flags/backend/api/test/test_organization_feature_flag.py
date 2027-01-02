@@ -26,12 +26,14 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
 from products.approvals.backend.models import ChangeRequest
 from products.cohorts.backend.models.cohort import Cohort
 from products.cohorts.backend.models.util import sort_cohorts_topologically
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.early_access_features.backend.models import EarlyAccessFeature
 from products.experiments.backend.facade.testing import create_experiment
+from products.feature_flags.backend.api.feature_flag import calculate_filter_size_bytes
 from products.feature_flags.backend.api.organization_feature_flag import (
     DELETE_PERMISSION_ERROR,
     DELETE_UNEXPECTED_ERROR,
@@ -40,6 +42,11 @@ from products.feature_flags.backend.api.organization_feature_flag import (
     MAX_DELETE_FLAG_PROJECTS,
     TARGET_COPY_PERMISSION_ERROR,
     OrganizationFeatureFlagView,
+)
+from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
+    SALARY,
+    SALARY_CONDITION,
+    restrict_properties,
 )
 from products.feature_flags.backend.encrypted_flag_payloads import (
     REDACTED_PAYLOAD_VALUE,
@@ -1775,6 +1782,33 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
             self.assertIn("flag_dependency_warnings", success)
             self.assertIn(expected_warning_substring, success["flag_dependency_warnings"][0])
 
+    def test_copy_feature_flag_fails_when_remapped_dependency_runtime_mismatches(self):
+        source_parent = FeatureFlag.objects.create(
+            team=self.team_1, created_by=self.user, key="parent-flag", active=True, evaluation_runtime="all"
+        )
+        FeatureFlag.objects.create(
+            team=self.team_2, created_by=self.user, key="parent-flag", active=True, evaluation_runtime="client"
+        )
+        dependent_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="dependent-flag",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [{"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_parent)]}]
+            },
+        )
+
+        response = self._post_copy_flag(dependent_flag, [self.team_2.id])
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert response.json()["success"] == []
+        [failure] = response.json()["failed"]
+        assert failure["project_id"] == self.team_2.id
+        assert "dependency_runtime_mismatch" in failure["error_message"]
+        assert not FeatureFlag.objects.filter(team=self.team_2, key="dependent-flag").exists()
+
     def test_copy_feature_flag_drops_disabled_source_dependency_even_when_target_same_key_flag_is_active(self):
         source_parent = FeatureFlag.objects.create(
             team=self.team_1,
@@ -2282,6 +2316,71 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
         copied_a = FeatureFlag.objects.get(team=self.team_2, key="flag-a")
         copied_dependency_keys = [prop["key"] for prop in copied_a.filters["groups"][0]["properties"]]
         self.assertEqual(copied_dependency_keys, [str(target_b.id), str(copied_c.id)])
+
+    def test_dependency_requirements_refuse_a_dependency_the_copy_would_create_with_an_unusable_runtime(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="client-only-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="server-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.json()["can_copy_dependencies"])
+
+    def test_dependency_requirements_refuse_a_reused_target_whose_runtime_the_copy_cannot_use(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="all",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+        FeatureFlag.objects.create(
+            team=self.team_2,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        requirements = response.json()
+        self.assertFalse(requirements["can_copy_dependencies"])
+        self.assertEqual(requirements["reused_dependency_keys"], [])
+        self.assertIn("evaluates client-side only", requirements["warnings"][0])
 
     def test_copy_feature_flag_with_dependencies_ignores_restricted_transitive_dependency_under_reused_target(self):
         from products.access_control.backend.models.access_control import AccessControl
@@ -3957,6 +4056,63 @@ class TestOrganizationFeatureFlagCopySchedules(APIBaseTest):
                 team=self.team_2,
             ).exists()
         )
+
+    @parameterized.expand([("without_access", None, False), ("with_access", PropertyAccessLevel.READ, True)])
+    def test_copy_flag_schedule_with_a_restricted_property(self, _name, member, expect_copied):
+        restrict_properties(self, [SALARY], member=member, team=self.team_2)
+        ScheduledChange.objects.create(
+            record_id=str(self.feature_flag.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            payload=_add_release_condition_payload([SALARY_CONDITION]),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            team=self.team_1,
+            created_by=self.user,
+        )
+
+        response = self._post_copy_flag(copy_schedule=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["success"][0]
+        copied_flag = FeatureFlag.objects.get(key=self.feature_flag_key, team=self.team_2)
+        copied = ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists()
+        self.assertEqual(copied, expect_copied)
+        if not expect_copied:
+            self.assertIn("properties or cohorts you don't have access to", result["schedule_copy_warning"])
+
+    @parameterized.expand(
+        [
+            (
+                "missing_cohort",
+                [{"key": "id", "type": "cohort", "value": 999999}],
+                "uses a cohort that doesn't exist or has been deleted",
+            ),
+            (
+                "too_large",
+                [{"key": "email", "type": "person", "operator": "exact", "value": "x" * 2000}],
+                "would make the flag's release conditions too large",
+            ),
+        ]
+    )
+    def test_copy_flag_schedule_that_cannot_apply_warns_why(self, _name, properties, expected_warning):
+        ScheduledChange.objects.create(
+            record_id=str(self.feature_flag.id),
+            model_name=ScheduledChange.AllowedModels.FEATURE_FLAG,
+            payload=_add_release_condition_payload(properties),
+            scheduled_at=timezone.now() + timedelta(days=1),
+            team=self.team_1,
+            created_by=self.user,
+        )
+
+        with self.settings(
+            MAX_FEATURE_FLAG_FILTER_SIZE_BYTES=calculate_filter_size_bytes(self.feature_flag.filters) + 1000
+        ):
+            response = self._post_copy_flag(copy_schedule=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        result = response.json()["success"][0]
+        self.assertIn(expected_warning, result["schedule_copy_warning"])
+        copied_flag = FeatureFlag.objects.get(key=self.feature_flag_key, team=self.team_2)
+        self.assertFalse(ScheduledChange.objects.filter(record_id=str(copied_flag.id), team=self.team_2).exists())
 
     def test_copy_flag_schedule_unresolved_dependency_warning_skips_unsafe_schedule(self):
         ScheduledChange.objects.create(

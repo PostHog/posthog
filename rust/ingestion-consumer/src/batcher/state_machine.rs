@@ -31,9 +31,9 @@ use super::retry_policy::{RetryPolicy, RetryReason};
 use super::worker_assigner::{WorkerAssigner, WorkerInFlight};
 use super::RevokeId;
 use crate::order_sentinel::ack_mark;
-use crate::routing::Candidate;
 use crate::types::SerializedKafkaMessage;
-use crate::worker_registry::WorkerId;
+use common_worker_routing::routing::Candidate;
+use common_worker_routing::worker_registry::WorkerId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureCause {
@@ -903,7 +903,7 @@ mod tests {
     use crate::batcher::packer::PackTargets;
     use crate::batcher::test_support::{message, offsets};
     use crate::order_sentinel::{KeyOrderSentinel, KeyOrderViolation, SendKind};
-    use crate::routing::{Router, RoutingStrategy};
+    use common_worker_routing::routing::{Router, RoutingStrategy};
 
     const FAULT_DELAY: Duration = Duration::from_millis(200);
     const BUSY_DELAY: Duration = Duration::from_millis(20);

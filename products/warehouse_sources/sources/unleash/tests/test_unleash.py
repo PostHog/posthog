@@ -292,6 +292,46 @@ class TestFeatureFanout:
             }
         ]
 
+    def test_feature_lifecycle_stamps_each_stage_with_its_flag(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/admin/search/features":
+                return _features_page(request, self.FEATURES)
+            if request.path == "/api/admin/projects/web/features/checkout/lifecycle":
+                return ScriptedResponse(
+                    json=[
+                        {"stage": "initial", "enteredStageAt": "2026-01-02T08:00:00.000Z"},
+                        {"stage": "completed", "status": "kept", "enteredStageAt": "2026-02-03T09:00:00.000Z"},
+                    ]
+                )
+            if request.path == "/api/admin/projects/api/features/search/lifecycle":
+                return ScriptedResponse(json=[])
+            return ScriptedResponse(status=404, json={"message": "not found"})
+
+        result = _driver().run("feature_lifecycle", respond)
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/admin/search/features",
+            "/api/admin/projects/web/features/checkout/lifecycle",
+            "/api/admin/projects/web/features/gone/lifecycle",
+            "/api/admin/projects/api/features/search/lifecycle",
+        ]
+        assert result.rows == [
+            {
+                "stage": "initial",
+                "enteredStageAt": "2026-01-02T08:00:00.000Z",
+                "featureName": "checkout",
+                "project": "web",
+            },
+            {
+                "stage": "completed",
+                "status": "kept",
+                "enteredStageAt": "2026-02-03T09:00:00.000Z",
+                "featureName": "checkout",
+                "project": "web",
+            },
+        ]
+
     def test_fanout_checkpoint_tracks_the_parent_page_and_resumes_there(self) -> None:
         features = [{"name": f"flag-{i}", "project": "web"} for i in range(2 * PAGE_SIZE + 1)]
 
@@ -330,6 +370,55 @@ class TestFeatureFanout:
             "api/admin/projects/a%3Fb/features/x%2F..%2F..%2Fuser-admin",
         ]
         assert [(row["featureName"], row["project"]) for row in result.rows] == [("x/../../user-admin", "a?b")]
+
+
+class TestProjectAccess:
+    def test_splits_users_and_groups_into_rows_per_project(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/admin/projects":
+                return ScriptedResponse(
+                    json={"version": 1, "projects": [{"id": "web"}, {"id": "a b"}, {"id": "gone"}, {"id": ".."}]}
+                )
+            if request.path == "/api/admin/projects/web/access":
+                return ScriptedResponse(
+                    json={
+                        "users": [{"id": 7, "email": "ada@example.com", "roleId": 4, "roles": [4, 5]}],
+                        "groups": [{"id": 2, "name": "Platform", "roleId": 4, "users": [{"user": {"id": 9}}]}],
+                        "roles": [{"id": 4, "type": "project", "name": "Owner"}],
+                    }
+                )
+            if request.path == "/api/admin/projects/a%20b/access":
+                return ScriptedResponse(json={"users": [{"id": 7, "roleId": 5}], "groups": [], "roles": []})
+            return ScriptedResponse(status=404, json={"message": "not found"})
+
+        result = _driver().run("project_access", respond)
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/admin/projects",
+            "/api/admin/projects/web/access",
+            "/api/admin/projects/a%20b/access",
+            "/api/admin/projects/gone/access",
+        ]
+        assert result.rows == [
+            {
+                "id": 7,
+                "email": "ada@example.com",
+                "roleId": 4,
+                "roles": [4, 5],
+                "project": "web",
+                "principalType": "user",
+            },
+            {
+                "id": 2,
+                "name": "Platform",
+                "roleId": 4,
+                "users": [{"user": {"id": 9}}],
+                "project": "web",
+                "principalType": "group",
+            },
+            {"id": 7, "roleId": 5, "project": "a b", "principalType": "user"},
+        ]
 
 
 class TestErrorHandling:
@@ -479,17 +568,18 @@ class TestCheckEndpointPermissions:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == "/api/admin/search/features":
                 return ScriptedResponse(status=403, json={"message": "No access to flags."})
-            return ScriptedResponse(json={"events": [], "total": 0})
+            return ScriptedResponse(json={"events": [], "projects": [], "total": 0})
 
         with scripted_network(respond) as network:
             result = check_endpoint_permissions(
-                BASE_URL, TOKEN, ["feature_strategies", "feature_metrics", "events"], team_id=1
+                BASE_URL, TOKEN, ["feature_strategies", "feature_metrics", "events", "project_access"], team_id=1
             )
 
         assert result == {
             "feature_strategies": "No access to flags.",
             "feature_metrics": "No access to flags.",
             "events": None,
+            "project_access": None,
         }
         assert "{" not in "".join(request.path for request in network.requests_log)
 

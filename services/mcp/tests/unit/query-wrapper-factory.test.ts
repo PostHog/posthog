@@ -4,7 +4,10 @@ import { z } from 'zod'
 import { buildToolResultPayload } from '@/lib/build-tool-result'
 import { MCP_TOOL_OUTPUT_CHAR_BUDGET } from '@/lib/constants'
 import { PostHogValidationError } from '@/lib/errors'
+import { withCasingAliases } from '@/tools/casing-aliases'
+import { reshapesInputBeyondAliases } from '@/tools/cast-helpers'
 import { GENERATED_TOOLS as QUERY_WRAPPER_TOOLS } from '@/tools/generated/query-wrappers'
+import { GENERATED_TOOLS as SESSION_REPLAY_TOOLS } from '@/tools/generated/session_replay'
 import { GENERATED_TOOLS as WEB_ANALYTICS_TOOLS } from '@/tools/generated/web_analytics'
 import { createCombinedQueryWrapper, createQueryWrapper } from '@/tools/query-wrapper-factory'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
@@ -41,6 +44,38 @@ describe('createQueryWrapper _meta', () => {
             ui: { resourceUri: 'ui://posthog/test.html' },
             [POSTHOG_META_KEY]: { outputFormat: 'json' },
         })
+    })
+})
+
+describe('createQueryWrapper recordings sort normalization', () => {
+    // The server serves the casing-alias wrapper, so the cases run through it.
+    const schema = withCasingAliases(SESSION_REPLAY_TOOLS['query-session-recordings-list']!()).schema
+
+    it.each([
+        [
+            { order: 'start_time', order_direction: 'desc' },
+            { order: 'start_time', order_direction: 'DESC' },
+        ],
+        [{ order: 'Duration' }, { order: 'duration' }],
+        [{ orderDirection: 'asc' }, { order_direction: 'ASC' }],
+        [{ order: '-start_time' }, { order: 'start_time', order_direction: 'DESC' }],
+        [{ order: 'activity_score asc' }, { order: 'activity_score', order_direction: 'ASC' }],
+        [
+            { order: '-duration', order_direction: 'ASC' },
+            { order: 'duration', order_direction: 'ASC' },
+        ],
+    ])('accepts %j', (input, expected) => {
+        const result = schema.safeParse(input)
+        expect(result.success).toBe(true)
+        expect(result.data).toMatchObject(expected)
+    })
+
+    it('still rejects an unknown sort column', () => {
+        expect(schema.safeParse({ order: 'relevance' }).success).toBe(false)
+    })
+
+    it('still reports ignored input keys', () => {
+        expect(reshapesInputBeyondAliases(schema)).toBe(false)
     })
 })
 

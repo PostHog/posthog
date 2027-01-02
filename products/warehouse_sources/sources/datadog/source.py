@@ -503,12 +503,15 @@ Create an API key and an application key in your [Datadog organization settings]
 - `hosts_read` (hosts)
 - `security_monitoring_signals_read` (security signals)
 - `ci_visibility_read` (CI pipeline and test events)
+- `rum_apps_read` (RUM events)
+- `cases_read` (cases and case projects)
+- `apm_service_catalog_read` (service definitions and catalog entities)
 
 Logs, audit logs, and events read access is governed by your Datadog account's data retention.
 
 Error tracking issues, error spans, error logs, and monitor alerts are off by default. Turn them on to feed errors and alerts into the PostHog Self-driving inbox. Error spans and error logs only contain `status:error` records, and monitor alerts only contain firing alerts from the last 7 days.
 
-Security signals, CI pipeline events, CI test events, and spans are also off by default. Spans contain every indexed span, so a sync reads a capped number of pages and the next sync continues from there. Hosts contain every host that reported in the last 7 days.""",
+Security signals, CI pipeline events, CI test events, spans, RUM events, cases, case projects, service definitions, and catalog entities are also off by default. Spans and RUM events contain every indexed event, so a sync reads a capped number of pages and the next sync continues from there. Hosts contain every host that reported in the last 7 days.""",
             iconPath="/static/services/datadog.svg",
             docsUrl="https://posthog.com/docs/cdp/sources/datadog",
             fields=cast(

@@ -75,6 +75,7 @@ jobs:
                   oauth-client-id: ${{ vars.TS_HOGLAND_CI_CLIENT_ID }}
                   audience: ${{ vars.TS_HOGLAND_CI_AUDIENCE }}
                   tags: tag:hogland-ci
+                  version: '1.106.4'
             - name: Mint hogland OIDC token
               # `curl | jq` takes jq's exit code, and jq succeeds on empty input,
               # so a transient OIDC outage can yield an empty token. Retry the

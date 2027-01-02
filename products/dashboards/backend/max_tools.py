@@ -25,6 +25,11 @@ from posthog.event_usage import EventSource, report_user_action
 from posthog.sync import database_sync_to_async
 from posthog.utils import pluralize
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
+from products.dashboards.backend.facade.api import lock_dashboards_for_tile_add, locked_insight_query
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.presentation.views.dashboard import DashboardSerializer
@@ -481,6 +486,7 @@ class UpsertDashboardTool(MaxTool):
             created_by=self._user,
         )
         insights = self._create_resolved_insights(resolved)
+        _require_view(self._user.id, insights)
         DashboardTile.objects.bulk_create(
             [
                 DashboardTile(dashboard=dashboard, team_id=dashboard.team_id, insight=insight, layouts={})
@@ -495,6 +501,8 @@ class UpsertDashboardTool(MaxTool):
         self, dashboard: Dashboard, insight_ids: list[str], artifacts: list[VisualizationWithSourceResult]
     ) -> list[tuple[VisualizationWithSourceResult, Insight]]:
         """Add or restore insight tiles without changing any other dashboard tiles."""
+        lock_dashboards_for_tile_add([dashboard.id])
+        dashboard.refresh_from_db(fields=["filters", "variables"])
         created_insights: list[tuple[VisualizationWithSourceResult, Insight]] = []
         for artifact_id, artifact, resolved in zip(insight_ids, artifacts, self._resolve_insights(artifacts)):
             if isinstance(resolved, _NewInsight):
@@ -515,12 +523,18 @@ class UpsertDashboardTool(MaxTool):
             else:
                 insight = resolved
 
-            check_can_add_insight_to_dashboard(self._user, dashboard, insight.query, self.user_access_control)
-
             tile, created = DashboardTile.objects_including_soft_deleted.get_or_create(
                 dashboard=dashboard,
                 insight=insight,
                 defaults={"team_id": dashboard.team_id, "layouts": {}},
+            )
+            _require_view(self._user.id, [insight])
+            check_can_add_insight_to_dashboard(
+                self._user,
+                dashboard,
+                _locked_insight_query(insight),
+                self.user_access_control,
+                tile_overrides=tile.filters_overrides if tile.deleted else None,
             )
             if not created and tile.deleted:
                 tile.deleted = False
@@ -553,6 +567,8 @@ class UpsertDashboardTool(MaxTool):
             Tuple of (dashboard, resolved_insights) where resolved_insights
             corresponds 1:1 with artifacts in the same order.
         """
+        lock_dashboards_for_tile_add([dashboard.id])
+        dashboard.refresh_from_db(fields=["filters", "variables"])
         if name is not None:
             dashboard.name = name
         if description is not None:
@@ -587,7 +603,14 @@ class UpsertDashboardTool(MaxTool):
             existing_tile = short_id_to_tile.get(insight_id)
             becomes_live = existing_tile is None or existing_tile.deleted
             if becomes_live:
-                check_can_add_insight_to_dashboard(self._user, dashboard, insight.query, self.user_access_control)
+                _require_view(self._user.id, [insight])
+                check_can_add_insight_to_dashboard(
+                    self._user,
+                    dashboard,
+                    _locked_insight_query(insight),
+                    self.user_access_control,
+                    tile_overrides=existing_tile.filters_overrides if existing_tile else None,
+                )
 
             if existing_tile:
                 # Restore if soft deleted
@@ -765,6 +788,8 @@ class UpsertDashboardTool(MaxTool):
         insights: list[Insight],
     ) -> str:
         """Format dashboard output using DashboardContext for consistency."""
+        # The assistant must not see queries of insights the user can't open.
+        insights = await database_sync_to_async(lambda: [i for i in insights if _can_view(self._user.id, i)])()
         insights_data: list[DashboardInsightContext] = []
         for insight in insights:
             query_obj = InsightContext.extract_query(insight)
@@ -856,3 +881,21 @@ class UpsertDashboardTool(MaxTool):
         if not_found:
             raise MaxToolRetryableError(format_prompt_string(MISSING_INSIGHT_IDS_PROMPT, missing_ids=not_found))
         return cast(list[VisualizationWithSourceResult], artifacts)
+
+
+def _locked_insight_query(insight: Insight) -> Any:
+    try:
+        return locked_insight_query(team_id=insight.team_id, insight_id=insight.id)
+    except LookupError:
+        raise ValidationError("This insight no longer exists.")
+
+
+def _can_view(user_id: int, insight: Insight) -> bool:
+    return authorization.check(
+        resource=resource_for_object(insight), action=Action.VIEW, subject=Subject(user_id=user_id)
+    )
+
+
+def _require_view(user_id: int, insights: list[Insight]) -> None:
+    if not all(_can_view(user_id, insight) for insight in insights):
+        raise PermissionDenied("You don't have permission to view one of these insights.")

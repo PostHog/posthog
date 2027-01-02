@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.models.external_data_source import Exter
 from products.warehouse_sources.backend.temporal.data_imports.cdc.broken import clear_broken_markers, mark_cdc_broken
 from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import BUFFER_FILE_RETENTION
 from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import CDC_EXTRACTION_WORKFLOW_ID_PREFIX
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import management_connection_for_source
 
 from ee.billing.quota_limiting import QuotaLimitingCaches, QuotaResource, is_team_limited
 
@@ -128,11 +129,11 @@ def stop_cdc_past_billing_retention(
     retry: pausing capture is only safe once nothing has to advance the slot any more.
     """
     if cdc_config.management_mode == "posthog" and cdc_config.auto_drop_slot:
-        with adapter.management_connection(source, connect_timeout=10) as conn:
-            adapter.drop_stream(conn, source)
+        with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+            adapter.drop_stream(conn, target)
             # drop_stream is best-effort: it logs a refused drop (an active slot, a missing grant)
             # instead of raising.
-            if adapter.stream_exists(conn, source):
+            if adapter.stream_exists(conn, target):
                 raise RuntimeError(f"Replication slot {cdc_config.stream_name} still exists after the drop")
         mark_cdc_broken(source, BILLING_LIMIT_EXPIRED_REASON, _SLOT_DROPPED_MESSAGE)
         return True

@@ -8,7 +8,7 @@ from posthog.models.team import Team
 class SessionRecordingEvent(models.Model):
     created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
     timestamp = models.DateTimeField(default=timezone.now, blank=True)
-    team = models.ForeignKey(Team, on_delete=models.CASCADE)
+    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="+")
     distinct_id = models.CharField(max_length=200)
     session_id = models.CharField(max_length=200)
     window_id = models.CharField(max_length=200, null=True, blank=True)
@@ -26,8 +26,8 @@ class SessionRecordingEvent(models.Model):
 
 
 class SessionRecordingViewed(models.Model):
-    team = models.ForeignKey(Team, on_delete=models.CASCADE)
-    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE)
+    team = models.ForeignKey(Team, on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey("posthog.User", on_delete=models.CASCADE, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True, null=True, blank=True)
     session_id = models.CharField(max_length=200)
     bulk_viewed = models.BooleanField(default=False)

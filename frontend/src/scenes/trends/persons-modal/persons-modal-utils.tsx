@@ -1,19 +1,37 @@
 import { PropertyKeyInfo } from 'lib/components/PropertyKeyInfo'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { isGroupType, isSessionType } from 'lib/utils/guards'
 import { objectsEqual } from 'lib/utils/objects'
-import { pluralize } from 'lib/utils/strings'
-import { BREAKDOWN_BASELINE_STRING_LABEL } from 'scenes/insights/utils'
+import { capitalizeFirstLetter, pluralize } from 'lib/utils/strings'
+import { BREAKDOWN_BASELINE_STRING_LABEL, isOtherBreakdown } from 'scenes/insights/utils'
+import type { SessionPlayerModalRecordingList } from 'scenes/session-recordings/player/modal/sessionPlayerModalLogic'
 
+import { Noun } from '~/models/groupsModel'
 import { isTrendsQuery } from '~/queries/schema/node-guards'
 import {
+    ActorsQuery,
     BreakdownItem,
     FunnelsActorsQuery,
     InsightActorsQuery,
     InsightActorsQueryOptionsResponse,
     insightActorsQueryOptionsResponseKeys,
+    NodeKind,
 } from '~/queries/schema/schema-general'
 import { getCoreFilterDefinition } from '~/taxonomy/helpers'
-import { StepOrderValue } from '~/types'
+import {
+    AccessControlLevel,
+    AccessControlResourceType,
+    ActorType,
+    ExportContext,
+    MatchedRecording,
+    StepOrderValue,
+} from '~/types'
+
+import { groupDisplayId } from 'products/persons/frontend/components/GroupActorDisplay'
+import { asDisplay, pickBestPersonDistinctId } from 'products/persons/frontend/person-utils'
+
+import type { PersonsModalPlayerRecordingList } from './personsModalLogic'
 
 export const funnelTitle = (props: {
     converted: boolean
@@ -158,3 +176,178 @@ export const cleanedInsightActorsQueryOptions = (
 
     return transformed
 }
+
+export const personsModalTitle = (
+    title: React.ReactNode | ((actorLabel: string) => React.ReactNode),
+    actorLabel: Noun
+): React.ReactNode => {
+    if (typeof title === 'function') {
+        return title(capitalizeFirstLetter(actorLabel.plural))
+    }
+    if (isOtherBreakdown(title)) {
+        return 'Other'
+    }
+    return title
+}
+
+export const actorsSearchPlaceholder = (hasGroups: boolean, hasSessions: boolean): string =>
+    hasGroups
+        ? 'Search for groups by name or ID'
+        : hasSessions
+          ? 'Search for sessions by person email or name'
+          : 'Search for persons by email, name, or ID'
+
+export interface ActorsSummary {
+    totalActorsCount: number
+    hasGroups: boolean
+    hasSessions: boolean
+    /** Only a list of persons can become a static cohort. */
+    canSaveAsCohort: boolean
+}
+
+export const actorsSummary = (actors: ActorType[], missingActorsCount: number): ActorsSummary => {
+    const hasGroups = actors.some((actor) => isGroupType(actor))
+    const hasSessions = actors.some((actor) => isSessionType(actor))
+    return {
+        totalActorsCount: missingActorsCount + actors.length,
+        hasGroups,
+        hasSessions,
+        canSaveAsCohort: actors.length > 0 && !isGroupType(actors[0]) && !hasSessions,
+    }
+}
+
+/** Creating an export requires editor access to the export resource. */
+export const actorsExportDisabledReason = (): string | undefined =>
+    getAccessControlDisabledReason(AccessControlResourceType.Export, AccessControlLevel.Editor) ?? undefined
+
+export const actorIdentity = (actor: ActorType): { name: string; bestDistinctId?: string } => {
+    if (isGroupType(actor)) {
+        return { name: groupDisplayId(actor.group_key, actor.properties) }
+    }
+    if (isSessionType(actor)) {
+        return { name: actor.person ? asDisplay(actor.person) : asDisplay(actor) }
+    }
+    return { name: asDisplay(actor), bestDistinctId: pickBestPersonDistinctId(actor.distinct_ids) }
+}
+
+export const actorRecordingList = (
+    actor: ActorType,
+    playerRecordingList: PersonsModalPlayerRecordingList,
+    hasMoreToLoad: boolean
+): SessionPlayerModalRecordingList | undefined => {
+    const position = playerRecordingList.firstPositionByActorId[String(actor.id)]
+    return position === undefined ? undefined : { entries: playerRecordingList.entries, position, hasMoreToLoad }
+}
+
+export const recordingListAt = (
+    recordingList: SessionPlayerModalRecordingList | undefined,
+    matchedRecordings: MatchedRecording[],
+    index: number
+): SessionPlayerModalRecordingList | undefined =>
+    recordingList && {
+        ...recordingList,
+        position: recordingList.position + matchedRecordings.slice(0, index).filter((r) => r.session_id).length,
+    }
+
+/**
+ * The properties timeline query for a person row. created_at is null for actors without a PostgreSQL Person record
+ * (personless mode, merged, or deleted persons), where the timeline would 404, so those rows show static properties.
+ */
+export const actorPropertiesTimelineQuery = (
+    actor: ActorType,
+    propertiesTimelineQuery: InsightActorsQuery | null,
+    personOnEventsQueryingEnabled: boolean | undefined
+): InsightActorsQuery | undefined =>
+    actor.type == 'person' && actor.created_at && personOnEventsQueryingEnabled
+        ? (propertiesTimelineQuery ?? undefined)
+        : undefined
+
+export const actorsExportContext = (
+    query: InsightActorsQuery | FunnelsActorsQuery | null,
+    actorsQuery: ActorsQuery | null,
+    originalUrl: string
+): ExportContext =>
+    query && actorsQuery
+        ? {
+              source: {
+                  ...actorsQuery,
+                  select: actorsQuery.select?.filter((c) => c !== 'matched_recordings'),
+                  source: { ...actorsQuery.source, includeRecordings: false },
+              },
+          }
+        : { path: originalUrl }
+
+export type ActorsQuerySelectValue = string | number
+
+export interface ActorsQuerySelect {
+    key: string
+    value: ActorsQuerySelectValue | null
+    options: { label: string | JSX.Element; value: ActorsQuerySelectValue }[]
+    onChange: (value: ActorsQuerySelectValue | null) => void
+}
+
+const asSelectValue = (value: unknown): ActorsQuerySelectValue | null =>
+    typeof value === 'string' || typeof value === 'number' ? value : null
+
+export const actorsQuerySelects = (
+    insightActorsQueryOptions: InsightActorsQueryOptionsResponse | null,
+    query: InsightActorsQuery | FunnelsActorsQuery,
+    updateActorsQuery: (query: Partial<InsightActorsQuery> | Partial<FunnelsActorsQuery>) => void
+): ActorsQuerySelect[] =>
+    cleanedInsightActorsQueryOptions(insightActorsQueryOptions, query).flatMap(
+        ([key, options]): ActorsQuerySelect[] => {
+            if (query.kind === NodeKind.FunnelsActorsQuery) {
+                // Funnel actor queries use their own field names (funnelStepBreakdown),
+                // and Baseline maps to "no breakdown filter".
+                if (key === 'breakdown' && options.length > 1) {
+                    return [
+                        {
+                            key,
+                            value: funnelBreakdownSelectValue(query.funnelStepBreakdown, options),
+                            options,
+                            onChange: (v) =>
+                                updateActorsQuery({ funnelStepBreakdown: funnelStepBreakdownFromSelectValue(v) }),
+                        },
+                    ]
+                }
+                if (key === 'compare' && options.length > 1) {
+                    return [
+                        {
+                            key,
+                            value: query.compare ?? 'current',
+                            options,
+                            onChange: (v) => v && updateActorsQuery({ compare: v as FunnelsActorsQuery['compare'] }),
+                        },
+                    ]
+                }
+                // The step (and converted/dropped status) is fixed at click time.
+                return []
+            }
+            if (key === 'breakdowns') {
+                return options.map(({ values }, index) => ({
+                    key: `${key}_${index}`,
+                    value: Array.isArray(query.breakdown) ? (query.breakdown[index] ?? null) : null,
+                    options: values,
+                    onChange: (v) => {
+                        if (!v) {
+                            return
+                        }
+                        const breakdown = Array.isArray(query.breakdown) ? [...query.breakdown] : []
+                        breakdown[index] = v.toString()
+                        updateActorsQuery({ breakdown })
+                    },
+                }))
+            }
+            if (options.length <= 1) {
+                return []
+            }
+            return [
+                {
+                    key,
+                    value: asSelectValue(query[key as keyof InsightActorsQuery]),
+                    options,
+                    onChange: (v) => updateActorsQuery({ [key]: v }),
+                },
+            ]
+        }
+    )

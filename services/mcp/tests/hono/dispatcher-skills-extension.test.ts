@@ -56,7 +56,7 @@ import { SkillCatalog } from '@/skills/skill-catalog'
 
 const SKILL_URI = 'skill://funnels/SKILL.md'
 const SKILL_MD = '---\nname: funnels\ndescription: Analyze conversion funnels.\n---\n\n# Funnels\n'
-const ENABLED_FLAGS = { 'mcp-skills-extension': true, 'mcp-served-skills-list': true }
+const ENABLED_FLAGS = { 'mcp-skills-extension': true }
 
 function resolvedState(toolFeatureFlags: Record<string, boolean>): Record<string, unknown> {
     return { toolFeatureFlags, requestContext: {}, sessionContext: null, stepSeconds: {} }
@@ -133,14 +133,7 @@ describe('McpDispatcher skills extension', () => {
     })
 
     it.each([
-        [
-            'the extension flag is off',
-            () => mockResolveState.mockResolvedValue(resolvedState({ 'mcp-served-skills-list': true })),
-        ],
-        [
-            'the served-list flag is off',
-            () => mockResolveState.mockResolvedValue(resolvedState({ 'mcp-skills-extension': true })),
-        ],
+        ['the extension flag is off', () => mockResolveState.mockResolvedValue(resolvedState({}))],
         ['the learn skill commands are off', () => mockExecSkillsEnabled.mockReturnValue(false)],
     ])('neither advertises nor serves skills when %s', async (_case, turnOff) => {
         turnOff()

@@ -8,6 +8,7 @@ import { ApiConfig } from 'lib/api'
 import { isSharedView } from '~/exporter/exporterViewLogic'
 
 import { insightVariablesList, insightVariablesDestroy } from 'products/data_warehouse/frontend/generated/api'
+import type { InsightVariableApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
 import { Variable } from '../../types'
 
@@ -54,6 +55,19 @@ export interface variableDataLogicActions {
 
 export type variableDataLogicType = MakeLogicType<variableDataLogicValues, variableDataLogicActions>
 
+/** Every SQL variable in the project, read page by page. */
+export async function listAllInsightVariables(): Promise<InsightVariableApi[]> {
+    const variables: InsightVariableApi[] = []
+    const teamId = String(ApiConfig.getCurrentTeamId())
+    for (let page = 1; ; page++) {
+        const response = await insightVariablesList(teamId, { page })
+        variables.push(...response.results)
+        if (!response.next) {
+            return variables
+        }
+    }
+}
+
 export const variableDataLogic = kea<variableDataLogicType>([
     path(['queries', 'nodes', 'DataVisualization', 'Components', 'Variables', 'variableDataLogic']),
     loaders(({ values }) => ({
@@ -64,17 +78,7 @@ export const variableDataLogic = kea<variableDataLogicType>([
                     if (isSharedView()) {
                         return []
                     }
-                    const variables: Variable[] = []
-                    const teamId = String(ApiConfig.getCurrentTeamId())
-                    let page = 1
-                    while (true) {
-                        const response = await insightVariablesList(teamId, { page })
-                        variables.push(...(response.results as Variable[]))
-                        if (!response.next) {
-                            return variables
-                        }
-                        page++
-                    }
+                    return (await listAllInsightVariables()) as Variable[]
                 },
                 deleteVariable: async (variableId: string) => {
                     try {

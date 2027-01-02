@@ -239,7 +239,6 @@ def _run_log(review: CIMDProvisioningReview) -> Live:
 
 def _evidence_text(review: CIMDProvisioningReview) -> str:
     sections = {
-        "Jev judgment": review.research_judgment,
         "Research evidence": review.research_evidence,
         "Metadata document": review.metadata_document,
     }

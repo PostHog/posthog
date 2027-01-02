@@ -114,6 +114,7 @@ class JudgedScorer(LocalLLMClassifier):
     Subclasses implement ``_prepare(output, expected)`` returning either a
     ``Score`` to short-circuit (no LLM call), or a dict with ``output`` — and
     optionally ``expected`` — to forward to the LLM judge as template variables.
+    An optional ``metadata`` dict in that return is merged into the judge's score.
 
     Both the short-circuit paths and judge-call exceptions map to
     ``score=0.0`` rather than ``score=None`` — Braintrust treats ``None`` as
@@ -128,15 +129,19 @@ class JudgedScorer(LocalLLMClassifier):
         prepared = self._prepare(output, expected)
         if isinstance(prepared, BraintrustScore):
             return prepared
+        extra = prepared.get("metadata")
         try:
-            return await super()._run_eval_async(prepared["output"], prepared.get("expected"), **kwargs)
+            score = await super()._run_eval_async(prepared["output"], prepared.get("expected"), **kwargs)
         except Exception as exc:
             return Score(
                 name=self._name(),
                 score=0.0,
-                metadata={"reason": f"judge error: {exc}"},
+                metadata={"reason": f"judge error: {exc}", **(extra or {})},
                 result=ScorerResult(status="error", error_code="judge_error", error_message=str(exc)),
             )
+        if extra:
+            score.metadata = {**(score.metadata or {}), **extra}
+        return score
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
         raise NotImplementedError

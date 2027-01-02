@@ -171,6 +171,7 @@ export function RulesV2AllocationBar({
                 .filter((segment) => segment.percentage > 0)
                 .map((segment) => (
                     <Tooltip key={segment.key} title={`${segment.label}: ${formatPercentage(segment.percentage)}`}>
+                        {/* oxlint-disable-next-line react-doctor/no-tailwind-layout-transition */}
                         <div
                             className="h-full first:rounded-l-full transition-[width] duration-200 ease-out border-r border-surface-primary last:border-r-0"
                             // eslint-disable-next-line react/forbid-dom-props

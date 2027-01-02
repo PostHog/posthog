@@ -98,6 +98,20 @@ class TestComputeScannerImpact(_ImpactTestCase):
 
         assert compute_scanner_impact(scanner, tag="bug").affected_sessions == 2
 
+    def test_classifier_tags_compare_by_slug(self) -> None:
+        # Fixed tags are stored as the person typed them, so a differently spelled tag names the same category.
+        scanner = self._make_scanner(ScannerType.CLASSIFIER)
+        ReplayScanner.objects.filter(pk=scanner.pk).update(scanner_config={"prompt": "p", "tags": ["Checkout Flow"]})
+        scanner.refresh_from_db()
+        self._make_observation(
+            scanner, session_id="s1", distinct_id="u1", result={"model_output": {"tags": ["Checkout Flow"]}}
+        )
+        self._make_observation(
+            scanner, session_id="s2", distinct_id="u2", result={"model_output": {"tags_freeform": ["checkout_flow"]}}
+        )
+
+        assert compute_scanner_impact(scanner, tag="checkout flow").affected_sessions == 2
+
     def test_scorer_counts_only_sessions_within_score_bounds(self) -> None:
         scanner = self._make_scanner(ScannerType.SCORER)
         self._make_observation(scanner, session_id="s1", distinct_id="u1", result={"model_output": {"score": 8}})

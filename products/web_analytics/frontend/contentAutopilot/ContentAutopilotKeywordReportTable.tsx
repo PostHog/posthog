@@ -6,13 +6,11 @@ import type { LemonTableColumn, LemonTableColumnGroup } from '@posthog/lemon-ui'
 import { Button, Skeleton, Text, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import type { Sorting } from 'lib/lemon-ui/LemonTable/sorting'
-import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { humanFriendlyNumber, percentage } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 
 import type { AEOKeywordReportRowApi } from 'products/web_analytics/frontend/generated/api.schemas'
 
-import { GOOGLE_SEARCH_CONSOLE_DOCS_URL } from '../searchAndAi/searchAndAiQueries'
 import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilityCard } from './AiVisibilityCard'
 import { AiVisibilityTable } from './AiVisibilityTable'
@@ -261,7 +259,7 @@ const searchColumns = (impressions: Record<string, KeywordSearchImpressions> | n
 export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
     const { report, reportLoading, reportError } = useValues(contentAutopilotKeywordsLogic)
     const { loadReport } = useActions(contentAutopilotKeywordsLogic)
-    const { searchTable, searchConsoleMissing, impressions, impressionsLoading, impressionsFailed } = useValues(
+    const { searchTable, impressions, impressionsLoading, impressionsFailed } = useValues(
         contentAutopilotKeywordSearchLogic
     )
     const { loadImpressions } = useActions(contentAutopilotKeywordSearchLogic)
@@ -329,22 +327,10 @@ export const ContentAutopilotKeywordReportTable = (): JSX.Element => {
                             noIndent: true,
                         }}
                         footer={
-                            searchConsoleMissing ? (
-                                <Text size="xs" variant="muted" render={<p className="m-0" />}>
-                                    <Button
-                                        variant="link"
-                                        size="inline"
-                                        nativeButton={false}
-                                        render={<LinkPrimitive to={GOOGLE_SEARCH_CONSOLE_DOCS_URL} target="_blank" />}
-                                    >
-                                        Connect Google Search Console
-                                    </Button>{' '}
-                                    to see how often your site appears on Google for each keyword.
-                                </Text>
-                            ) : impressionsFailed ? (
+                            impressionsFailed ? (
                                 <Text size="xs" variant="muted" render={<p className="m-0" />}>
                                     Couldn't load the Search Console numbers.{' '}
-                                    <Button variant="link" size="inline" onClick={loadImpressions}>
+                                    <Button variant="link-muted" size="inline" onClick={loadImpressions}>
                                         Try again
                                     </Button>
                                 </Text>

@@ -3,6 +3,7 @@
 Rust Kafka consumer that routes analytics events to Node.js ingestion workers over ordered gRPC streams, with at most one request per key in flight.
 It reads batches from Kafka, groups messages by Kafka message key, packs each key's messages into requests (preserving per-key ordering; unkeyed messages can go to any worker), sends each request on its worker's `WorkerIngest` stream, and commits each partition's frontier: one past the prefix every worker accepted.
 Worker health combines active `/_ready` probes with passive send outcomes; workers that leave the pool drain gracefully: in-flight work finishes, and new work for their keys waits and goes to survivors in order.
+A probe counts as ready only on a 2xx from the worker itself. The probe does not follow redirects, so a proxy or mesh that answers `/_ready` with a redirect makes every worker unhealthy, and the probe-failure counters are the only signal.
 
 ## Ordering sentinels
 

@@ -1,7 +1,7 @@
 import clsx from 'clsx'
 import { useCallback, useContext, useMemo, useRef } from 'react'
 
-import { type TimeSeriesLineChartConfig, useResolvedChartTheme } from '@posthog/quill-charts'
+import { useResolvedChartTheme } from '@posthog/quill-charts'
 
 import { dayjs } from 'lib/dayjs'
 
@@ -11,9 +11,9 @@ import type { DataFrame } from '../../../query/queryTypes'
 import { useAppearance } from '../../core/appearance'
 import { PanelHostContext } from '../../core/panelHostContext'
 import { ChartPreviewContext, usePreviewFrames } from '../chartPreviewContext'
+import { type TimeSeriesConfig, timeSeriesConfig } from '../options/timeSeriesConfig'
+import type { TimeSeriesOptions } from '../options/timeSeriesOptions'
 import { type TimeSeriesData, stableSeriesColors, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
-
-type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -86,8 +86,11 @@ function useZoomToTimeRange(
  * The series, the axes, legend and tooltip that every time-series kind of chart shares, and a drag on the plot that
  * zooms the time range. Put `zoomClassName` on the div around the chart, so the drag does not also move a headerless tile.
  */
-export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
-    baseConfig: BaseConfig
+export function useTimeSeriesChart(
+    frames: DataFrame[],
+    options: TimeSeriesOptions
+): TimeSeriesData & {
+    baseConfig: TimeSeriesConfig
     onDateRangeZoom: ReturnType<typeof useZoomToTimeRange>
     zoomClassName: string
 } {
@@ -102,13 +105,15 @@ export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
     const data = useMemo(() => timeSeriesFromFrames(drawn, theme.colors, slots), [drawn, theme.colors, slots])
     const isPreview = useContext(ChartPreviewContext)
     const baseConfig = useMemo(
-        (): BaseConfig => ({
-            xAxis: { allDays: data.labels, timezone },
-            yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: !isPreview && data.series.length > 1, position: 'bottom' },
-            tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
-        }),
-        [data, timezone, isPreview, syncTooltips]
+        (): TimeSeriesConfig =>
+            timeSeriesConfig(options, {
+                xAxis: { allDays: data.labels, timezone },
+                yAxis: yAxisFor(data.axes, data.series),
+                tooltip: { placement: 'cursor', sortedByValue: true, showWhenSynced: syncTooltips },
+                legend: !isPreview && data.series.length > 1,
+                points: data.labels.length * data.series.length,
+            }),
+        [data, timezone, isPreview, syncTooltips, options]
     )
     const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
     return {

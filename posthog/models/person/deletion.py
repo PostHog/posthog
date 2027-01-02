@@ -178,7 +178,7 @@ def tombstone_orphaned_ch_persons(
                 to_publish.append((tombstone, created_at_by_uuid[uuid]))
             publication.publish(to_publish)
     finally:
-        publication.await_and_ack()
+        publication.await_delivery()
     if publication.failures:
         raise publication.failures[0].error
     return result

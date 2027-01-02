@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { retry } from "./retry";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type RetryOptions, retry } from "./retry";
 
 describe("retry", () => {
   it("returns result on first success", async () => {
@@ -58,35 +58,54 @@ describe("retry", () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it("uses exponential backoff", async () => {
-    const fn = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockResolvedValue("success");
+  describe("backoff", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
 
-    const start = Date.now();
-    await retry(fn, { baseDelayMs: 50, maxDelayMs: 200 });
-    const elapsed = Date.now() - start;
+    afterEach(() => {
+      vi.useRealTimers();
+    });
 
-    // First retry: 50ms, second retry: 100ms = 150ms minimum
-    expect(elapsed).toBeGreaterThanOrEqual(100);
-  });
+    async function retryDelays(
+      failures: number,
+      options: RetryOptions,
+    ): Promise<number[]> {
+      const attemptTimes: number[] = [];
+      const fn = async () => {
+        attemptTimes.push(Date.now());
+        if (attemptTimes.length <= failures) {
+          throw new Error("timeout");
+        }
+        return "success";
+      };
 
-  it("caps delay at maxDelayMs", async () => {
-    const fn = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockRejectedValueOnce(new Error("timeout"))
-      .mockResolvedValue("success");
+      const result = retry(fn, options);
+      await vi.runAllTimersAsync();
+      await result;
 
-    const start = Date.now();
-    await retry(fn, { maxAttempts: 4, baseDelayMs: 100, maxDelayMs: 150 });
-    const elapsed = Date.now() - start;
+      return attemptTimes.slice(1).map((time, i) => time - attemptTimes[i]);
+    }
 
-    // With cap: 100 + 150 + 150 = 400ms max (not 100 + 200 + 400 = 700ms)
-    expect(elapsed).toBeLessThan(600);
+    it("uses exponential backoff", async () => {
+      const delays = await retryDelays(3, {
+        maxAttempts: 4,
+        baseDelayMs: 50,
+        maxDelayMs: 1000,
+      });
+
+      expect(delays).toEqual([50, 100, 200]);
+    });
+
+    it("caps delay at maxDelayMs", async () => {
+      const delays = await retryDelays(3, {
+        maxAttempts: 4,
+        baseDelayMs: 100,
+        maxDelayMs: 150,
+      });
+
+      expect(delays).toEqual([100, 150, 150]);
+    });
   });
 
   it("retries on 429 rate limit", async () => {

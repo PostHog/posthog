@@ -6,7 +6,7 @@ import dts from 'vite-plugin-dts'
 /**
  * Builds @posthog/quill-charts for npm. Charts is pure JS/canvas — no CSS
  * pipeline. The runtime deps (d3-*, dayjs, @floating-ui/react,
- * simple-statistics) stay external and are redeclared as real
+ * simple-statistics, topojson-client) stay external and are redeclared as real
  * `dependencies` so the consumer's package manager installs them; react /
  * react-dom are peers. `testing` ships as a second entry so code outside
  * this repo can test its charts; @testing-library/react is an optional peer.
@@ -45,11 +45,13 @@ export default defineConfig({
                 '@testing-library/react',
                 'd3-array',
                 'd3-color',
+                'd3-geo',
                 'd3-scale',
                 'd3-shape',
                 'dayjs',
                 /^dayjs\//,
                 'simple-statistics',
+                'topojson-client',
             ],
         },
     },

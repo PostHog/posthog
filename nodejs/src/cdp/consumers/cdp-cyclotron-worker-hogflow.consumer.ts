@@ -13,7 +13,7 @@ import {
 import { applyPendingWake } from '~/cdp/services/hogflows/pending-wake'
 import { instrumented } from '~/common/tracing/tracing-utils'
 import { logger } from '~/common/utils/logger'
-import { PluginsServerConfig } from '~/types'
+import { PluginsServerConfig, Team } from '~/types'
 
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
@@ -50,10 +50,15 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         return await this.hogFlowManager.getHogFlowsCheckingPrimaryOnMiss(invocations.map((item) => item.functionId))
     }
 
+    protected countsDispatch(_invocation: CyclotronJobInvocationHogFlow): boolean {
+        return true
+    }
+
     @instrumented('cdpConsumer.handleEachBatch.loadHogFlows')
     protected async loadHogFlows(invocations: CyclotronJobInvocation[]): Promise<LoadHogFlowsResult> {
         const failedInvocations: CyclotronJobInvocation[] = []
         const canceledResults: CyclotronJobInvocationResult[] = []
+        const dispatchedTeams: Team[] = []
         const hogFlows = await this.hogFlowsFor(invocations.filter((item) => !item.cancelRequestedAt))
 
         const loadedOrSkipped = await Promise.all(
@@ -166,6 +171,9 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
                     groups,
                     filterGlobals,
                 }
+                if (this.countsDispatch(loaded)) {
+                    dispatchedTeams.push(team)
+                }
 
                 if (personLookup) {
                     const reloadPerson = async (lookup: HogFlowPersonLookup) => {
@@ -193,6 +201,7 @@ export class CdpCyclotronWorkerHogFlow extends CdpCyclotronWorker {
         )
 
         await this.cyclotronJobQueue.dequeueInvocations(failedInvocations)
+        dispatchedTeams.forEach((team) => this.organizationAdmission.countTeam(team, 'hog_flow_dispatch'))
 
         const loadedInvocations = loadedOrSkipped.filter((item) => item !== undefined)
         return { loadedInvocations, canceledResults }

@@ -2,6 +2,7 @@ import { Fragment, ReactNode } from 'react'
 
 import { IconCheck } from '@posthog/icons'
 import {
+    Button,
     DropdownMenuGroup,
     DropdownMenuItem,
     DropdownMenuLabel,
@@ -139,23 +140,33 @@ function Entry({
         )
     }
     const leaf: MenuLeaf = entry
+    const variant = leaf.status === 'danger' ? 'destructive' : 'default'
     return (
         <DropdownMenuItem
             inset={inset}
             onClick={leaf.onClick}
             closeOnClick={closeOnClick}
-            variant={leaf.status === 'danger' ? 'destructive' : 'default'}
+            variant={variant}
             disabled={entry.disabled}
             disabledReason={entry.disabledReason}
             tooltip={tooltipText(entry.tooltip)}
             data-attr={entry['data-attr']}
             {...('to' in entry
                 ? {
+                      // A custom render replaces the item's default row Button, so the link renders through one to keep the row styling.
                       render: (
-                          <LinkPrimitive
-                              to={entry.to}
-                              target={entry.targetBlank ? '_blank' : undefined}
-                              disableClientSideRouting={entry.disableClientSideRouting}
+                          <Button
+                              variant={variant}
+                              size="row"
+                              className="[&_kbd]:ml-auto"
+                              left
+                              render={
+                                  <LinkPrimitive
+                                      to={entry.to}
+                                      target={entry.targetBlank ? '_blank' : undefined}
+                                      disableClientSideRouting={entry.disableClientSideRouting}
+                                  />
+                              }
                           />
                       ),
                   }

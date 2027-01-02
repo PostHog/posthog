@@ -18,11 +18,17 @@ from posthog.plugins.plugin_server_api import (
     create_hog_flow_scheduled_invocations,
 )
 
-from products.workflows.backend.facade.contracts import ProcessedSchedules, WorkflowSchedule, WorkflowScheduleNotFound
+from products.workflows.backend.facade.contracts import (
+    BroadcastLocked,
+    ProcessedSchedules,
+    WorkflowSchedule,
+    WorkflowScheduleNotFound,
+)
 from products.workflows.backend.facade.enums import HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import SCHEDULED_TRIGGER_TYPES, HogFlowSchedule
+from products.workflows.backend.services.batch_jobs import broadcast_is_locked
 from products.workflows.backend.utils.rrule_utils import compute_next_occurrences
 
 logger = structlog.get_logger(__name__)
@@ -96,25 +102,39 @@ def get_schedule(*, team_id: int, hog_flow_id: UUID, schedule_id: str) -> Workfl
     return _to_schedule(_get_schedule_row(team_id, hog_flow_id, schedule_id))
 
 
+def _refuse_schedule_on_sent_broadcast(team_id: int, hog_flow_id: UUID) -> None:
+    # A new or reactivated schedule counts as a send still to come, which would unlock a sent broadcast for edits
+    # and let the scheduler dispatch it again. The workflow's row lock orders this check against a dispatch.
+    hog_flow = HogFlow.objects.select_for_update().get(pk=hog_flow_id, team_id=team_id)
+    if broadcast_is_locked(hog_flow):
+        raise BroadcastLocked()
+
+
 def create_schedule(*, team_id: int, hog_flow_id: UUID, fields: Mapping[str, Any]) -> WorkflowSchedule:
+    """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
     values = {key: value for key, value in fields.items() if key in WRITABLE_SCHEDULE_FIELDS}
-    schedule = HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, **values)
+    with transaction.atomic():
+        _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
+        schedule = HogFlowSchedule.objects.create(team_id=team_id, hog_flow_id=hog_flow_id, **values)
     return _to_schedule(schedule)
 
 
 def update_schedule(
     *, team_id: int, hog_flow_id: UUID, schedule_id: UUID, fields: Mapping[str, Any]
 ) -> WorkflowSchedule:
-    schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
-    if any(field in fields for field in ("rrule", "starts_at", "timezone")):
-        # Force the scheduler to recalculate the next occurrence on its next poll
-        schedule.next_run_at = None
-        if schedule.status != HogFlowScheduleStatus.PAUSED:
-            schedule.status = HogFlowScheduleStatus.ACTIVE
-    for key, value in fields.items():
-        if key in WRITABLE_SCHEDULE_FIELDS:
-            setattr(schedule, key, value)
-    schedule.save()
+    """Raises BroadcastLocked for a broadcast that already sent and has no send still to come."""
+    with transaction.atomic():
+        _refuse_schedule_on_sent_broadcast(team_id, hog_flow_id)
+        schedule = _get_schedule_row(team_id, hog_flow_id, schedule_id)
+        if any(field in fields for field in ("rrule", "starts_at", "timezone")):
+            # Force the scheduler to recalculate the next occurrence on its next poll
+            schedule.next_run_at = None
+            if schedule.status != HogFlowScheduleStatus.PAUSED:
+                schedule.status = HogFlowScheduleStatus.ACTIVE
+        for key, value in fields.items():
+            if key in WRITABLE_SCHEDULE_FIELDS:
+                setattr(schedule, key, value)
+        schedule.save()
     return _to_schedule(schedule)
 
 

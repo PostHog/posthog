@@ -79,8 +79,9 @@ export function ScoutSpendLimitSection({
                 <div className="flex min-w-0 flex-1 basis-56 flex-col">
                     <span className="text-xs text-default">Spend limit</span>
                     <span className="text-[11.5px] text-muted">
-                        The most this scout can spend in a rolling window. It is checked before each run starts, so one
-                        run can go over it. Leave the amount empty for no limit.
+                        The most this scout can spend in a rolling window. It is checked before each run starts and
+                        never during a run, so the scout can go over it by the cost of one run. Leave the amount empty
+                        for no limit.
                     </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">

@@ -13,6 +13,8 @@ from products.warehouse_sources.sources.gainsight_cs.gainsight_cs import (
     GainsightCsResponseTooLargeError,
     GainsightCsResponseTooSlowError,
     GainsightCsResumeConfig,
+    _goal_records,
+    _goal_rows,
     _normalize_row,
     _parse_fields,
     _picklist_rows,
@@ -305,6 +307,109 @@ class TestCtaTasks:
         assert isinstance(result.raised, GainsightCsPageBudgetExhaustedError)
         assert result.params("pn") == [None, None, "4", "5"]
         assert result.final_state == GainsightCsResumeConfig(offset=5, task_page=6)
+
+
+class TestCustomerGoals:
+    @staticmethod
+    def _driver() -> SourceDriver:
+        return SourceDriver(GainsightCsSource(), GainsightCsSourceConfig(domain=DOMAIN, access_key="key"))
+
+    @staticmethod
+    def _page(gsids: list[str]) -> ScriptedResponse:
+        records = [{"dataList": {"Gsid": gsid}, "associatedCTAs": [], "associatedSPs": []} for gsid in gsids]
+        return ScriptedResponse(json={"result": True, "data": {"recordList": records}})
+
+    def test_pages_by_number_and_stages_the_page_after_the_last(self) -> None:
+        with mock.patch(f"{GAINSIGHT_MODULE}.GOAL_PAGE_SIZE", 2):
+            result = self._driver().run("customer_goal", [self._page(["g1", "g2"]), self._page(["g3"])])
+
+        assert result.raised is None
+        assert result.paths == ["/v1/csgoal/external/fetch", "/v1/csgoal/external/fetch"]
+        assert [request.json() for request in result.requests] == [
+            {
+                "select": [
+                    "Gsid",
+                    "Name",
+                    "Description",
+                    "DueDate",
+                    "CompanyId",
+                    "RelationshipId",
+                    "OpportunityId",
+                    "StatusId",
+                    "GoalTypeId",
+                ],
+                "pageSize": 2,
+                "pageNumber": page_number,
+            }
+            for page_number in (1, 2)
+        ]
+        assert [row["Gsid"] for row in result.rows] == ["g1", "g2", "g3"]
+        # The short last page is staged too, so a retry after a failed final write doesn't reread it.
+        assert result.saved_states == [GainsightCsResumeConfig(offset=2), GainsightCsResumeConfig(offset=4)]
+        assert result.completed_state is None
+
+    @parameterized.expand(
+        [
+            ("mid_walk", GainsightCsResumeConfig(offset=4), [["g5"]], 3, ["g5"]),
+            ("after_the_last_page", GainsightCsResumeConfig(offset=4), [[]], 3, []),
+        ]
+    )
+    def test_resumes_at_the_page_after_the_saved_offset(
+        self,
+        _name: str,
+        resume: GainsightCsResumeConfig,
+        pages: list[list[str]],
+        first_page_number: int,
+        expected: list[str],
+    ) -> None:
+        with mock.patch(f"{GAINSIGHT_MODULE}.GOAL_PAGE_SIZE", 2):
+            result = self._driver().run("customer_goal", [self._page(gsids) for gsids in pages], resume_state=resume)
+
+        assert result.raised is None
+        assert result.requests[0].json()["pageNumber"] == first_page_number
+        assert [row["Gsid"] for row in result.rows] == expected
+
+    def test_flattens_the_data_list_and_keeps_linked_records(self) -> None:
+        plan = {"gsid": "sp1", "entityType": "COMPANY", "dueDate": "2025-01-31 11:30:00"}
+        records = [{"dataList": {"Gsid": "g1", "Name": "Adopt"}, "associatedCTAs": [], "associatedSPs": [plan]}]
+
+        assert _goal_rows(records) == [
+            {"Gsid": "g1", "Name": "Adopt", "associated_ctas": [], "associated_success_plans": [plan]},
+        ]
+
+    @parameterized.expand(
+        [
+            ("no_data_list", {"associatedCTAs": []}),
+            ("data_list_not_an_object", {"dataList": ["g1"]}),
+            ("record_not_an_object", "not a record"),
+        ]
+    )
+    def test_fails_the_page_on_a_record_it_cannot_read(self, _name: str, bad_record: Any) -> None:
+        # Skipping the record would let the refresh finish without that goal.
+        with pytest.raises(ValueError, match="unexpected record shape"):
+            _goal_rows([{"dataList": {"Gsid": "g1"}}, bad_record])
+
+    @parameterized.expand(
+        [
+            ("null_data", {"result": True, "data": None}, []),
+            ("empty_data", {"result": True, "data": {}}, []),
+            ("null_record_list", {"result": True, "data": {"recordList": None}}, []),
+            ("records", {"result": True, "data": {"recordList": [{"dataList": {}}]}}, [{"dataList": {}}]),
+        ]
+    )
+    def test_reads_the_record_list(self, _name: str, body: dict[str, Any], expected: list[Any]) -> None:
+        assert _goal_records(body) == expected
+
+    @parameterized.expand(
+        [
+            ("data_is_a_list", {"result": True, "data": [{"Gsid": "g1"}]}, "unexpected record shape"),
+            ("record_list_is_an_object", {"result": True, "data": {"recordList": {}}}, "unexpected record shape"),
+            ("api_failure_on_a_200", {"result": False, "errorDesc": "Invalid fields", "data": {}}, "Invalid fields"),
+        ]
+    )
+    def test_rejects_a_response_it_cannot_read(self, _name: str, body: dict[str, Any], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            _goal_records(body)
 
 
 class TestCappedResponses:

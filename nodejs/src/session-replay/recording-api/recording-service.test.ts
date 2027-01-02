@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import snappy from 'snappy'
 
+import { ClickHouseCredential } from '~/common/clickhouse-credential'
 import { PostgresRouter } from '~/common/utils/db/postgres'
 import { SessionMetadataStore } from '~/ingestion/pipelines/sessionreplay/shared/metadata/session-metadata-store'
 import { SessionKey } from '~/ingestion/pipelines/sessionreplay/shared/types'
 
-import { ClickHouseCredential } from './clickhouse-credential'
 import { RecordingService } from './recording-service'
 import { KeyStore, RecordingDecryptor, SessionKeyDeletedError } from './types'
 

@@ -219,6 +219,52 @@ class TestGetRowsMain:
         assert set(result.params("channel")) == channels
         assert sorted(result.rows, key=lambda row: row["id"]) == [email_flow, phone_flow]
 
+    @pytest.mark.parametrize(
+        "endpoint, path, body, expected_rows",
+        [
+            (
+                "contact_endpoints",
+                "/v1/contact-endpoints",
+                {
+                    "data": [
+                        {"address": "support@example.com", "name": "Support", "_type": "EmailEndpoint"},
+                        {"number": "+4500000000", "functionality": ["VoiceInbound"], "_type": "TelephonyEndpoint"},
+                        {"id": "kept", "address": "sales@example.com", "_type": "EmailEndpoint"},
+                    ]
+                },
+                [
+                    {
+                        "id": "support@example.com",
+                        "address": "support@example.com",
+                        "name": "Support",
+                        "_type": "EmailEndpoint",
+                    },
+                    {
+                        "id": "+4500000000",
+                        "number": "+4500000000",
+                        "functionality": ["VoiceInbound"],
+                        "_type": "TelephonyEndpoint",
+                    },
+                    {"id": "kept", "address": "sales@example.com", "_type": "EmailEndpoint"},
+                ],
+            ),
+            (
+                "agent_presence",
+                "/v1/agents/presence",
+                [{"userId": "agent-1", "presenceStatus": "Working", "connectionStatus": "Online"}],
+                [{"userId": "agent-1", "presenceStatus": "Working", "connectionStatus": "Online"}],
+            ),
+        ],
+    )
+    def test_rows_take_the_endpoint_response_shape(
+        self, endpoint: str, path: str, body: Any, expected_rows: list[dict[str, Any]]
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(json=body)])
+
+        assert result.raised is None
+        assert result.paths == [path]
+        assert result.rows == expected_rows
+
 
 class TestDixaSourceResponse:
     @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
@@ -402,3 +448,32 @@ class TestFanOutOverTeams:
         assert result.paths == ["/v1/teams", "/v1/teams/team-a/agents", "/v1/teams", "/v1/teams/team-b/agents"]
         # The parent cursor is only persisted once its page's children have been yielded.
         assert result.saved_states == [DixaResumeConfig(next_url="https://dev.dixa.io/v1/teams?pageKey=abc")]
+
+
+class TestBusinessHoursSchedules:
+    def test_reads_the_definition_of_each_listed_schedule(self) -> None:
+        definition = {
+            "id": "schedule-b",
+            "name": "Weekdays",
+            "timezone": "Europe/Copenhagen",
+            "businessHours": [{"dayOfWeek": 1, "status": "Open", "intervals": [{"startTime": "08:00"}]}],
+            "exceptions": [],
+        }
+        result = _driver().run(
+            "business_hours_schedules",
+            [
+                ScriptedResponse(
+                    json={"data": {"schedules": [{"id": "schedule-a", "name": "Old"}, {"id": "schedule-b"}]}}
+                ),
+                ScriptedResponse(status=404, json={"message": "The requested resource could not be found"}),
+                ScriptedResponse(json={"data": {"schedule": definition}}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v1/business-hours/schedules",
+            "/v1/business-hours/schedules/schedule-a/definition",
+            "/v1/business-hours/schedules/schedule-b/definition",
+        ]
+        assert result.rows == [definition]

@@ -134,6 +134,52 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "targeting_value": "Value that the rule uses to match the audience.",
         },
     },
+    "tweets": {
+        "description": "A published Post of the ad account's full promotable user, organic or Promoted-only.",
+        "docs_url": "https://docs.x.com/x-ads-api/creatives/reference#get-accounts-account-id-tweets",
+        "columns": {
+            "id": "Post identifier.",
+            "tweet_id": "Post identifier as a string. Matches tweet_id in promoted_tweets.",
+            "full_text": "Text of the Post.",
+            "nullcast": "Whether the Post is Promoted-only and does not show on the user's timeline.",
+            "created_at": "When the Post was published, in UTC.",
+        },
+    },
+    "custom_audiences": {
+        "description": "A custom audience that the ad account owns, for use in line item targeting.",
+        "docs_url": "https://docs.x.com/x-ads-api/audiences/reference#get-accounts-account-id-custom-audiences",
+        "columns": {
+            "id": "Custom audience identifier.",
+            "name": "Custom audience name.",
+            "audience_type": "How the audience was built, such as CRM or WEB.",
+            "audience_size": "Approximate number of users in the audience.",
+            "targetable": "Whether line items can target the audience.",
+            "reasons_not_targetable": "Why the audience cannot be targeted yet, such as a size below the minimum.",
+            "deleted": "Whether the custom audience has been deleted.",
+        },
+    },
+    "scheduled_promoted_tweets": {
+        "description": "An association between a scheduled Post and the line item that will promote it.",
+        "docs_url": "https://docs.x.com/x-ads-api/campaign-management/reference#get-accounts-account-id-scheduled-promoted-tweets",
+        "columns": {
+            "id": "Scheduled promoted Post identifier.",
+            "line_item_id": "Line item that will promote the Post.",
+            "scheduled_tweet_id": "Identifier of the scheduled Post.",
+            "tweet_id": "Identifier of the Post after it is published, or null before.",
+            "deleted": "Whether the scheduled promoted Post has been deleted.",
+        },
+    },
+    "tracking_tags": {
+        "description": "A third-party tracking tag that a line item fires on impressions or clicks.",
+        "docs_url": "https://docs.x.com/x-ads-api/campaign-management/reference#get-accounts-account-id-tracking-tags",
+        "columns": {
+            "id": "Tracking tag identifier.",
+            "line_item_id": "Line item that uses the tag.",
+            "tracking_tag_type": "Tag type, such as IMPRESSION_TAG or CLICK_TRACKER.",
+            "tracking_tag_url": "URL of the third-party tracker.",
+            "deleted": "Whether the tracking tag has been deleted.",
+        },
+    },
     **{
         table: {
             "description": f"Daily unsegmented X advertising metrics for a {entity}, separated by placement.",

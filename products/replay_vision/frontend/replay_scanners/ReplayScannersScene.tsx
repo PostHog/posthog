@@ -280,11 +280,11 @@ export function ReplayScannersScene(): JSX.Element {
         },
         {
             title: 'Spend this period',
-            key: 'credits_this_month',
+            key: 'credits_this_period',
             render: (_, scanner) => (
                 <div className="text-sm tabular-nums">
-                    <div>{formatCreditCount(scanner.credits_this_month)}</div>
-                    {showUsd && <div className="text-muted text-xs">≈ {creditsToUsd(scanner.credits_this_month)}</div>}
+                    <div>{formatCreditCount(scanner.credits_this_period)}</div>
+                    {showUsd && <div className="text-muted text-xs">≈ {creditsToUsd(scanner.credits_this_period)}</div>}
                 </div>
             ),
             sorter: true,

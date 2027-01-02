@@ -32,7 +32,7 @@ from products.replay_vision.backend.tests.helpers import (
     snapshot_for,
     update_experiment,
 )
-from products.session_replay.backend.models.session_recording import SessionRecording
+from products.session_replay.backend.facade.testing import create_recording_row
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
@@ -845,7 +845,7 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
             position=0,
             video_start_ms=1000,
         )
-        self.recording = SessionRecording.objects.create(team=self.team, session_id=self.observation.session_id)
+        self.recording_id = create_recording_row(team_id=self.team.id, session_id=self.observation.session_id)
         self.url = f"{self.observations_url(str(self.scanner.id))}{self.observation.id}/thumbnail/"
 
     def test_a_reader_of_the_recording_gets_the_frame(self) -> None:
@@ -863,7 +863,7 @@ class TestObservationThumbnailAccessControl(_AccessControlTestCase):
 
     def test_a_reader_denied_the_recording_does_not(self) -> None:
         # Object-level access keys on the row id, which is what `check_access_level_for_object` reads.
-        self._grant_object_access(self.other_user, "session_recording", str(self.recording.id), "none")
+        self._grant_object_access(self.other_user, "session_recording", self.recording_id, "none")
         self.client.force_login(self.other_user)
 
         self.assertEqual(self.client.get(self.url).status_code, 404)

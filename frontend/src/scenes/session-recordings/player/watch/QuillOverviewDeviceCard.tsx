@@ -42,8 +42,17 @@ export function QuillOverviewDeviceCard(): JSX.Element {
                                 <span className="block h-1.5 w-9 rounded-b-sm bg-border" />
                             </TooltipTrigger>
                             <TooltipContent className="max-w-72">
-                                The page was captured at <b>{resolutionDisplay}</b>. The dashed box is the part you see
-                                at <b>{scaleDisplay}</b> of the original size.
+                                {scale > 1 ? (
+                                    <>
+                                        The page was captured at <b>{resolutionDisplay}</b>. You see all of it, enlarged
+                                        to <b>{scaleDisplay}</b> of the original size.
+                                    </>
+                                ) : (
+                                    <>
+                                        The page was captured at <b>{resolutionDisplay}</b>. The dashed box is the part
+                                        you see at <b>{scaleDisplay}</b> of the original size.
+                                    </>
+                                )}
                             </TooltipContent>
                         </Tooltip>
                         <div className="flex flex-col min-w-0 text-xs">

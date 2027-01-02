@@ -242,9 +242,9 @@ describe('SqlLineGraph', () => {
 
             await waitFor(() => {
                 expect(
-                    [...document.querySelectorAll<HTMLButtonElement>('.AnnotationsBadge')].some(
-                        (element) => element.textContent === '1'
-                    )
+                    getChart()
+                        .annotationBadges()
+                        .some((element) => element.textContent === '1')
                 ).toBe(true)
             })
         })
@@ -269,7 +269,7 @@ describe('SqlLineGraph', () => {
             })
 
             await screen.findByLabelText(/chart with/i)
-            expect(document.querySelectorAll('.AnnotationsBadge')).toHaveLength(0)
+            expect(getChart().annotationsOverlay()).toBeNull()
         })
     })
 

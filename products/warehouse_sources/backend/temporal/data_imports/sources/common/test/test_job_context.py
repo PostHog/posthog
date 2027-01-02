@@ -1,3 +1,5 @@
+from structlog.contextvars import bound_contextvars, get_contextvars
+
 from posthog.exceptions_capture import ambient_exception_properties
 
 from products.warehouse_sources.backend.temporal.data_imports.sources.common import job_context
@@ -5,6 +7,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.htt
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import (
     bind_job_context,
     current_job_context,
+    isolated_job_context,
     scoped_job_context,
 )
 
@@ -19,17 +22,21 @@ def test_http_context_shim_reexports_neutral_module():
 
 def test_scoped_job_context_sets_and_resets():
     assert current_job_context() is None
-    with scoped_job_context(
-        team_id=1,
-        source_type="google_ads",
-        external_data_source_id="s",
-        external_data_schema_id="sc",
-        external_data_job_id="j",
-    ) as ctx:
-        assert current_job_context() is ctx
-        assert ctx.team_id == 1
-        assert ctx.source_type == "google_ads"
-    assert current_job_context() is None
+    # The load consumer binds its own batch log fields before the loader nests a sync inside them.
+    with isolated_job_context(), bound_contextvars(external_data_schema_id="outer", batch_id="b-1"):
+        with scoped_job_context(
+            team_id=1,
+            source_type="google_ads",
+            external_data_source_id="s",
+            external_data_schema_id="sc",
+            external_data_job_id="j",
+        ) as ctx:
+            assert current_job_context() is ctx
+            assert ctx.team_id == 1
+            assert ctx.source_type == "google_ads"
+            assert get_contextvars()["external_data_schema_id"] == "sc"
+        assert current_job_context() is None
+        assert get_contextvars() == {"external_data_schema_id": "outer", "batch_id": "b-1"}
 
 
 def test_scoped_job_context_binds_and_clears_exception_properties():

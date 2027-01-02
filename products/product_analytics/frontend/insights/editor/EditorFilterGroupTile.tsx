@@ -59,6 +59,7 @@ export function EditorFilterGroupTile({
                     {headerExtra}
                 </div>
             )}
+            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
             <div
                 className="grid transition-all duration-200 ease-in-out min-w-0"
                 style={{ gridTemplateRows: isRowExpanded ? '1fr' : '0fr' }}

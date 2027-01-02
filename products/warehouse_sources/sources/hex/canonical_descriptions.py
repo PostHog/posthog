@@ -142,4 +142,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updatedAt": "UTC timestamp of when the thread was last updated.",
         },
     },
+    "topics": {
+        "description": "A topic in the Hex workspace that agent threads are tagged with.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique ID for the topic. Matches the topic ids in the threads table.",
+            "name": "Name of the topic.",
+        },
+    },
+    "draft_guides": {
+        "description": "A draft guide file in the Hex workspace that is not yet published.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": "Unique ID for the draft guide file.",
+            "filePath": "File path of the draft guide.",
+        },
+    },
 }

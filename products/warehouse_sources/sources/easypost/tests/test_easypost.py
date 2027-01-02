@@ -12,7 +12,7 @@ from products.warehouse_sources.sources.easypost.easypost import (
     _parse_datetime,
     validate_credentials,
 )
-from products.warehouse_sources.sources.easypost.settings import EASYPOST_ENDPOINTS, ENDPOINTS
+from products.warehouse_sources.sources.easypost.settings import EASYPOST_ENDPOINTS
 from products.warehouse_sources.sources.easypost.source import EasypostSource
 from products.warehouse_sources.sources.sdk.testing import (
     RecordedRequest,
@@ -34,7 +34,7 @@ def _ts(value: datetime) -> str:
 
 
 def _easypost_list_api(
-    records: list[dict[str, Any]], *, inclusive_bounds: bool = False
+    records: list[dict[str, Any]], *, inclusive_bounds: bool = False, collection_key: str = "shipments"
 ) -> Callable[[RecordedRequest], ScriptedResponse]:
     def sort_key(record: dict[str, Any]) -> tuple[str, str]:
         return record["created_at"], record["id"]
@@ -59,7 +59,7 @@ def _easypost_list_api(
         if before_id is not None:
             matching = [record for record in matching if sort_key(record) < sort_key(by_id[before_id])]
         page_size = int(request.param("page_size") or 20)
-        return ScriptedResponse(json={"shipments": matching[:page_size], "has_more": len(matching) > page_size})
+        return ScriptedResponse(json={collection_key: matching[:page_size], "has_more": len(matching) > page_size})
 
     return respond
 
@@ -229,6 +229,107 @@ class TestUspsClaims:
         assert result.params("end_datetime") == [None, None]
 
 
+def _claims_with_messages_api(
+    claims: list[dict[str, Any]], messages: dict[str, list[dict[str, Any]]]
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    list_claims = _easypost_list_api(claims, collection_key="claims")
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == "/v2/claims":
+            return list_claims(request)
+        claim_id = request.path.split("/")[3]
+        if claim_id not in messages:
+            return ScriptedResponse(status=404, json={"error": {"code": "NOT_FOUND"}})
+        thread = messages[claim_id]
+        after_id = request.param("after_id")
+        if after_id is not None:
+            thread = thread[[message["id"] for message in thread].index(after_id) + 1 :]
+        page_size = int(request.param("page_size") or 20)
+        return ScriptedResponse(json={"messages": thread[:page_size], "has_more": len(thread) > page_size})
+
+    return respond
+
+
+class TestClaimMessages:
+    @time_machine.travel(NOW, tick=False)
+    def test_reads_every_thread_of_every_claim(self) -> None:
+        claims = [
+            {"id": "clm_new", "created_at": _ts(NOW - timedelta(days=2))},
+            {"id": "clm_quiet", "created_at": _ts(NOW - timedelta(days=3))},
+            {"id": "clm_gone", "created_at": _ts(NOW - timedelta(days=4))},
+            {"id": "clm_old", "created_at": "2020-05-01T00:00:00Z"},
+        ]
+        long_thread = [{"id": f"cmsg_{i:03}", "created_at": "2024-02-27T00:00:00Z"} for i in range(150)]
+        messages = {
+            "clm_new": long_thread,
+            "clm_quiet": [],
+            # The API echoes `claim_id`; a row without it still gets the parent id.
+            "clm_old": [{"id": "cmsg_old", "claim_id": "clm_old", "created_at": "2020-05-02T00:00:00Z"}],
+        }
+        result = _driver().run("claim_messages", _claims_with_messages_api(claims, messages))
+        assert result.raised is None
+        assert [(row["claim_id"], row["id"]) for row in result.rows] == [
+            *(("clm_new", message["id"]) for message in long_thread),
+            ("clm_old", "cmsg_old"),
+        ]
+        thread_requests = [r for r in result.requests if r.path == "/v2/claims/clm_new/messages"]
+        assert [r.param("after_id") for r in thread_requests] == [None, "cmsg_099"]
+        assert result.response is not None
+        assert result.response.sort_mode is None
+
+    @time_machine.travel(NOW, tick=False)
+    def test_resumes_from_the_saved_claims_page(self) -> None:
+        claims = [
+            {"id": "clm_3", "created_at": "2024-01-28T00:00:00Z"},
+            {"id": "clm_2", "created_at": "2024-01-25T00:00:00Z"},
+            {"id": "clm_1", "created_at": "2024-01-20T00:00:00Z"},
+        ]
+        messages = {claim["id"]: [{"id": f"cmsg_{claim['id']}"}] for claim in claims}
+        result = _driver().run(
+            "claim_messages",
+            _claims_with_messages_api(claims, messages),
+            resume_state=EasypostResumeConfig(before_id="clm_3", window_end="2024-02-01T00:00:00Z"),
+        )
+        assert result.raised is None
+        assert [row["claim_id"] for row in result.rows] == ["clm_2", "clm_1"]
+        assert result.requests[0].param("before_id") == "clm_3"
+        assert result.requests[0].param("end_datetime") == "2024-02-01T00:00:01Z"
+
+
+def _payout_report(month: str) -> dict[str, Any]:
+    return {"id": f"cps_{month}", "object": "ClaimPayoutReport", "period": month, "claims": []}
+
+
+class TestClaimPayoutReports:
+    @parameterized.expand(
+        [
+            ("full_walk", None, ["2024-07", "2024-08", "2024-09"], ["2024-08", "2024-09", "2024-10"]),
+            ("resume_mid_walk", EasypostResumeConfig(path_value="2024-09"), ["2024-09"], ["2024-10"]),
+            ("resume_after_last_month", EasypostResumeConfig(path_value="2024-10"), [], []),
+        ]
+    )
+    @time_machine.travel(datetime(2024, 10, 15, tzinfo=UTC), tick=False)
+    def test_walks_each_closed_month_and_skips_missing_snapshots(
+        self,
+        _name: str,
+        resume_state: EasypostResumeConfig | None,
+        expected_months: list[str],
+        expected_cursors: list[str],
+    ) -> None:
+        # The current month is not closed yet, and a month with no snapshot answers 404.
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            month = request.path.rsplit("/", 1)[-1]
+            if month == "2024-08":
+                return ScriptedResponse(status=404, json={"error": {"code": "NOT_FOUND"}})
+            return ScriptedResponse(json=_payout_report(month))
+
+        result = _driver().run("claim_payout_reports", respond, resume_state=resume_state)
+        assert result.raised is None
+        assert result.paths == [f"/v2/claim_payout_reports/{month}" for month in expected_months]
+        assert [row["period"] for row in result.rows] == [m for m in expected_months if m != "2024-08"]
+        assert result.saved_states == [EasypostResumeConfig(path_value=month) for month in expected_cursors]
+
+
 REPORT_TYPES = EASYPOST_ENDPOINTS["reports"].path_values
 
 
@@ -349,7 +450,13 @@ class TestGetRowsRedaction:
 
 
 class TestEasypostSource:
-    @parameterized.expand([(name,) for name in ENDPOINTS if not EASYPOST_ENDPOINTS[name].ascending])
+    @parameterized.expand(
+        [
+            (name,)
+            for name, config in EASYPOST_ENDPOINTS.items()
+            if not (config.ascending or config.parent_endpoint or config.first_month)
+        ]
+    )
     def test_source_response_shape(self, endpoint: str) -> None:
         config = EASYPOST_ENDPOINTS[endpoint]
         payload: Any = [] if config.returns_bare_list else {config.response_key or endpoint: [], "has_more": False}

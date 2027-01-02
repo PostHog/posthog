@@ -77,6 +77,8 @@ import type {
     PatchedLicenseKeyApi,
     ProjectBillingUsageStatusApi,
     ProjectUsageSummaryApi,
+    SelfBuildCostApi,
+    SelfBuildCostRequestApi,
 } from './api.schemas'
 
 // https://stackoverflow.com/questions/49579094/typescript-conditional-types-filter-out-readonly-properties-pick-only-requir/49579497#49579497
@@ -1313,6 +1315,27 @@ export const billingProjectList = async (
     return apiMutator<BillingProjectsApi>(getBillingProjectListUrl(organizationId), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getBillingSelfBuildCostCreateUrl = (organizationId: string) => {
+    return `/api/organizations/${organizationId}/billing/self_build_cost/`
+}
+
+/**
+ * Runs PostHog's build-vs-buy cost model on the organization's own usage, bill and price tiers. It reads only, despite the POST.
+ * @summary Estimate what building or self-hosting would cost against PostHog
+ */
+export const billingSelfBuildCostCreate = async (
+    organizationId: string,
+    selfBuildCostRequestApi?: SelfBuildCostRequestApi,
+    options?: RequestInit
+): Promise<SelfBuildCostApi> => {
+    return apiMutator<SelfBuildCostApi>(getBillingSelfBuildCostCreateUrl(organizationId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(selfBuildCostRequestApi),
     })
 }
 

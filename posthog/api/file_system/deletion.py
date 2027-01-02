@@ -127,7 +127,12 @@ def register_file_system_type(
     allow_restore: bool | None = None,
     undo_message: str = "",
 ) -> None:
-    """Register a model that participates in the file system."""
+    """Register the model behind a file system type, by its Django app label and model name.
+
+    Core then queries, deletes and restores rows of that model, so a call from a product hands the
+    product's tables to core. Hoglint's `model-registrations` rule blocks a new call from another
+    package, and `hoglint.ledger` keeps the existing ones as debt.
+    """
 
     resolved_manager = manager_name or _default_manager_name(app_label, model_name)
     _MODEL_REGISTRY[type_string] = ModelRegistration(

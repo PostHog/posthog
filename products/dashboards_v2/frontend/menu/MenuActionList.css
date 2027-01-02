@@ -17,6 +17,13 @@
     color: var(--muted-foreground);
 }
 
+.MenuActionList__section-reason {
+    padding: 0 0.5rem 0.25rem;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+}
+
 .MenuActionList__swatches {
     display: flex;
     flex-wrap: wrap;
@@ -79,4 +86,9 @@
     display: inline-flex;
     flex-shrink: 0;
     font-size: 1rem;
+}
+
+/* Lines the form up with the menu's entries. */
+.MenuActionList__form {
+    padding: 0 0.5rem 0.25rem;
 }

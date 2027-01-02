@@ -12,6 +12,8 @@ from posthog.test.base import (
 )
 from unittest.mock import Mock, patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
 from posthog.schema import (
@@ -34,15 +36,18 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
+from posthog.hogql.database.database import Database
 from posthog.hogql.database.schema.persons import _is_virtual_field_requiring_join
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_select
 from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.property_metadata import PropertyMetadata
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.execute import sync_execute
 from posthog.clickhouse.workload import Workload
 from posthog.hogql_queries.actors_query_runner import ActorsQueryRunner
+from posthog.models import Organization, Team
 from posthog.models.person.util import create_person
 from posthog.uuidt import UUIDT
 
@@ -390,6 +395,34 @@ class TestPersonIdPushdownPrinting(APIBaseTest):
         )
 
         assert (sample in _persons_semi_join(sql)) == copied
+
+
+class TestPersonFilterPushdownPrinting(SimpleTestCase):
+    @parameterized.expand([("ASC",), ("DESC",)])
+    def test_bounded_person_sample_filters_before_deduplication(self, order: str) -> None:
+        context = HogQLContext(
+            team_id=1,
+            team=Team(id=1, organization=Organization()),
+            database=Database(),
+            enable_select_queries=True,
+            use_new_events_schema=False,
+            apply_events_retention_floor=False,
+            modifiers=HogQLQueryModifiers(personsArgMaxVersion=PersonsArgMaxVersion.V2),
+            restricted_properties=set(),
+        )
+        query = parse_select(
+            f"""
+            SELECT id, properties FROM persons
+            WHERE properties.email IS NOT NULL
+                AND id IN (SELECT id FROM raw_persons ORDER BY id {order} LIMIT 10000)
+            ORDER BY id LIMIT 25
+            """
+        )
+        with patch("posthog.hogql.transforms.property_types.load_property_metadata", return_value=PropertyMetadata()):
+            sql, _ = prepare_and_print_ast(query, context, dialect="clickhouse")
+
+        _, _, where_optimization = sql.partition("FROM person AS where_optimization")
+        self.assertIn(f"{order} LIMIT 10000", where_optimization.partition("GROUP BY")[0])
 
 
 class TestPersonsV2LimitPushDown(ClickhouseTestMixin, APIBaseTest):

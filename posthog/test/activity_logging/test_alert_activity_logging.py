@@ -16,7 +16,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         self.assertIsNotNone(log.detail)
 
     def test_alert_configuration_update_activity_logging(self):
-        alert = self.create_alert_configuration("Original alert")
+        alert = self.create_insight_owned_alert_configuration("Original alert")
 
         self.update_alert_configuration(alert["id"], {"name": "Updated alert"})
 
@@ -84,7 +84,9 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         self.assertEqual(context2["insight_id"], insight["id"])
 
     def test_alert_configuration_field_change_tracking(self):
-        alert = self.create_alert_configuration("Alert for field tracking", enabled=True, calculation_interval="daily")
+        alert = self.create_insight_owned_alert_configuration(
+            "Alert for field tracking", enabled=True, calculation_interval="daily"
+        )
 
         # Test enabled field changes
         self.update_alert_configuration(alert["id"], {"enabled": False})
@@ -150,7 +152,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         self.assertEqual(interval_change["after"], "hourly")
 
     def test_alert_schedule_start_time_change_is_logged(self):
-        alert = self.create_alert_configuration("Alert with schedule start time")
+        alert = self.create_insight_owned_alert_configuration("Alert with schedule start time")
 
         self.update_alert_configuration(alert["id"], {"schedule_start_time": "08:02"})
 
@@ -171,7 +173,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         self.assertIsNotNone(schedule_change)
 
     def test_alert_configuration_threshold_update_logging(self):
-        alert = self.create_alert_configuration(
+        alert = self.create_insight_owned_alert_configuration(
             name="Alert for threshold update",
             threshold={"configuration": {"type": "absolute", "bounds": {"lower": 100, "upper": 1000}}},
         )
@@ -192,12 +194,12 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         alert = self.create_alert_configuration("Test alert properties")
 
         log = ActivityLog.objects.filter(
-            team_id=self.team.id, scope="AlertConfiguration", item_id=str(alert["id"]), activity="created"
+            team_id=self.team.id, scope="PlatformAlertConfiguration", item_id=str(alert["id"]), activity="created"
         ).first()
 
         self.assertIsNotNone(log)
         assert log is not None
-        self.assertEqual(log.scope, "AlertConfiguration")
+        self.assertEqual(log.scope, "PlatformAlertConfiguration")
         self.assertEqual(log.activity, "created")
         self.assertEqual(log.item_id, str(alert["id"]))
         self.assertEqual(log.team_id, self.team.id)
@@ -213,7 +215,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
         self.assertIsNotNone(detail.get("changes"))
 
     def test_threshold_activity_logging(self):
-        alert = self.create_alert_configuration(
+        alert = self.create_insight_owned_alert_configuration(
             name="Alert with threshold",
             threshold={"configuration": {"type": "absolute", "bounds": {"lower": 100, "upper": 500}}},
         )
@@ -247,7 +249,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
 
         from products.alerts.backend.models.alert import AlertSubscription
 
-        alert = self.create_alert_configuration("Alert for subscription")
+        alert = self.create_insight_owned_alert_configuration("Alert for subscription")
         other_user = User.objects.create_and_join(
             organization=self.organization,
             email="subscriber@posthog.com",
@@ -273,7 +275,7 @@ class TestAlertActivityLogging(ActivityLogTestHelper):
 
         from products.alerts.backend.models.alert import AlertSubscription
 
-        alert = self.create_alert_configuration("Alert for deletion")
+        alert = self.create_insight_owned_alert_configuration("Alert for deletion")
         other_user = User.objects.create_and_join(
             organization=self.organization,
             email="to_delete@posthog.com",

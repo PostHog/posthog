@@ -309,4 +309,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "LastModifiedDate": "When the relationship role was last modified.",
         },
     },
+    "Groups": {
+        "description": "A constituent group used to segment donors.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier for the group.",
+            "Name": "Name of the group.",
+            "Description": "Description of the group.",
+        },
+    },
+    "WalletItems": {
+        "description": "A stored payment method of a constituent, such as a credit card or bank account, linked to a payment processor.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier for the wallet item.",
+            "AccountId": "ID of the constituent that owns the payment method.",
+            "TransactionProcessorAccountId": "ID of the payment processor the payment method is stored with.",
+            "Type": "Kind of payment method: CreditCard, Eft, ApplePay, or GooglePay.",
+            "CreditCardType": "Card brand, such as Visa or MasterCard, for card payment methods.",
+            "CreditCardLastFour": "Last four digits of the card number.",
+            "CreditCardExpiration": "Expiration date of the card.",
+            "EftAccountType": "Bank account type, Checking or Savings, for EFT payment methods.",
+            "EftAccountLastFour": "Last four digits of the bank account number.",
+            "EftRoutingNumber": "Routing number of the bank.",
+        },
+    },
+    "EmailInterests": {
+        "description": "An email interest category that constituents can opt in to or out of.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "Id": "Unique identifier for the email interest.",
+            "Name": "Name of the email interest.",
+            "IsSurveyEmailInterest": "Whether this email interest is for Bloomerang donor surveys.",
+            "IsActive": "Whether the email interest is active.",
+            "IsDefault": "Whether the email interest is the default.",
+            "SortIndex": "Position of the email interest in pick lists.",
+        },
+    },
 }

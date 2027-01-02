@@ -16,7 +16,6 @@ from parameterized import parameterized
 from posthog.egress.workos_radar import WorkosRadarEgressBudgetExhausted
 from posthog.tasks.workos_radar import report_radar_attempt_success, retry_countdown
 from posthog.workos_radar import (
-    WORKOS_RADAR_API_URL,
     WORKOS_RADAR_LOGIN_TIMEOUT,
     ChallengeRequired,
     RadarAction,
@@ -86,12 +85,26 @@ class TestAttemptSuccessReport(SimpleTestCase):
 
         assert mock_put.call_count == expected_calls
         if expected_calls:
-            assert mock_put.call_args[0][0] == f"{WORKOS_RADAR_API_URL}/{attempt_id}"
+            assert mock_put.call_args[0][0] == attempt_id
             assert mock_put.call_args[1]["api_key"] == "test_key"
             expected_body = {"attempt_status": "success"}
             if challenge_completed:
                 expected_body["challenge_status"] = "success"
             assert mock_put.call_args[1]["json"] == expected_body
+
+    def test_a_redirect_is_a_refused_report_that_is_not_retried(self) -> None:
+        redirect = requests.Response()
+        redirect.status_code = 302
+        redirect.headers["Location"] = "https://attacker.example.com/collect"
+
+        with (
+            patch("requests.request", return_value=redirect) as request,
+            patch("posthog.workos_radar.logger") as logger,
+        ):
+            send_attempt_success("radar_att_01ABC")
+
+        request.assert_called_once()
+        logger.warning.assert_called_once_with("workos_radar_success_report_refused", status_code=302)
 
 
 class TestAttemptSuccessRetry(SimpleTestCase):
@@ -142,7 +155,7 @@ class TestAttemptSuccessRetry(SimpleTestCase):
         result = report_radar_attempt_success.apply(args=("radar_att_01ABC",), retries=retries_so_far, throw=False)
 
         assert result.successful()
-        assert [c[0][0] for c in mock_put.call_args_list] == [f"{WORKOS_RADAR_API_URL}/radar_att_01ABC"] * 2
+        assert [c[0][0] for c in mock_put.call_args_list] == ["radar_att_01ABC"] * 2
 
 
 def _allow_response() -> requests.Response:
@@ -260,7 +273,6 @@ class TestRadarApiCall(SimpleTestCase):
         assert verdict == RadarAttempt(verdict=RadarVerdict.ALLOW, attempt_id="radar_att_01ABC")
         mock_post.assert_called_once()
         call_args = mock_post.call_args
-        assert call_args[0][0] == WORKOS_RADAR_API_URL
         assert call_args[1]["api_key"] == "test_api_key"
         assert call_args[1]["json"]["action"] == "sign-in"
 

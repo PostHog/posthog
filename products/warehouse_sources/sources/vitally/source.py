@@ -26,6 +26,7 @@ from products.warehouse_sources.sources.vitally.settings import (
     CUSTOM_OBJECT_SCHEMA_PREFIX,
     ENDPOINTS as VITALLY_ENDPOINTS,
     INCREMENTAL_FIELDS as VITALLY_INCREMENTAL_FIELDS,
+    PRIMARY_KEYS,
     UNPARTITIONED_ENDPOINTS,
     UPDATED_AT_INCREMENTAL_FIELD,
 )
@@ -174,7 +175,7 @@ class VitallySource(ResumableSource[VitallySourceConfig, VitallyResumeConfig]):
                 logger=inputs.logger,
                 resumable_source_manager=resumable_source_manager,
             ),
-            primary_keys=["id"],
+            primary_keys=PRIMARY_KEYS.get(inputs.schema_name, ["id"]),
             partition_count=1 if is_partitioned else None,  # this enables partitioning
             partition_size=1 if is_partitioned else None,  # this enables partitioning
             partition_mode="datetime" if is_partitioned else None,

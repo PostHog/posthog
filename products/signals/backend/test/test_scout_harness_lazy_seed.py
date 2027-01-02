@@ -825,43 +825,6 @@ class TestShippedStructuredOutputSchemas:
             with pytest.raises(InvalidStructuredOutputError):
                 _validate_records([StructuredOutputRecord(payload=rejected)], schema)
 
-    def test_dreaming_schema_accepts_a_change_record_and_refuses_entry_content(self) -> None:
-        schema = canonical_structured_output_schema_for(MEMORY_UPKEEP_SCOUT)
-        assert schema is not None
-
-        retire = {
-            "dream_record_version": "1",
-            "dream_owner_skill": "signals-scout-example",
-            "dream_action": "retire",
-            "dream_key": "noise:example:checkout-alert",
-            "dream_reason": "stale",
-            "dream_content_chars_before": 840,
-            "dream_content_chars_after": 840,
-            "dream_entry_age_days": 41.5,
-            "dream_evidence": "alert is deleted, read with alert-get",
-        }
-        evidence = {
-            **retire,
-            "dream_action": "write_candidate",
-            "dream_key": f"{DREAM_EVIDENCE_KEY_PREFIX}area:checkout",
-            "dream_reason": "verdict_placed",
-            "dream_content_chars_before": None,
-            "dream_entry_age_days": None,
-            "dream_evidence": "report 01a2-example dismissed",
-        }
-        _validate_records(
-            [
-                StructuredOutputRecord(payload=payload, subject="signals-scout-example")
-                for payload in (retire, evidence)
-            ],
-            schema,
-        )
-        # Entries can hold customer data, and these records land in the project's event stream,
-        # so the schema stays closed to any field that could carry an entry's content.
-        for rejected in ({**retire, "dream_content": "the entry body"}, {**retire, "dream_action": "forget"}):
-            with pytest.raises(InvalidStructuredOutputError):
-                _validate_records([StructuredOutputRecord(payload=rejected)], schema)
-
 
 class TestShippedMemoryUpkeepScout:
     def test_skill_matches_the_names_the_harness_prompt_uses(self) -> None:

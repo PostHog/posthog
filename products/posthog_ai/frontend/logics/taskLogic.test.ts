@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { lemonToast } from '@posthog/lemon-ui'
 
@@ -232,6 +233,7 @@ describe('taskLogic', () => {
 
             logic = taskLogic({ taskId: 'task-123' })
             logic.mount()
+            const capture = jest.spyOn(posthog, 'capture')
 
             const taskWithRun: Task = {
                 ...mockTask,
@@ -262,6 +264,14 @@ describe('taskLogic', () => {
 
             const updated = tasksLogicInstance.values.tasks.find((t) => t.id === 'task-123')
             expect(updated?.latest_run?.id).toBe('run-456')
+            expect(capture).toHaveBeenCalledWith(
+                'Task run started',
+                expect.objectContaining({ task_id: 'task-123', execution_type: 'cloud', surface: 'web' })
+            )
+            expect(capture).toHaveBeenCalledWith(
+                'Prompt sent',
+                expect.objectContaining({ task_id: 'task-123', is_initial: true, send_type: 'new' })
+            )
             tasksLogicInstance.unmount()
         })
     })

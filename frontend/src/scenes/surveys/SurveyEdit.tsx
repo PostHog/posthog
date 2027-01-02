@@ -74,6 +74,7 @@ import { SurveyUrlAudienceEstimate } from './components/SurveyUrlAudienceEstimat
 import {
     BACK_BUTTON_DEFAULT_TEXT,
     INTRO_SCREEN_PAGE_INDEX,
+    SKIP_BUTTON_DEFAULT_TEXT,
     SURVEY_TYPE_LABEL_MAP,
     SurveyMatchTypeLabels,
     defaultSurveyFieldValues,
@@ -260,6 +261,7 @@ function formatFieldName(field: string): string {
         introScreenDescription: 'Intro screen description',
         introScreenButtonText: 'Intro screen button text',
         backButtonText: 'Back button text',
+        skipButtonText: 'Skip button text',
         question: 'Question text',
         buttonText: 'Button text',
         lowerBoundLabel: 'Lower bound label',
@@ -1336,6 +1338,37 @@ export default function SurveyEdit({ id }: { id: string }): JSX.Element {
                                                             })
                                                         }}
                                                         className={getFieldErrorClass('backButtonText')}
+                                                    />
+                                                </LemonField.Pure>
+                                            ) : null}
+                                            {activeEditingLanguage &&
+                                            survey.questions.some((question) => question.optional) ? (
+                                                <LemonField.Pure
+                                                    label={getFieldLabel('Skip button text', 'skipButtonText')}
+                                                    className="mt-2 max-w-xs"
+                                                >
+                                                    <LemonInput
+                                                        value={
+                                                            surveyTranslations[activeEditingLanguage]?.skipButtonText ??
+                                                            ''
+                                                        }
+                                                        placeholder={
+                                                            survey.appearance?.skipButtonText ||
+                                                            SKIP_BUTTON_DEFAULT_TEXT
+                                                        }
+                                                        onChange={(skipButtonText) => {
+                                                            clearAiGeneratedTranslationField(
+                                                                `translations.${activeEditingLanguage}.skipButtonText`
+                                                            )
+                                                            setSurveyValue('translations', {
+                                                                ...surveyTranslations,
+                                                                [activeEditingLanguage]: {
+                                                                    ...surveyTranslations[activeEditingLanguage],
+                                                                    skipButtonText: skipButtonText || undefined,
+                                                                },
+                                                            })
+                                                        }}
+                                                        className={getFieldErrorClass('skipButtonText')}
                                                     />
                                                 </LemonField.Pure>
                                             ) : null}

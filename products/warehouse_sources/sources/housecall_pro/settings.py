@@ -40,7 +40,7 @@ class HousecallProEndpointConfig:
 
 # Housecall Pro REST API (https://api.housecallpro.com). Every list endpoint supports page-number
 # pagination (`page`, `page_size`) and reports `total_pages` in the body. The per-job endpoints
-# (appointments, line items) are the exception: they return the whole list in one body.
+# (appointments, line items, input materials) are the exception: they return the whole list in one body.
 #
 # Only Invoices documents a genuine server-side timestamp filter (`created_at_min`), so it's the
 # only endpoint marked incremental. The others (Customers, Jobs, Estimates, Leads) accept
@@ -106,6 +106,12 @@ HOUSECALL_PRO_ENDPOINTS: dict[str, HousecallProEndpointConfig] = {
         response_key="job_types",
         incremental_fields=[],
     ),
+    "lead_sources": HousecallProEndpointConfig(
+        name="lead_sources",
+        path="/lead_sources",
+        response_key="lead_sources",
+        incremental_fields=[],
+    ),
     "pipeline_statuses": HousecallProEndpointConfig(
         name="pipeline_statuses",
         path="/pipeline/statuses",
@@ -138,6 +144,22 @@ HOUSECALL_PRO_ENDPOINTS: dict[str, HousecallProEndpointConfig] = {
         response_key="data",
         incremental_fields=[],
         primary_keys=["job_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="jobs",
+            resolve_param="job_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "job_id"},
+            parent_params={"page_size": PAGE_SIZE},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
+    "job_input_materials": HousecallProEndpointConfig(
+        name="job_input_materials",
+        path="/jobs/{job_id}/job_input_materials",
+        response_key="job_input_materials",
+        incremental_fields=[],
+        primary_keys=["job_id", "uuid"],
         fanout=DependentEndpointConfig(
             parent_name="jobs",
             resolve_param="job_id",

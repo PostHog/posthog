@@ -72,6 +72,7 @@ export enum Scene {
     ErrorTracking = 'ErrorTracking',
     ErrorTrackingFingerprint = 'ErrorTrackingFingerprint',
     ErrorTrackingIssue = 'ErrorTrackingIssue',
+    // pinned: posthog/hogql_queries/utils/event_usage.py matches this value, so a rename makes the page count as usage again
     EventDefinition = 'EventDefinition',
     EventDefinitions = 'EventDefinitions',
     EventDefinitionEdit = 'EventDefinitionEdit',
@@ -156,6 +157,7 @@ export enum Scene {
     PreflightCheck = 'PreflightCheck',
     ProjectCreateFirst = 'ProjectCreate',
     ProjectHomepage = 'ProjectHomepage',
+    // pinned: posthog/hogql_queries/utils/event_usage.py matches this value, so a rename makes the page count as usage again
     PropertyDefinition = 'PropertyDefinition',
     PropertyDefinitions = 'PropertyDefinitions',
     PropertyDefinitionEdit = 'PropertyDefinitionEdit',

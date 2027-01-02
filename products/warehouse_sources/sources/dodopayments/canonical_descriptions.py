@@ -663,4 +663,28 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "unit": "Unit label of the credit entitlement, for example API Calls or Tokens.",
         },
     },
+    "product_short_links": {
+        "description": "Short checkout URLs with custom slugs that the business created for its products.",
+        "docs_url": f"{_DOCS_ROOT}/products/get-products-short-links",
+        "columns": {
+            "short_url": "The short URL.",
+            "full_url": "The full checkout URL that the short URL redirects to.",
+            "product_id": "Product the short link is for.",
+            "created_at": "Timestamp when the short link was created.",
+        },
+    },
+    "product_localized_prices": {
+        "description": "The active localized price rules of each product, by currency or by country.",
+        "docs_url": f"{_DOCS_ROOT}/products/get-products-localized-prices",
+        "columns": {
+            "id": "Unique identifier for the localized price.",
+            "product_id": "Product the localized price belongs to.",
+            "amount": "Amount in the smallest currency unit (for example cents).",
+            "currency": "Currency to charge in.",
+            "mode": "Pricing mode of the rule: by_currency or by_country.",
+            "country_code": "Country the rule applies to. Only set when mode is by_country.",
+            "created_at": "Timestamp when the localized price was created.",
+            "updated_at": "Timestamp when the localized price was last updated.",
+        },
+    },
 }

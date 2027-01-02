@@ -16,6 +16,7 @@ from posthog.api.utils import action
 from posthog.integrations import IntegrationManager
 from posthog.permissions import TeamMemberAdminManagementPermission
 
+from products.warehouse_sources.backend.facade.connector_executor import get_executor
 from products.warehouse_sources.backend.facade.source_management import (
     CredentialAccountsMixin,
     IntegrationAccountListingError,
@@ -161,7 +162,9 @@ class ExternalDataSourceOAuthAccountsMixin(base.ExternalDataSourceViewSetBase):
             return Response(cached)
 
         try:
-            accounts = source.get_oauth_accounts(integration_id_int, self.team_id, search=search)
+            accounts = get_executor(self.team_id).list_accounts(
+                source_type, self.team_id, kind="oauth", integration_id=integration_id_int, search=search
+            )
         except NotImplementedError:
             # An OAuth source that hasn't implemented account listing yet (passes the isinstance check).
             raise ValidationError(f"Source type {source_type} does not support listing OAuth accounts")
@@ -227,7 +230,9 @@ class ExternalDataSourceOAuthAccountsMixin(base.ExternalDataSourceViewSetBase):
             raise ValidationError("Fill in the credentials above to list accounts.")
 
         try:
-            accounts = source.get_credential_accounts(config, self.team_id, api_version=data.get("api_version"))
+            accounts = get_executor(self.team_id).list_accounts(
+                source_type, self.team_id, kind="credential", config=config, api_version=data.get("api_version")
+            )
         except NotImplementedError:
             raise ValidationError(f"Source type {source_type} does not support listing accounts from credentials")
         except IntegrationAccountListingError as e:

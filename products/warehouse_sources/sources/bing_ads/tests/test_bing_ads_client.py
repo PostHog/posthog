@@ -6,6 +6,7 @@ import tempfile
 import pytest
 from unittest import mock
 
+from parameterized import parameterized
 from suds import WebFault
 
 from products.warehouse_sources.sources.bing_ads.client import BingAdsClient, extract_webfault_detail
@@ -280,6 +281,45 @@ class TestBingAdsClient:
         # A private, already-existing directory means the SDK's racy makedirs never runs.
         assert captured["working_directory"] != shared_default
         assert captured["created_by_sdk"] is False
+
+    @parameterized.expand(
+        [
+            (
+                BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT,
+                "Daily",
+                {"TimePeriod": "2024-03-15", "CampaignId": "1"},
+                {"TimePeriod": "2024-03-15", "CampaignId": "1"},
+            ),
+            (
+                BingAdsResource.CAMPAIGN_PERFORMANCE_REPORT_HOURLY,
+                "Hourly",
+                {"TimePeriod": "3/15/2024 12:00:00 AM|7", "CampaignId": "1"},
+                {"TimePeriod": "2024-03-15", "Hour": 7, "CampaignId": "1"},
+            ),
+        ]
+    )
+    @mock.patch("products.warehouse_sources.sources.bing_ads.client.iter_report_row_pages")
+    @mock.patch("products.warehouse_sources.sources.bing_ads.client.reporting")
+    def test_get_performance_report_requests_and_shapes_the_table_aggregation(
+        self, resource, expected_aggregation, raw_row, expected_row, mock_reporting, mock_iter_pages
+    ):
+        mock_iter_pages.return_value = iter([[raw_row]])
+
+        client = BingAdsClient(
+            self.access_token, self.refresh_token, self.developer_token, self.client_id, self.client_secret
+        )
+        pages = list(
+            client.get_performance_report(
+                resource=resource,
+                account_id=self.account_id,
+                customer_id=self.customer_id,
+                start_date=dt.datetime(2024, 3, 1),
+                end_date=dt.datetime(2024, 3, 31),
+            )
+        )
+
+        assert mock_iter_pages.call_args.kwargs["report_request"].Aggregation == expected_aggregation
+        assert pages == [[expected_row]]
 
     @mock.patch("products.warehouse_sources.sources.bing_ads.client.ServiceClient")
     def test_get_campaigns_success(self, mock_service_client):

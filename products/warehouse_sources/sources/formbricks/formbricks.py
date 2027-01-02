@@ -5,7 +5,7 @@ import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from typing import Any, Optional
-from urllib.parse import parse_qsl, urlencode, urlparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse
 
 import requests
 from structlog.types import FilteringBoundLogger
@@ -61,6 +61,11 @@ RESPONSE_TOO_LARGE_ERROR = "Formbricks response body was too large"
 RESPONSE_TOO_SLOW_ERROR = "Formbricks response download was too slow"
 # Cheap probe returning the environment/project the API key is scoped to.
 DEFAULT_PROBE_PATH = "/api/v1/management/me"
+# Returns the organization the API key belongs to; the Organizations API paths need its id.
+ORGANIZATION_PROBE_PATH = "/api/v2/me"
+ORGANIZATION_ACCESS_ERROR = "Formbricks API key has no organization read access"
+CLOUD_UNSUPPORTED_ERROR = "Formbricks endpoint is not supported on Formbricks Cloud"
+_CLOUD_UNSUPPORTED_MARKER = b"not supported on Formbricks Cloud"
 
 
 class FormbricksRetryableError(Exception):
@@ -76,6 +81,14 @@ class FormbricksResponseTooLargeError(Exception):
 
 
 class FormbricksResponseTooSlowError(Exception):
+    pass
+
+
+class FormbricksOrganizationAccessError(Exception):
+    pass
+
+
+class FormbricksCloudUnsupportedError(Exception):
     pass
 
 
@@ -230,18 +243,7 @@ def _safe_point_before_retry_wait(_state: RetryCallState) -> None:
     reach_safe_point()
 
 
-@retry_with_deadline(
-    retry=retry_if_exception_type((FormbricksRetryableError, requests.ReadTimeout, requests.ConnectionError)),
-    stop=stop_after_attempt(MAX_RETRIES),
-    wait=wait_exponential_jitter(initial=1, max=30),
-    before_sleep=_safe_point_before_retry_wait,
-    reraise=True,
-)
-def _fetch_page(
-    session: requests.Session,
-    url: str,
-    logger: FilteringBoundLogger,
-) -> list[dict[str, Any]]:
+def _get_payload(session: requests.Session, url: str, logger: FilteringBoundLogger) -> dict[str, Any]:
     # Don't follow redirects: a customer-controlled host could 3xx at an internal address (SSRF).
     # stream=True so the body isn't buffered until we cap it — see _read_capped_body.
     response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS, allow_redirects=False, stream=True)
@@ -259,6 +261,9 @@ def _fetch_page(
 
     body = _read_capped_body(response)
 
+    if response.status_code == 400 and _CLOUD_UNSUPPORTED_MARKER in body:
+        raise FormbricksCloudUnsupportedError(f"{CLOUD_UNSUPPORTED_ERROR}: {url}")
+
     if not response.ok:
         logger.error(
             f"Formbricks API error: status={response.status_code}, body={body.decode(errors='replace')}, url={url}"
@@ -269,11 +274,47 @@ def _fetch_page(
         data = json.loads(body or b"null")
     except ValueError:
         raise FormbricksRetryableError(f"Formbricks returned a non-JSON payload for {url}")
-    # Both v1 and v2 management endpoints wrap rows in {"data": [...]}.
-    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+    if not isinstance(data, dict):
         raise FormbricksRetryableError(f"Formbricks returned an unexpected payload for {url}: {type(data).__name__}")
+    return data
 
+
+_retry_transient = retry_with_deadline(
+    retry=retry_if_exception_type((FormbricksRetryableError, requests.ReadTimeout, requests.ConnectionError)),
+    stop=stop_after_attempt(MAX_RETRIES),
+    wait=wait_exponential_jitter(initial=1, max=30),
+    before_sleep=_safe_point_before_retry_wait,
+    reraise=True,
+)
+
+
+@_retry_transient
+def _fetch_page(
+    session: requests.Session,
+    url: str,
+    logger: FilteringBoundLogger,
+) -> list[dict[str, Any]]:
+    data = _get_payload(session, url, logger)
+    # Both v1 and v2 management endpoints wrap rows in {"data": [...]}.
+    if not isinstance(data.get("data"), list):
+        raise FormbricksRetryableError(f"Formbricks returned an unexpected payload for {url}: missing data list")
     return data["data"]
+
+
+@_retry_transient
+def _fetch_organization_id(session: requests.Session, host: str | None, logger: FilteringBoundLogger) -> str:
+    url = f"{normalize_host(host)}{ORGANIZATION_PROBE_PATH}"
+    try:
+        data = _get_payload(session, url, logger)
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code in (401, 403):
+            raise FormbricksOrganizationAccessError(ORGANIZATION_ACCESS_ERROR) from e
+        raise
+    me = data.get("data")
+    organization_id = me.get("organizationId") if isinstance(me, dict) else None
+    if not isinstance(organization_id, str) or not organization_id:
+        raise FormbricksRetryableError(f"Formbricks returned no organization id for {url}")
+    return organization_id
 
 
 def get_rows(
@@ -304,17 +345,21 @@ def get_rows(
 
     session = make_tracked_session(headers=_headers(api_key), redact_values=(api_key,))
 
-    params = _build_initial_params(
-        config, should_use_incremental_field, db_incremental_field_last_value, incremental_field
-    )
-    url = _build_url(host, config.path, params)
-
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and _is_same_host(resume.next_url, host):
         url = resume.next_url
         logger.debug(f"Formbricks: resuming {endpoint} from URL {url}")
-    elif resume is not None:
-        logger.warning("Formbricks: ignoring resume URL whose host does not match the configured host")
+    else:
+        if resume is not None:
+            logger.warning("Formbricks: ignoring resume URL whose host does not match the configured host")
+        path = config.path
+        if config.organization_scoped:
+            organization_id = _fetch_organization_id(session, host, logger)
+            path = path.format(organization_id=quote(organization_id, safe=""))
+        params = _build_initial_params(
+            config, should_use_incremental_field, db_incremental_field_last_value, incremental_field
+        )
+        url = _build_url(host, path, params)
 
     if not config.paginated:
         items = _fetch_page(session, url, logger)

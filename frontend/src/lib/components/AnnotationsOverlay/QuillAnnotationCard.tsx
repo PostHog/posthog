@@ -1,4 +1,4 @@
-import './AnnotationsOverlay.scss'
+import './AnnotationsPopover.scss'
 
 import { IconPencil, IconTrash } from '@posthog/icons'
 import { Badge, Button, Item, ItemActions, ItemContent, ItemHeader, ItemTitle, Text } from '@posthog/quill'

@@ -35,11 +35,11 @@ class ModelAliasBatch:
 
 
 def _checkpoint() -> None:
+    # Runs in a sync worker thread: an async activity can only heartbeat on its event loop, which Heartbeater does.
     if activity.is_cancelled():
         raise CancelledError()
     if activity.is_worker_shutdown():
         raise RuntimeError("Worker is shutting down")
-    activity.heartbeat()
 
 
 @activity.defn

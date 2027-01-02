@@ -1,3 +1,4 @@
+from django_otp.plugins.otp_totp.models import TOTPDevice
 from parameterized import parameterized
 
 from posthog.accessible_teams import AccessibleTeams
@@ -8,7 +9,9 @@ from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team_provisioning_config import TeamProvisioningConfig
 from posthog.models.user import User
 from posthog.personal_api_key_minting import mint_personal_api_key
+from posthog.test.authentication_checks import covers_authentication
 
+from ee.partners.stripe.api.provisioning.authentication import StripeRevokingBearerAuthentication
 from ee.partners.stripe.api.provisioning.core import maybe_create_provisioned_pat
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
 
@@ -108,6 +111,20 @@ class TestRemoveAndRotate(StripeProvisioningTestBase):
             )
         )
         assert actor_per_organization == {self.organization.id: self.user.id, other_organization.id: None}
+
+    @covers_authentication(StripeRevokingBearerAuthentication)
+    def test_remove_works_after_the_account_enrolls_2fa(self):
+        token = self._get_bearer_token()
+        assert (
+            self._post_signed_with_bearer(RESOURCES_URL, data={"service_id": "analytics"}, token=token).status_code
+            == 200
+        )
+        TOTPDevice.objects.create(user=self.user, name="default", confirmed=True)
+
+        res = self._post_signed_with_bearer(f"{RESOURCES_URL}/{self.team.id}/remove", token=token)
+
+        assert res.status_code == 200
+        assert not TeamProvisioningConfig.objects.filter(team=self.team).exists()
 
     def test_remove_detaches_resource_and_strips_token_scope(self):
         token = self._get_bearer_token()

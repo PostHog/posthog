@@ -11,12 +11,14 @@ from posthog.utils import str_to_bool
 # config must point at the same bucket/prefix) and read back by the API. Retention
 # is enforced by an S3 lifecycle rule on the prefix, not by the application.
 if TEST or DEBUG:
-    MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT = os.getenv("MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT", "http://seaweedfs:8333")
+    MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT = os.getenv(
+        "MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT", "http://objectstorage:19000"
+    )
     MANAGED_MIGRATIONS_TRIAL_S3_ACCESS_KEY_ID: Optional[str] = os.getenv(
-        "MANAGED_MIGRATIONS_TRIAL_S3_ACCESS_KEY_ID", "any"
+        "MANAGED_MIGRATIONS_TRIAL_S3_ACCESS_KEY_ID", "object_storage_root_user"
     )
     MANAGED_MIGRATIONS_TRIAL_S3_SECRET_ACCESS_KEY: Optional[str] = os.getenv(
-        "MANAGED_MIGRATIONS_TRIAL_S3_SECRET_ACCESS_KEY", "any"
+        "MANAGED_MIGRATIONS_TRIAL_S3_SECRET_ACCESS_KEY", "object_storage_root_password"
     )
 else:
     MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT = os.getenv("MANAGED_MIGRATIONS_TRIAL_S3_ENDPOINT", "")

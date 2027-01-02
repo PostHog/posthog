@@ -104,6 +104,8 @@ def save_uploaded_media(
     validate_images: bool = True,
     raise_on_storage_error: bool = False,
     pending: bool = False,
+    purpose: str = CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
+    created_by_id: int | None = None,
 ) -> UploadedMedia | None:
     """Persist a file to object storage via UploadedMedia, or return None on failure.
 
@@ -128,8 +130,8 @@ def save_uploaded_media(
         team=team,
         file_name=file_name,
         content_type=content_type,
-        created_by=None,
-        purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE,
+        created_by_id=created_by_id,
+        purpose=purpose,
         pending=pending,
     )
     try:

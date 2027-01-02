@@ -12,6 +12,7 @@ from requests import Request, Response
 from products.warehouse_sources.sources.mux.settings import (
     BREAKDOWN_DIMENSIONS,
     DATA_METRICS,
+    DELIVERY_USAGE_MAX_HISTORY,
     DELIVERY_USAGE_OVERLAP,
     DELIVERY_USAGE_SETTLE_DELAY,
     MUX_ENDPOINTS,
@@ -24,6 +25,7 @@ from products.warehouse_sources.sources.sdk import (
     EndpointResource,
     JSONResponseCursorPaginator,
     Resource,
+    ResponseAction,
     RESTAPIConfig,
     ResumableSourceManager,
     SinglePagePaginator,
@@ -46,6 +48,16 @@ DEFAULT_VALIDATION_PATH = "/video/v1/assets"
 # processing a view minutes after it ended, so a view can surface with a `view_end` we've already
 # passed; the overlap re-fetches that boundary and the merge on `id` dedupes the repeats.
 INCREMENTAL_OVERLAP = timedelta(hours=1)
+
+# Some Mux Data accounts reject one metric (seen for `max_request_latency`) with a 400 and the generic
+# `bad_request` type, whatever the window. Skip that metric so the other metrics still sync. Other
+# errors, such as `invalid_timeframe` or a 401/403, still fail the sync.
+METRIC_NOT_AVAILABLE_ACTION: ResponseAction = {
+    "status_code": 400,
+    "json_field": "error.type",
+    "json_values": ["bad_request"],
+    "action": "ignore",
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -206,18 +218,23 @@ def _day_windows(
 
     The last day ends at or before now minus the settle delay, so every requested day is complete.
     Incremental syncs start from the day of the stored `timeframe_start`, less the overlap.
+    No day starts before the first whole UTC day inside Mux's 90-day delivery-usage history.
     """
-    settled = datetime.now(tz=UTC) - DELIVERY_USAGE_SETTLE_DELAY
-    end = settled.replace(hour=0, minute=0, second=0, microsecond=0)
+    now = datetime.now(tz=UTC)
+    day = timedelta(days=1)
+    end = (now - DELIVERY_USAGE_SETTLE_DELAY).replace(hour=0, minute=0, second=0, microsecond=0)
     start = resolve_incremental_start(
         config.supports_incremental and should_use_incremental_field,
         db_incremental_field_last_value,
         default=end - config.lookback,
         lookback=DELIVERY_USAGE_OVERLAP,
     ).replace(hour=0, minute=0, second=0, microsecond=0)
+    # The next midnight strictly after the history boundary, so the start stays inside it while the
+    # requests run.
+    earliest = (now - DELIVERY_USAGE_MAX_HISTORY).replace(hour=0, minute=0, second=0, microsecond=0) + day
+    start = max(start, earliest)
 
     windows: list[dict[str, int]] = []
-    day = timedelta(days=1)
     while start + day <= end:
         windows.append({"timeframe_start": int(start.timestamp()), "timeframe_end": int((start + day).timestamp())})
         start += day
@@ -371,6 +388,8 @@ def _fan_out_resource(
         },
         "paginator": paginator,
     }
+    if config.fan_out in ("metrics", "metric_dimensions"):
+        child_endpoint["response_actions"] = [METRIC_NOT_AVAILABLE_ACTION]
     child: EndpointResource = {"name": config.name, "endpoint": child_endpoint, "include_from_parent": keys}
     if config.name in _BODY_ROW_BUILDERS:
         child["data_map"] = _BODY_ROW_BUILDERS[config.name]

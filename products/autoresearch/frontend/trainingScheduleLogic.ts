@@ -16,6 +16,8 @@ import type {
     ProjectLimitsApi,
     ResearchIntervalDaysEnumApi,
 } from './generated/api.schemas'
+import { researchScheduleLine } from './researchMode'
+import { budgetResetDate, canRaiseTrainingBudget, isTrainingBudgetUsed } from './trainingBudgetLogic'
 
 export const MIN_ITERATIONS_PER_RUN = 1
 export const MAX_ITERATIONS_PER_RUN = 50
@@ -44,18 +46,17 @@ function dailyTrainingLimitReason(limits: ProjectLimitsApi | null): string | und
 
 /** Why no training run can start now because of the project's monthly training budget, or undefined while one can. */
 function monthlyBudgetReason(limits: ProjectLimitsApi | null): string | undefined {
-    if (!limits || limits.training_spend_usd < limits.max_training_spend_usd_per_month) {
+    if (!limits || !isTrainingBudgetUsed(limits)) {
         return undefined
     }
+    const canRaise = canRaiseTrainingBudget(limits)
     if (limits.max_training_spend_usd_per_month === 0) {
-        return 'Training is turned off for this project. Contact support to turn it on.'
+        return canRaise
+            ? "Training is off because this project's training budget is $0. Change the budget on the Autoresearch page to turn it on."
+            : 'Training is turned off for this project. Contact support to turn it on.'
     }
-    return `This project has used its $${limits.max_training_spend_usd_per_month} monthly training budget. Training can start again on ${budgetResetDate(limits)}.`
-}
-
-/** The day the monthly training budget resets. It resets at midnight UTC, so the date is the UTC one. */
-export function budgetResetDate(limits: ProjectLimitsApi): string {
-    return dayjs.utc(limits.training_spend_resets_at).format('MMM D')
+    const raise = canRaise ? ', or raise the budget on the Autoresearch page' : ''
+    return `This project has used its $${limits.max_training_spend_usd_per_month} monthly training budget. Training can start again on ${budgetResetDate(limits)}${raise}.`
 }
 
 /** Why a draft cannot start its first training run because of the project's active model limit. */
@@ -87,17 +88,7 @@ export function trainingScheduleStatus(
     if (limitReason) {
         return limitReason
     }
-    if (pipeline.research_interval_days === null || !pipeline.next_research_at) {
-        return 'Training starts only when you ask for it.'
-    }
-    if (pipeline.training_phase === 'explore') {
-        return 'Exploring: training on each scoring day until a run stops improving the model.'
-    }
-    const next = dayjs(pipeline.next_research_at)
-    if (!next.isAfter(now)) {
-        return 'Next research run on the next scoring day.'
-    }
-    return `Next research run on ${next.format('MMM D')}.`
+    return researchScheduleLine(pipeline, now)
 }
 
 /** Why the model has no live version after its best model failed the final check, or null. */

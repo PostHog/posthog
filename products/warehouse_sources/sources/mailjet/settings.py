@@ -1,10 +1,10 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
 
-@dataclass
+@dataclass(frozen=True)
 class MailjetEndpointConfig:
     name: str
     path: str  # resource segment under /v3/REST/, e.g. "contact"
@@ -19,6 +19,8 @@ class MailjetEndpointConfig:
     # When set, the endpoint supports server-side time windows via the `FromTS`
     # filter (Unix timestamp); enables real incremental sync.
     from_ts_field: Optional[str] = None
+    # Static filters sent on every page.
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 def _datetime_incremental_field(name: str) -> IncrementalField:
@@ -83,6 +85,24 @@ MAILJET_ENDPOINTS: dict[str, MailjetEndpointConfig] = {
     "contactdata": MailjetEndpointConfig(
         name="contactdata",
         path="contactdata",
+    ),
+    # Campaigns and messages keep the sender ID after the sender is deleted, so keep deleted senders
+    # in the table to resolve those IDs.
+    "sender": MailjetEndpointConfig(
+        name="sender",
+        path="sender",
+        partition_key="CreatedAt",
+        params={"ShowDeleted": "true"},
+    ),
+    # One row per list recipient, keyed by `ListRecipientID`; rows have no `ID` to sort on, so pages keep
+    # Mailjet's default order. `LastActivityAt` is empty until a recipient's first activity, so a
+    # `MinLastActivityAt` incremental sync would never pick up new recipients: full refresh only. That
+    # re-reads one row per contact-list membership on every sync, the same volume as `listrecipient`.
+    "listrecipientstatistics": MailjetEndpointConfig(
+        name="listrecipientstatistics",
+        path="listrecipientstatistics",
+        primary_key="ListRecipientID",
+        sort=None,
     ),
     # `FromTS` filters on send time, which is never before `CreatedAt`, so a `CreatedAt` watermark
     # loses no rows. Mailjet does not document `Sort=CreatedAt` here, so pages stay sorted by ID.

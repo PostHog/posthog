@@ -181,9 +181,24 @@
 }
 /* stylelint-enable selector-class-pattern */
 
+[data-quill].bg-destructive,
+[data-quill] .bg-destructive {
+    background-color: var(--destructive);
+}
+
 [data-quill].bg-destructive-foreground,
 [data-quill] .bg-destructive-foreground {
     background-color: var(--destructive-foreground);
+}
+
+[data-quill].bg-success-foreground,
+[data-quill] .bg-success-foreground {
+    background-color: var(--success-foreground);
+}
+
+[data-quill].bg-warning-foreground,
+[data-quill] .bg-warning-foreground {
+    background-color: var(--warning-foreground);
 }
 
 [data-quill].bg-foreground,

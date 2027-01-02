@@ -62,6 +62,8 @@ class UpdateTaskRunStatusInput:
     last_agent_heartbeat_at: Optional[str] = None
     seconds_since_last_agent_heartbeat: Optional[float] = None
     sandbox_backend: Optional[str] = None
+    failed_activity_type: Optional[str] = None
+    failed_activity_retry_state: Optional[str] = None
 
 
 def _terminal_state_updates(input: UpdateTaskRunStatusInput, marker: str) -> dict[str, bool]:
@@ -326,6 +328,8 @@ def _capture_terminal_analytics(task_run: TaskRun, input: UpdateTaskRunStatusInp
                     "error_type": input.error_type or "unspecified",
                     "duration_seconds": task_run._duration_seconds(),
                     "termination_reason": termination_reason,
+                    "failed_activity_type": input.failed_activity_type,
+                    "failed_activity_retry_state": input.failed_activity_retry_state,
                     **relay_state,
                     **(
                         {"sandbox_backend": input.sandbox_backend}

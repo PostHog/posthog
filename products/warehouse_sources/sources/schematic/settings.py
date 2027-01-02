@@ -25,9 +25,11 @@ class SchematicEndpointConfig:
     primary_keys: tuple[str, ...] = ("id",)
     # Billing customers, coupons and meters have no creation timestamp, so they stay unpartitioned.
     partition_key: str | None = "created_at"
-    # Read once with `is_active=true` and once with `is_active=false`. Products and prices list only
-    # active records by default, and the coupons default is undocumented.
+    # Read once with the active filter value and once with the inactive one. Products and prices list
+    # only active records by default, and the coupons and credit bundles defaults are undocumented.
     include_inactive: bool = False
+    active_param: str = "is_active"
+    active_values: tuple[str, str] = ("true", "false")
     extra_params: dict[str, str] = field(default_factory=dict)
     fanout: DependentEndpointConfig | None = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
@@ -45,6 +47,16 @@ _FEATURE_USAGE_FANOUT = DependentEndpointConfig(
     include_from_parent=["id"],
     parent_field_renames={"id": "company_id"},
     parent_params=_COMPANIES_ORDER,
+)
+
+# Grant rows carry their company id, so nothing is copied from the parent.
+_COMPANY_CREDIT_GRANTS_FANOUT = DependentEndpointConfig(
+    parent_name="companies",
+    resolve_param="company_id",
+    resolve_field="id",
+    include_from_parent=[],
+    parent_params=_COMPANIES_ORDER,
+    child_params={"order": "created_at", "dir": "asc"},
 )
 
 FEATURE_USAGE_HISTORY = "feature_usage_history"
@@ -79,6 +91,23 @@ SCHEMATIC_ENDPOINTS: dict[str, SchematicEndpointConfig] = {
     ),
     "billing_meters": SchematicEndpointConfig(name="billing_meters", path="/billing/meter", partition_key=None),
     "billing_credits": SchematicEndpointConfig(name="billing_credits", path="/billing/credits"),
+    "billing_credit_bundles": SchematicEndpointConfig(
+        name="billing_credit_bundles",
+        path="/billing/credits/bundles",
+        include_inactive=True,
+        active_param="status",
+        active_values=("active", "inactive"),
+    ),
+    "billing_plan_credit_grants": SchematicEndpointConfig(
+        name="billing_plan_credit_grants", path="/billing/credits/plan-grants"
+    ),
+    # The only grant listing with a sort parameter needs a company, so each company is read on its own.
+    "billing_credit_grants": SchematicEndpointConfig(
+        name="billing_credit_grants",
+        path="/billing/credits/grants/company/list?company_id={company_id}",
+        fanout=_COMPANY_CREDIT_GRANTS_FANOUT,
+    ),
+    "account_members": SchematicEndpointConfig(name="account_members", path="/account-members"),
     # An entitlement id repeats across companies, because a plan entitlement applies to every
     # company on the plan.
     "feature_usage": SchematicEndpointConfig(

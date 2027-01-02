@@ -447,6 +447,12 @@ async function createReportTask(
     if (!run) {
         throw new Error('The task has no run. Open the task list to check its status.')
     }
+    // The AI panel header reads the open task's title from Recent, which otherwise only picks up a new task
+    // on its next poll, so the chat shows as "Untitled chat" until then. The task composer does the same.
+    // Lazy for the same reason as `loadRunStreamLogic`: todaySpacesLogic reaches the stream logic.
+    void retryImport(() => import('~/layout/today/todaySpacesLogic')).then(({ todaySpacesLogic }) =>
+        todaySpacesLogic.findMounted()?.actions.loadRecentTasks()
+    )
     return { taskId: task.id, runId: run.id }
 }
 

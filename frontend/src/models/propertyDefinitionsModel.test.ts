@@ -661,6 +661,33 @@ describe('the property definitions model', () => {
             expect(capturedUrl).not.toContain('refresh=')
         })
 
+        it('encodes each event name so reserved characters stay part of the name', async () => {
+            let capturedUrl: string | undefined
+
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/events/values': ({ request }) => {
+                        capturedUrl = request.url
+                        return [200, { results: [], refreshing: false }]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.loadPropertyValues({
+                    endpoint: undefined,
+                    type: PropertyDefinitionType.Event,
+                    newInput: undefined,
+                    propertyKey: 'browser',
+                    eventNames: ['order+paid&key=other#x', '$pageview'],
+                })
+            }).toFinishAllListeners()
+
+            const params = new URL(capturedUrl!).searchParams
+            expect(params.getAll('event_name')).toEqual(['order+paid&key=other#x', '$pageview'])
+            expect(params.getAll('key')).toEqual(['browser'])
+        })
+
         it('sends refresh=force_cache on the follow-up poll after a refreshing response', async () => {
             let pollCallback: (() => void) | null = null
             const capturedUrls: string[] = []

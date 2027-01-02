@@ -6,10 +6,12 @@ from typing import Any, Optional, cast
 from requests import Response
 
 from products.warehouse_sources.sources.sdk import (
+    BasePaginator,
     ClientConfig,
     Endpoint,
     EndpointResource,
     IncrementalConfig,
+    JSONResponseCursorPaginator,
     PageNumberPaginator,
     Resource,
     RESTAPIConfig,
@@ -71,6 +73,38 @@ class SleekplanPaginator(PageNumberPaginator):
             self._has_next_page = False
 
 
+class SleekplanActivityPaginator(JSONResponseCursorPaginator):
+    """`before` cursor pagination for work item activity.
+
+    The route returns entries newest first, and the next page holds the entries older than the
+    oldest `activity_id` on this one: the id of the last row. `has_more: false` ends the walk.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(cursor_path="data.items", cursor_param="before", raise_on_repeated_cursor=True)
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+
+        envelope = body.get("data") if isinstance(body, dict) else None
+        items = envelope.get("items") if isinstance(envelope, dict) else None
+        last = items[-1] if isinstance(items, list) and items else None
+        cursor = last.get("activity_id") if isinstance(last, dict) else None
+        if cursor is None or cast(dict[str, Any], envelope).get("has_more") is False:
+            self._has_next_page = False
+            return
+
+        next_cursor = str(cursor)
+        if next_cursor == self._previous_cursor_value:
+            raise ValueError("Cursor pagination is not advancing (repeated cursor)")
+        self._previous_cursor_value = next_cursor
+        self._cursor_value = next_cursor
+        self._has_next_page = True
+
+
 def _flatten_vote_user(row: dict[str, Any]) -> dict[str, Any]:
     """Lift the voter's id to the row root so `Votes` has a usable primary key.
 
@@ -85,6 +119,9 @@ def _flatten_vote_user(row: dict[str, Any]) -> dict[str, Any]:
 # Per-row reshaping the `data_selector` can't express, keyed by endpoint. Only the fan-out
 # endpoints need one today.
 DATA_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {"Votes": _flatten_vote_user}
+
+# Fan-out children that do not page by page number.
+CHILD_PAGINATORS: dict[str, Callable[[], BasePaginator]] = {"WorkItemActivities": SleekplanActivityPaginator}
 
 
 def _format_survey_date(value: Any) -> str:
@@ -246,6 +283,11 @@ def sleekplan_source(
     return _make_source_response(config, lambda: resource)
 
 
+def _child_paginator(config: SleekplanEndpointConfig) -> BasePaginator:
+    paginator_factory = CHILD_PAGINATORS.get(config.name)
+    return paginator_factory() if paginator_factory is not None else SleekplanPaginator(config.first_page)
+
+
 def _fan_out_source(
     config: SleekplanEndpointConfig,
     client_config: ClientConfig,
@@ -283,10 +325,10 @@ def _fan_out_source(
             team_id=team_id,
             job_id=job_id,
             db_incremental_field_last_value=None,
-            page_size_param="per_page",
+            page_size_param=config.fanout_page_size_param,
             parent_endpoint_extra=parent_endpoint_extra,
             child_endpoint_extra={
-                "paginator": SleekplanPaginator(config.first_page),
+                "paginator": _child_paginator(config),
                 "data_selector": config.data_selector,
             },
             resume_hook=save_checkpoint,

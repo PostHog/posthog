@@ -474,7 +474,7 @@ export const getMcpAnalyticsWrappedRetrieveUrl = (projectId: string) => {
 }
 
 /**
- * Return the project's MCP Wrapped: a yearly story of its MCP tool calls. The wrap is returned for 14 days after it is computed, and `wrapped` is null outside that window or when the project has none.
+ * Return the project's MCP Wrapped: a yearly story of its MCP tool calls. The wrap is returned from when it is computed until January 15 of the next year, and `wrapped` is null after that or when the project has none.
  */
 export const mcpAnalyticsWrappedRetrieve = async (
     projectId: string,

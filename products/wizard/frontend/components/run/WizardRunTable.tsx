@@ -273,6 +273,7 @@ export function WizardRunTable({
             ) : (
                 <Card size="sm" flush className="overflow-hidden">
                     <WizardRunTableContext.Provider
+                        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                         value={{
                             currentUserId,
                             refreshing,

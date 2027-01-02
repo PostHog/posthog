@@ -785,6 +785,26 @@ class TestOauthIntegrationModel(BaseTest):
 
     @patch("posthog.models.integration.oauth.reload_integrations_on_workers")
     @patch("posthog.models.integration.oauth.requests.post")
+    @patch("posthog.models.integration.oauth.slack_request")
+    def test_slack_refresh_goes_through_the_slack_egress_domain(self, mock_slack_request, mock_post, mock_reload):
+        mock_slack_request.return_value.status_code = 200
+        mock_slack_request.return_value.json.return_value = {"access_token": "REFRESHED_ACCESS_TOKEN"}
+
+        integration = self.create_integration(kind="slack", config={"expires_in": 1000})
+
+        with time_machine.travel("2024-01-01T14:00:00Z", tick=False):
+            with self.settings(
+                **self.mock_settings, SLACK_APP_CLIENT_ID="slack-id", SLACK_APP_CLIENT_SECRET="slack-secret"
+            ):
+                OauthIntegration(integration).refresh_access_token()
+
+        mock_post.assert_not_called()
+        assert mock_slack_request.call_args.args == ("POST", "/oauth.v2.access")
+        assert mock_slack_request.call_args.kwargs["data"]["refresh_token"] == "REFRESH"
+        assert integration.sensitive_config["access_token"] == "REFRESHED_ACCESS_TOKEN"
+
+    @patch("posthog.models.integration.oauth.reload_integrations_on_workers")
+    @patch("posthog.models.integration.oauth.requests.post")
     def test_refresh_access_token_handles_errors(self, mock_post, mock_reload):
         mock_post.return_value.status_code = 401
         mock_post.return_value.json.return_value = {"error": "BROKEN"}

@@ -192,6 +192,31 @@ describe('tracingSceneLogic', () => {
         expect(router.values.searchParams).not.toHaveProperty('view')
     })
 
+    // kea-router JSON-decodes params, which must not mangle an opaque session id.
+    it.each(['session-1', '12345', 'true'])(
+        'scopes queries to the sessionId URL param %s until the scope is cleared',
+        async (sessionId) => {
+            const listSpans = jest.spyOn(api.tracing, 'listSpans').mockResolvedValue({ results: [], hasMore: false })
+            router.actions.push(`/tracing?sessionId=${sessionId}`)
+            logic = tracingSceneLogic()
+            logic.mount()
+            const filtersLogic = tracingFiltersLogic({ id: TRACING_SCENE_VIEWER_ID })
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(filtersLogic.values.sessionId).toBe(sessionId)
+            expect(new URLSearchParams(router.values.location.search).get('sessionId')).toBe(sessionId)
+            expect(listSpans).toHaveBeenCalledTimes(1)
+            expect(listSpans.mock.calls[0][0]).toMatchObject({ sessionId })
+
+            filtersLogic.actions.setSessionId(null)
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(router.values.searchParams).not.toHaveProperty('sessionId')
+            expect(listSpans).toHaveBeenCalledTimes(2)
+            expect(listSpans.mock.calls[1][0].sessionId).toBeUndefined()
+        }
+    )
+
     it('refetches the Operations aggregation when the impact flag resolves late', () => {
         // Flags load asynchronously, so rows can arrive while the flag is still off. Without the
         // refetch the Sessions and Users columns render over rows that carry no impact fields.

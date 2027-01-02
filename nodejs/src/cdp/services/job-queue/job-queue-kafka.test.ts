@@ -2,6 +2,20 @@ import { migrateKafkaCyclotronInvocation } from './job-queue-kafka'
 
 describe('CyclotronJobQueueKafka', () => {
     describe('migrateKafkaCyclotronInvocation', () => {
+        it('reads the scheduled time that JSON turned into a string back as a DateTime', () => {
+            const invocation = migrateKafkaCyclotronInvocation({
+                id: 'a',
+                teamId: 1,
+                functionId: 'b',
+                queue: 'hog',
+                queuePriority: 0,
+                state: {},
+                queueScheduledAt: '2026-12-08T10:00:00.000Z',
+            } as any)
+
+            expect(invocation.queueScheduledAt?.toJSDate()).toEqual(new Date('2026-12-08T10:00:00.000Z'))
+        })
+
         // Pulled from a real job in kafka
         const legacyFormat = {
             id: '01971158-5dd2-0000-2dde-9d3478269401',

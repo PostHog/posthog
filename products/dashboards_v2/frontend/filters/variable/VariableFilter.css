@@ -1,5 +1,6 @@
 .VariableFilter__popover {
-    width: 16rem;
+    width: auto;
+    min-width: 16rem;
     padding: 0.5rem;
 }
 

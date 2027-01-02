@@ -282,6 +282,7 @@ class TestScoutSpendLimitAPI(APIBaseTest):
         assert (at_limit["spend_in_window_usd"], at_limit["spend_limit_reached"]) == (5.0, True)
         assert at_limit["spend_limit_resumes_at"] is not None
         assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS, refused.json()
+        assert refused.json()["code"] == "scout_spend_limit_reached"
         assert "spend limit" in refused.json()["detail"]
         assert (raised["spend_limit_usd"], raised["spend_limit_reached"], raised["spend_limit_resumes_at"]) == (
             10.0,

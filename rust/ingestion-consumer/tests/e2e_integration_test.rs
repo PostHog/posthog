@@ -27,6 +27,9 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use common_kafka_consumer::{TopicOffsetLedger, TopicPartition};
+use common_worker_routing::discovery::reconcile_membership;
+use common_worker_routing::routing::RoutingStrategy;
+use common_worker_routing::worker_registry::{WorkerId, WorkerRegistry, WorkerState};
 use ingestion_consumer::batcher::packer::PackTargets;
 use ingestion_consumer::batcher::state_machine::RequestBudget;
 use ingestion_consumer::batcher::worker_pool::WorkerPoolSource;
@@ -34,14 +37,10 @@ use ingestion_consumer::batcher::BatcherObserver;
 use ingestion_consumer::charge_limit::ChargeLimit;
 use ingestion_consumer::consumer::{IngestionConsumer, IngestionConsumerOptions};
 use ingestion_consumer::debug_recorder::{DebugEventKind, DebugRecorder};
-use ingestion_consumer::discovery::reconcile_membership;
 use ingestion_consumer::grpc_transport::{GrpcPort, GrpcTransport};
 use ingestion_consumer::partition_budget::BudgetLimits;
 use ingestion_consumer::rebalance::RebalanceContext;
-use ingestion_consumer::routing::RoutingStrategy;
-use ingestion_consumer::worker_registry::{
-    WorkerId, WorkerRegistry, WorkerRegistryConfig, WorkerState,
-};
+use ingestion_consumer::registry_config::WorkerRegistryConfig;
 use ingestion_worker_proto::ingestion::worker::v1::worker_ingest_server::{
     WorkerIngest as WorkerIngestService, WorkerIngestServer,
 };

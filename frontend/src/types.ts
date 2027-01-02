@@ -94,6 +94,7 @@ import type {
 } from '~/queries/schema/schema-general'
 import { QueryContext } from '~/queries/types'
 
+import type { AccessControlMemberUserApi } from 'products/access_control/frontend/generated/api.schemas'
 import type { ScopeObjectEnumApi } from 'products/access_control/frontend/generated/api.schemas'
 import { AlertType } from 'products/alerts/frontend/types'
 import type { BatchExportApi } from 'products/batch_exports/frontend/generated/api.schemas'
@@ -530,6 +531,7 @@ export interface NotificationSettings {
     organization_member_join_email_disabled?: Record<string, boolean>
     realtime_notifications_disabled?: Record<string, Record<string, boolean>>
     pipeline_notifications_disabled?: Record<string, boolean>
+    messaging_failures_disabled?: Record<string, boolean>
     task_comments_slack_dm?: boolean
 }
 
@@ -1748,6 +1750,7 @@ export interface PersonListParams {
 
 export type SearchableEntity =
     | 'action'
+    | 'canvas'
     | 'cohort'
     | 'data_warehouse_view'
     | 'insight'
@@ -3922,6 +3925,7 @@ export interface Survey extends WithAccessControl {
             introScreenButtonText?: string
             submitButtonText?: string
             backButtonText?: string
+            skipButtonText?: string
         }
     > | null
 }
@@ -4005,6 +4009,7 @@ export interface SurveyAppearance {
     surveyPopupDelaySeconds?: number
     allowGoBack?: boolean
     backButtonText?: string
+    skipButtonText?: string
     // widget only
     widgetType?: SurveyWidgetType
     widgetSelector?: string
@@ -5895,7 +5900,8 @@ export interface AccessControlMembersResponse {
     can_edit: boolean
     results: {
         organization_membership_id: OrganizationMemberType['id']
-        user: { uuid: string; first_name: string; email: string }
+        user: Pick<AccessControlMemberUserApi, 'uuid' | 'first_name' | 'email'> &
+            Partial<Pick<AccessControlMemberUserApi, 'type' | 'last_name'>>
         organization_level: number
         project: EffectiveAccessControlEntry
         resources: Record<string, EffectiveAccessControlEntry>
@@ -6021,6 +6027,7 @@ export enum ActivityScope {
     RECOMMENDATION_RESOLUTION = 'RecommendationResolution',
     SANDBOX_ENVIRONMENT = 'SandboxEnvironment',
     SANDBOX_CUSTOM_IMAGE = 'SandboxCustomImage',
+    AUTORESEARCH_PROJECT_SETTINGS = 'AutoresearchProjectSettings',
 }
 
 export type CommentType = {
@@ -6576,6 +6583,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     row_filters?: RowFilter[] | null
     /** Columns a row filter may use; null means any column in `available_columns`. */
     row_filter_columns?: readonly RowFilterColumnApi[] | null
+    resync_history_limit_days?: ExternalDataSchemaApi['resync_history_limit_days']
     /** User-managed vendor API version override; null syncs on the source's pinned version */
     api_version?: string | null
     /** Set when this schema's version override is deprecated by the vendor */

@@ -94,3 +94,8 @@ def create_api_key(
         expires_at=expires_at,
         description=description,
     )
+
+
+def set_service_account_active(membership: OrganizationMembership, *, is_active: bool) -> None:
+    membership.user.is_active = is_active
+    membership.user.save(update_fields=["is_active"])

@@ -22,10 +22,17 @@ from products.warehouse_sources.sources.meteostat.settings import (
     MeteostatSnapshotEndpointConfig,
     MeteostatTarget,
 )
-from products.warehouse_sources.sources.sdk import ResumableSourceManager, SourceResponse, make_tracked_session
+from products.warehouse_sources.sources.sdk import (
+    ResumableSourceManager,
+    SourceResponse,
+    make_tracked_session,
+    raise_for_retryable_status,
+    vendor_retry,
+)
 
 REQUEST_TIMEOUT_SECONDS = 60
 
+RETRYABLE_ERROR = "Meteostat API error (retryable)"
 NO_STATIONS_ERROR = "No weather station IDs configured"
 NO_LOCATIONS_ERROR = "No locations configured"
 INVALID_LOCATIONS_ERROR = "Invalid locations setting"
@@ -196,6 +203,7 @@ def _request_headers(api_key: str) -> dict[str, str]:
     return {"x-rapidapi-key": api_key, "x-rapidapi-host": "meteostat.p.rapidapi.com"}
 
 
+@vendor_retry()
 def _fetch_data(
     session: requests.Session,
     headers: dict[str, str],
@@ -204,6 +212,7 @@ def _fetch_data(
 ) -> list[dict[str, Any]]:
     url = f"{BASE_URL}{path}?{urlencode(params)}"
     response = session.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS)
+    raise_for_retryable_status(response, vendor="Meteostat", url=url)
     response.raise_for_status()
 
     data = response.json().get("data")

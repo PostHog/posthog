@@ -1141,9 +1141,25 @@ export interface AccessControlMemberRuleRequestApi {
     member_id: string
 }
 
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
 export interface AccessControlMemberUserApi {
     /** The user's UUID. */
     uuid: string
+    /** Whether this is a human or service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    type: UserTypeEnumApi
     /** The user's first name. */
     first_name: string
     /** The user's last name. */
@@ -1379,7 +1395,7 @@ export interface AccessControlMembersResponseApi {
     available_resource_levels: string[]
     /** Whether the caller may change access rules in this project. */
     can_edit: boolean
-    /** One entry per organization member. */
+    /** One entry per member, including service accounts. */
     results: AccessControlMemberAccessApi[]
 }
 
@@ -1752,10 +1768,22 @@ export type OrganizationsProjectsAccessControlMemberPropertiesRetrieveParams = {
 
 export type OrganizationsProjectsAccessControlMembersRetrieveParams = {
     /**
-     * Narrow the list to one organization membership id.
+     * Filter by organization membership ID.
      */
     member_id?: string
+    /**
+     * Filter by account type. Omit to include humans and service accounts.
+     */
+    user_type?: OrganizationsProjectsAccessControlMembersRetrieveUserType
 }
+
+export type OrganizationsProjectsAccessControlMembersRetrieveUserType =
+    (typeof OrganizationsProjectsAccessControlMembersRetrieveUserType)[keyof typeof OrganizationsProjectsAccessControlMembersRetrieveUserType]
+
+export const OrganizationsProjectsAccessControlMembersRetrieveUserType = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
 
 export type OrganizationsProjectsAccessControlRoleObjectsRetrieveParams = {
     /**

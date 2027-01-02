@@ -10,6 +10,10 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters impor
     get_cdc_adapter,
     source_type_supports_cdc,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.target import (
+    management_connection_for_source,
+    read_cdc_config,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import ConfigType, _BaseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
 
@@ -54,7 +58,7 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
         if not source_type_supports_cdc(source.source_type):
             return
         adapter = get_cdc_adapter(source)
-        cdc_config = adapter.parse_cdc_config(source)
+        cdc_config = read_cdc_config(adapter, source)
         if not cdc_config.enabled:
             return
 
@@ -73,8 +77,8 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
             return
 
         try:
-            with adapter.management_connection(source, connect_timeout=10) as conn:
-                adapter.drop_stream(conn, source)
+            with management_connection_for_source(adapter, source, connect_timeout=10) as (conn, target):
+                adapter.drop_stream(conn, target)
         except Exception:
             log.exception(
                 "Failed to drop CDC slot/publication on source DB (best-effort)",
@@ -101,7 +105,7 @@ class CDCSourceMixin(_BaseSource[ConfigType]):
             return
         try:
             adapter = get_cdc_adapter(schema.source)
-            with adapter.management_connection(schema.source) as conn:
+            with management_connection_for_source(adapter, schema.source) as (conn, _target):
                 position = adapter.position_to_seq(adapter.current_position(conn))
         except Exception:
             inputs.logger.warning("cdc_snapshot_position_unread", schema_id=str(schema.id), exc_info=True)

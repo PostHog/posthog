@@ -39,6 +39,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "tags": "The tags assigned to the link.",
         },
     },
+    "tags": {
+        "description": "The tags used on a domain's links, with the number of links that carry each tag.",
+        "docs_url": "https://api.short.io/openapi.json",
+        "columns": {
+            "domain_id": "The domain ID. Joins to domains.id.",
+            "name": "The tag.",
+            "count": "The number of links in the domain with this tag.",
+        },
+    },
     "link_clicks": {
         "description": "The total click count for a link, within the account's available history.",
         "docs_url": "https://developers.short.io/reference/getdomaindomainidlink_clicks",

@@ -373,7 +373,7 @@ tools:
             first. Empty when the scanner does not emit signals or the signals have not been grouped yet. Use it to go
             from a finding to the report tracking it.
     vision-quota-get:
-        operation: environment_vision_quota_retrieve
+        operation: vision_quota_retrieve
         enabled: true
         scopes:
             - replay_scanner:read
@@ -392,7 +392,7 @@ tools:
             `vision-scanners-scan-session` is rejected outright with a 402. Pair with `vision-scanners-estimate` to size
             a new scanner against the remaining budget.
     vision-quota-spend-series-get:
-        operation: environment_vision_quota_spend_series_retrieve
+        operation: vision_quota_spend_series_retrieve
         enabled: true
         scopes:
             - replay_scanner:read
@@ -619,6 +619,8 @@ tools:
         param_overrides:
             query:
                 input_schema: ScannerRecordingsFilterSchema
+            scanner_config:
+                input_schema: ScannerConfigInputSchema
         requires_ai_consent: true
     vision-scanners-dashboard-create:
         operation: vision_scanners_create_dashboard_create
@@ -834,7 +836,7 @@ tools:
             session: `monitor` (open-ended observations), `classifier` (tag from a fixed label set), `scorer` (numeric
             rubric), or `summarizer` (free-text summary, embedded for downstream search). Each scanner returns its
             current configuration, enabled state, sampling settings, `last_swept_at` timestamp, and its credit figures
-            (`credits_per_observation`, `estimated_monthly_credits`, `credits_this_month`).
+            (`credits_per_observation`, `estimated_monthly_credits`, `credits_this_period`).
         param_overrides:
             enabled:
                 description: >
@@ -1041,6 +1043,7 @@ tools:
             `scratch` template is the exception: fill in its `<ALL CAPS>` placeholders first.
         exclude_params:
             - config.max_messages_per_day
+            - config.combine_messages
         requires_ai_consent: true
     vision-scanners-scouts-templates-list:
         operation: vision_scanners_scouts_templates_list
@@ -1109,6 +1112,8 @@ tools:
         param_overrides:
             query:
                 input_schema: ScannerUpdateRecordingsFilterSchema
+            scanner_config:
+                input_schema: ScannerUpdateConfigInputSchema
         requires_ai_consent: true
     vision-scanners-variants-list:
         operation: vision_scanners_variants_list

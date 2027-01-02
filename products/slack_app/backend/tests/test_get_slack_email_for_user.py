@@ -3,12 +3,13 @@ from unittest.mock import MagicMock, patch
 
 from slack_sdk.errors import SlackApiError
 
-from posthog.models.integration import Integration
+from posthog.models.integration import Integration, SlackIntegration
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 
 from products.slack_app.backend.api import get_slack_email_for_user
 from products.slack_app.backend.models import SlackUserProfileCache
+from products.slack_app.backend.services.slack_user_info import get_slack_user_info
 
 
 @pytest.fixture
@@ -46,6 +47,31 @@ class TestGetSlackEmailForUser:
 
         assert email == "dev@example.com"
         assert SlackUserProfileCache.objects.filter(integration=integration, slack_user_id="U1").exists()
+
+    @pytest.mark.parametrize(
+        "slack_value, expected",
+        [(True, True), (False, False), (None, None), ("false", None)],
+    )
+    @patch("posthog.models.integration.slack.WebClient")
+    def test_keeps_email_confirmed_flag_through_the_cache(
+        self, mock_webclient_class, integration, slack_value, expected
+    ):
+        mock_client = MagicMock()
+        mock_webclient_class.return_value = mock_client
+        user = {"id": "U1", "profile": {"email": "dev@example.com"}}
+        if slack_value is not None:
+            user["is_email_confirmed"] = slack_value
+        mock_client.users_info.return_value = _make_slack_response({"ok": True, "user": user})
+
+        get_slack_email_for_user(integration, "U1")
+        cached = get_slack_user_info(SlackIntegration(integration), integration, "U1")
+
+        assert (
+            SlackUserProfileCache.objects.get(integration=integration, slack_user_id="U1").is_email_confirmed
+            is expected
+        )
+        assert cached["user"]["is_email_confirmed"] is expected
+        assert mock_client.users_info.call_count == 1
 
     @patch("posthog.models.integration.slack.WebClient")
     def test_logs_empty_response_when_users_info_returns_blank(self, mock_webclient_class, integration, caplog):

@@ -14,7 +14,7 @@ register it in ``_cdc_adapters`` below.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
@@ -27,6 +27,7 @@ from products.warehouse_sources.backend.types import CDCEngine, ExternalDataSour
 if TYPE_CHECKING:
     from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
     from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import CDCErrorInfo
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.target import CDCTarget
     from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCStreamReader
 
 
@@ -38,12 +39,19 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
 
     Generic over the engine's concrete CDC config type so that ``parse_cdc_config``
     is typed precisely without forcing callers to do ``isinstance`` checks.
+
+    ``resolve_target`` is the only method that reads the source model, and it runs in Django.
+    Every other operation takes the resolved ``CDCTarget``.
     """
 
     # The catalog serves it as `cdcEngine`. Engines that are the same database on the wire share one.
     engine: CDCEngine
 
-    def create_reader(self, source: ExternalDataSource) -> CDCStreamReader: ...
+    def resolve_target(self, source: ExternalDataSource) -> CDCTarget:
+        """Read the source's connection config, SSL requirement and stored ``cdc_*`` settings."""
+        ...
+
+    def create_reader(self, target: CDCTarget) -> CDCStreamReader: ...
 
     def position_to_seq(self, position_serialized: str) -> int:
         """Convert an event's serialized position to the engine-neutral monotonic
@@ -58,11 +66,11 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         ...
 
     @contextmanager
-    def management_connection(self, source: ExternalDataSource, connect_timeout: int = 15) -> Iterator[Any]: ...
+    def management_connection(self, target: CDCTarget, connect_timeout: int = 15) -> Iterator[Any]: ...
 
     def validate_prerequisites(
         self,
-        source: ExternalDataSource,
+        target: CDCTarget,
         management_mode: Literal["posthog", "self_managed"],
         tables: list[str],
         schema: str,
@@ -72,17 +80,17 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         engine's own ``cdc_*`` setup fields from the request (PG: the slot and publication names)."""
         ...
 
-    def drop_stream(self, conn: Any, source: ExternalDataSource) -> None:
+    def drop_stream(self, conn: Any, target: CDCTarget) -> None:
         """Best-effort drop of the source's engine-side change stream and the resources PostHog owns
         with it (PG: the slot and the publication). Logs a refused drop instead of raising."""
         ...
 
-    def stream_exists(self, conn: Any, source: ExternalDataSource) -> bool:
+    def stream_exists(self, conn: Any, target: CDCTarget) -> bool:
         """Whether the change-stream resource still exists on the source database. Callers use it to
         confirm a best-effort drop actually removed it before acting as if it were gone."""
         ...
 
-    def get_lag(self, conn: Any, source: ExternalDataSource) -> CDCLag | None:
+    def get_lag(self, conn: Any, target: CDCTarget) -> CDCLag | None:
         """How far capture is behind the change stream, or None when the stream is missing or reports
         no position."""
         ...
@@ -107,13 +115,17 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         message as a 400 without capturing it, because the fix is not a code change."""
         ...
 
+    def setup_error_message(self, exc: BaseException) -> str:
+        """The user-facing message for a failed ``setup_resources`` call that raised ``exc``."""
+        ...
+
     def classify_error(self, exc: BaseException) -> CDCErrorInfo | None:
         """Interpret a single engine-specific exception as a CDC error category, or None
         when unrecognized (the caller falls back to the engine-agnostic default). Mirrors
         ``is_slot_invalidation_error``: keeps psycopg/engine specifics out of the shared layer."""
         ...
 
-    def recreate_stream(self, source: ExternalDataSource, tables: list[str]) -> dict[str, Any]:
+    def recreate_stream(self, target: CDCTarget, tables: list[str]) -> dict[str, Any]:
         """Drop and recreate the change-stream resource after invalidation, against the
         existing capture definition (recreating it when PostHog owns it). ``tables`` is
         the schema-qualified (``schema.table``) capture set used if the definition must be
@@ -122,11 +134,15 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         missing)."""
         ...
 
-    def parse_cdc_config(self, source: ExternalDataSource) -> CDCConfigT_co: ...
+    def parse_cdc_settings(self, cdc_settings: Mapping[str, Any]) -> CDCConfigT_co:
+        """The engine's CDC config, parsed from a source's stored ``cdc_*`` values."""
+        ...
+
+    def parse_cdc_config(self, target: CDCTarget) -> CDCConfigT_co: ...
 
     def setup_resources(
         self,
-        source: ExternalDataSource,
+        target: CDCTarget,
         payload: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None]:
         """Provision engine-side CDC resources for the source.
@@ -140,7 +156,7 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         """
         ...
 
-    def cleanup_resources(self, source: ExternalDataSource) -> None:
+    def cleanup_resources(self, target: CDCTarget) -> None:
         """Drop engine-side CDC resources owned by PostHog for the source.
 
         Best-effort: logs and continues on errors. Must NOT touch resources owned
@@ -149,7 +165,7 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         """
         ...
 
-    def get_status(self, source: ExternalDataSource) -> dict[str, Any]:
+    def get_status(self, target: CDCTarget) -> dict[str, Any]:
         """Live engine-side CDC health for the source, read from the source DB.
 
         Opens a short management connection and returns the engine's fields of the CDC status
@@ -166,19 +182,20 @@ class CDCSourceAdapter(Protocol[CDCConfigT_co]):
         """
         ...
 
-    def add_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def add_table(self, target: CDCTarget, schema: str, table: str, active_cdc_tables: Sequence[str]) -> None:
         """Include a table in the change-capture set (PG: ALTER PUBLICATION ADD TABLE).
         No-op when PostHog doesn't own the capture definition (e.g. self-managed).
+        ``active_cdc_tables`` are the ``schema.table`` names of the source's CDC tables with sync on.
 
         Raises when the table can't be added. A CDC table outside the capture set never receives
         a change, so every sync of it repeats the full snapshot. Callers refuse the switch instead."""
         ...
 
-    def remove_table(self, source: ExternalDataSource, schema: str, table: str) -> None:
+    def remove_table(self, target: CDCTarget, schema: str, table: str) -> None:
         """Best-effort exclude a table from the change-capture set. Inverse of ``add_table``."""
         ...
 
-    def manages_capture_set(self, source: ExternalDataSource) -> bool:
+    def manages_capture_set(self, cdc_settings: Mapping[str, Any]) -> bool:
         """Whether PostHog owns the source's change-capture set (PG: a PostHog-managed publication),
         so ``add_table`` and ``remove_table`` change it."""
         ...
@@ -214,14 +231,19 @@ def get_cdc_adapter(source: ExternalDataSource) -> CDCSourceAdapter[CDCConfig]:
     Raises ``CDCUnsupportedSourceTypeError`` if the source type doesn't support CDC. Use
     ``source_type_supports_cdc`` to ask the same question without an exception.
     """
-    try:
-        source_type = ExternalDataSourceType(source.source_type)
-    except ValueError as e:
-        raise CDCUnsupportedSourceTypeError(f"CDC is not supported for source type: {source.source_type}") from e
+    return get_cdc_adapter_for_type(source.source_type)
 
-    adapter = _cdc_adapters().get(source_type)
+
+def get_cdc_adapter_for_type(source_type: ExternalDataSourceType | str) -> CDCSourceAdapter[CDCConfig]:
+    """``get_cdc_adapter`` for a source type, for callers that hold no source model."""
+    try:
+        resolved = ExternalDataSourceType(source_type)
+    except ValueError as e:
+        raise CDCUnsupportedSourceTypeError(f"CDC is not supported for source type: {source_type}") from e
+
+    adapter = _cdc_adapters().get(resolved)
     if adapter is None:
-        raise CDCUnsupportedSourceTypeError(f"CDC is not supported for source type: {source.source_type}")
+        raise CDCUnsupportedSourceTypeError(f"CDC is not supported for source type: {source_type}")
     return adapter
 
 

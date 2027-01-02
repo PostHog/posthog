@@ -424,6 +424,7 @@ function ProgressBar({ completedCount, totalTasks }: ProgressBarProps): JSX.Elem
     const percent = totalTasks > 0 ? (completedCount / totalTasks) * 100 : 0
     return (
         <div className="h-1 bg-border rounded-full mt-2 overflow-hidden">
+            {/* oxlint-disable-next-line react-doctor/no-transition-all */}
             <div
                 className="h-full bg-success dark:bg-success-light rounded-full transition-all duration-300"
                 // eslint-disable-next-line react/forbid-dom-props

@@ -401,20 +401,108 @@ class TestChecksFanOut:
 
 
 class TestRootConnection:
-    def test_analyzers_paginate_and_checkpoint_without_an_account(self) -> None:
+    @parameterized.expand([("analyzers", "analyzers"), ("code_formatters", "codeFormatters")])
+    def test_catalog_paginates_and_checkpoints_without_an_account(self, endpoint: str, connection_field: str) -> None:
         result = _driver().run(
-            "analyzers",
+            endpoint,
             [
-                _root_connection_response("analyzers", [{"id": "an-1", "shortcode": "python"}], True, "c1"),
-                _root_connection_response("analyzers", [{"id": "an-2", "shortcode": "go"}], False, None),
+                _root_connection_response(connection_field, [{"id": "n-1", "shortcode": "python"}], True, "c1"),
+                _root_connection_response(connection_field, [{"id": "n-2", "shortcode": "go"}], False, None),
             ],
         )
 
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["an-1", "an-2"]
-        # The analyzer catalog is account-independent, so the query carries no account filter.
+        assert [row["id"] for row in result.rows] == ["n-1", "n-2"]
+        # The catalog is account-independent, so the query carries no account filter.
         assert all("login" not in _variables(request) for request in result.requests)
+        assert _variables(result.requests[1])["cursor"] == "c1"
         assert result.saved_states == [DeepsourceResumeConfig(cursor="c1")]
+
+
+def _code_coverage_response(
+    nodes: list[dict[str, Any]], has_next_page: bool, end_cursor: str | None
+) -> ScriptedResponse:
+    return ScriptedResponse(
+        json={
+            "data": {
+                "account": {
+                    "reports": {
+                        "codeCoverage": {
+                            "repositories": {
+                                "edges": [{"node": node} for node in nodes],
+                                "pageInfo": {"hasNextPage": has_next_page, "endCursor": end_cursor},
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+
+class TestCodeCoverage:
+    def test_walks_the_nested_report_connection_and_checkpoints(self) -> None:
+        result = _driver().run(
+            "code_coverage",
+            [
+                _code_coverage_response([{"id": "RID-1", "name": "alpha", "lcvMetricValue": 81.5}], True, "c1"),
+                _code_coverage_response([{"id": "RID-2", "name": "beta", "lcvMetricValue": None}], False, None),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["RID-1", "RID-2"]
+        assert _variables(result.requests[0])["login"] == "acme"
+        assert _variables(result.requests[1])["cursor"] == "c1"
+        assert result.saved_states == [DeepsourceResumeConfig(cursor="c1")]
+        assert result.committed_states == [DeepsourceResumeConfig(cursor="c1")]
+
+    def test_resumes_from_saved_cursor(self) -> None:
+        result = _driver().run(
+            "code_coverage",
+            [_code_coverage_response([{"id": "RID-3", "name": "gamma"}], False, None)],
+            resume_state=DeepsourceResumeConfig(cursor="saved-c"),
+        )
+
+        assert result.raised is None
+        assert _variables(result.requests[0])["cursor"] == "saved-c"
+        assert [row["id"] for row in result.rows] == ["RID-3"]
+
+    @parameterized.expand(
+        [
+            (
+                "scalars_kept",
+                {"id": "RID", "name": "alpha", "lcvMetricValue": 80.0, "isLcvPassing": True},
+                {"id": "RID", "name": "alpha", "lcvMetricValue": 80.0, "isLcvPassing": True},
+            ),
+            (
+                "single_item_lists_unwrapped",
+                {"id": ["RID"], "name": ["alpha"], "bcvMetricValue": [55.5], "isBcvPassing": [False]},
+                {"id": "RID", "name": "alpha", "bcvMetricValue": 55.5, "isBcvPassing": False},
+            ),
+            (
+                "nulls_and_empty_lists_kept",
+                {"id": "RID", "lcvMetricValue": None, "bcvMetricValue": []},
+                {"id": "RID", "lcvMetricValue": None, "bcvMetricValue": []},
+            ),
+            (
+                "multi_item_lists_kept",
+                {"id": "RID", "name": ["alpha", "beta"]},
+                {"id": "RID", "name": ["alpha", "beta"]},
+            ),
+        ]
+    )
+    def test_row_shaping(self, _name: str, node: dict[str, Any], expected: dict[str, Any]) -> None:
+        result = _driver().run("code_coverage", [_code_coverage_response([node], False, None)])
+
+        assert result.raised is None
+        assert result.rows == [expected]
+
+    def test_missing_account_raises_actionable_error(self) -> None:
+        result = _driver().run("code_coverage", [_null_parent_response("account")])
+
+        assert isinstance(result.raised, Exception)
+        assert "DeepSource account not found" in str(result.raised)
 
 
 class TestPerRepositoryObjects:

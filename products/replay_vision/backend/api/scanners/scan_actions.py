@@ -89,7 +89,7 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
                     action_schemas.ObserveAlreadyScannedSerializer({"observation_id": existing.id}).data,
                     status=status.HTTP_200_OK,
                 )
-            # A concurrent retry deleted the row between the check and here, so there is neither a
+            # The row was deleted between the check and here, so there is neither a
             # started workflow nor a result to return. Falls through to the same retryable 503.
             outcome = WorkflowStartOutcome.FAILED
         if outcome is WorkflowStartOutcome.CAPPED:

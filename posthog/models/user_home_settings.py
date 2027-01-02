@@ -16,6 +16,20 @@ class UserHomeSettings(UUIDTModel, RootTeamMixin):
     team = models.ForeignKey("Team", on_delete=models.CASCADE, null=True, blank=True)
     tabs = models.JSONField(default=list, blank=True)
     homepage = models.JSONField(default=dict, blank=True, null=True)
+    # The dashboard on this user's Today page. Without a constraint, adding the column takes no lock on posthog_dashboard.
+    # A deleted dashboard leaves its id behind, and readers treat a pick they cannot view as no pick, so the user
+    # falls back to the project's dashboard however the dashboard went away.
+    primary_dashboard = models.ForeignKey(
+        "dashboards.Dashboard",
+        on_delete=models.DO_NOTHING,
+        null=True,
+        blank=True,
+        related_name="+",
+        db_constraint=False,
+        db_index=False,
+    )
+    # True once the user picks for themselves, including "no dashboard". Until then the project's dashboard applies.
+    primary_dashboard_is_personal = models.BooleanField(default=False, db_default=False)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

@@ -8,6 +8,8 @@ from prometheus_client import CollectorRegistry, Gauge, push_to_gateway
 
 from posthog.temporal.common.client import connect
 
+WORKFLOW_TYPE_COUNT_JOB = "get_temporal_workflow_count_by_type"
+
 
 class Command(BaseCommand):
     help = "Get a count of Temporal Workflow executions"
@@ -57,6 +59,11 @@ class Command(BaseCommand):
             ),
         )
         parser.add_argument(
+            "--workflow-type",
+            default=None,
+            help="Optionally, only count Workflow executions of this Workflow type.",
+        )
+        parser.add_argument(
             "--gauge",
             default=None,
             help=("Optionally, set a Prometheus gauge to track this count."),
@@ -76,6 +83,7 @@ class Command(BaseCommand):
         client_key = options.get("client_key", None)
         execution_status = options["status"]
         track_gauge = options.get("gauge", None)
+        workflow_type = options.get("workflow_type", None)
 
         client = asyncio.run(
             connect(
@@ -88,23 +96,37 @@ class Command(BaseCommand):
             )
         )
 
-        result = asyncio.run(
-            client.count_workflows(query=f'`TaskQueue`="{task_queue}" AND `ExecutionStatus`="{execution_status}"')
-        )
+        query = f'`TaskQueue`="{task_queue}" AND `ExecutionStatus`="{execution_status}"'
+        if workflow_type:
+            query += f' AND `WorkflowType`="{workflow_type}"'
+
+        result = asyncio.run(client.count_workflows(query=query))
 
         if track_gauge and settings.PROM_PUSHGATEWAY_ADDRESS is not None:
-            job = f"get_temporal_workflow_count_{task_queue}"
+            job = WORKFLOW_TYPE_COUNT_JOB if workflow_type else f"get_temporal_workflow_count_{task_queue}"
             logging.info(f"Tracking count in Gauge: {track_gauge}. job = {job}")
+
+            labels = {"task_queue": task_queue, "status": execution_status.lower()}
+            if workflow_type:
+                labels["workflow_type"] = workflow_type
 
             registry = CollectorRegistry()
             gauge = Gauge(
                 track_gauge,
                 f"Number of current Temporal Workflow executions.",
-                labelnames=["task_queue", "status"],
+                labelnames=list(labels),
                 registry=registry,
             )
-            gauge.labels(task_queue=task_queue, status=execution_status.lower()).set(result.count)
-            push_to_gateway(settings.PROM_PUSHGATEWAY_ADDRESS, job=job, registry=registry)
+            gauge.labels(**labels).set(result.count)
+            if workflow_type:
+                push_to_gateway(
+                    settings.PROM_PUSHGATEWAY_ADDRESS,
+                    job=WORKFLOW_TYPE_COUNT_JOB,
+                    registry=registry,
+                    grouping_key={"task_queue": task_queue, "workflow_type": workflow_type},
+                )
+            else:
+                push_to_gateway(settings.PROM_PUSHGATEWAY_ADDRESS, job=job, registry=registry)
 
         logging.info(f"Count of '{execution_status.lower()}' workflows in '{task_queue}': {result.count}")
 

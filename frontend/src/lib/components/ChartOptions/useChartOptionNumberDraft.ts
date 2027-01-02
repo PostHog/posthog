@@ -17,7 +17,7 @@ export function useChartOptionNumberDraft(
     value: number | undefined,
     onChange: (value: number | undefined) => void
 ): { draft: string; setDraft: (draft: string) => void; commit: () => void } {
-    const [draft, setDraftState] = useState(toText(value))
+    const [draft, setDraftState] = useState(() => toText(value))
     // Saves land after a delay, so a value arriving mid-edit can be older than what the user has typed since.
     const editing = useRef(false)
 

@@ -4,7 +4,7 @@
 _registered_all_admin = False
 
 
-def register_all_admin():
+def register_all_admin() -> None:
     """Trigger every admin registration. Called lazily on first
     `admin.site._registry` access via `LazyAdminRegistry`, and directly from the
     admin URL conf in `ee/urls.py`. Runs its body at most once per process.
@@ -55,9 +55,13 @@ def register_all_admin():
     # replay grants. Unregister the lot. If we ever need operational
     # visibility, re-register with an admin that redacts the secret columns
     # (same pattern as the `OAuthApplicationAdmin` override above).
+    # `social_django.admin` does the same for `UserSocialAuth`, whose `extra_data` holds the
+    # social login access token.
+    from social_django.models import UserSocialAuth
+
     from posthog.models.oauth import OAuthAccessToken, OAuthGrant, OAuthIDToken, OAuthRefreshToken
 
-    for model in (OAuthAccessToken, OAuthRefreshToken, OAuthGrant, OAuthIDToken):
+    for model in (OAuthAccessToken, OAuthRefreshToken, OAuthGrant, OAuthIDToken, UserSocialAuth):
         if admin.site.is_registered(model):
             admin.site.unregister(model)
 

@@ -21,22 +21,27 @@ from posthog.schema import (
 
 from posthog.hogql.errors import TableAccessDeniedError
 
-from posthog.models import Team
+from posthog.models import Organization, Team, User
 from posthog.models.utils import uuid7
 from posthog.test.warehouse_access import WAREHOUSE_ACCESS_CONTROL_FLAG, filter_through_warehouse_join
 
 from products.actions.backend.facade.testing import create_action
 from products.web_analytics.backend.hogql_queries.web_goals import NoActionsError
 from products.web_analytics.backend.weekly_digest import (
+    DIGEST_PROJECT_SETTING_KEY,
     _default_overview,
     _format_duration,
-    auto_select_project_for_user,
     build_team_digest,
     build_team_digests,
+    build_zero_traffic_digest,
+    choose_project_for_user,
     get_goals_for_team,
     get_overview_for_team,
     get_top_pages,
     get_top_sources,
+    get_visitor_counts,
+    ranking_visitor_counts,
+    save_project_selection,
 )
 
 QUERY_TIMESTAMP = "2025-01-29"
@@ -147,47 +152,103 @@ class TestFormatDuration:
         assert _format_duration(seconds) == expected
 
 
-class TestAutoSelectProjectForUser(ClickhouseTestMixin, APIBaseTest):
-    def test_picks_team_with_most_visitors(self):
-        team_b = Team.objects.create(organization=self.organization, name="Team B")
+class TestAutoSelectProjectForUser(APIBaseTest):
+    def setUp(self):
+        super().setUp()
+        self.team_b = Team.objects.create(organization=self.organization, name="Team B")
+        other_org = Organization.objects.create(name="Other org")
+        self.other_org_team = Team.objects.create(organization=other_org, name="Other org team")
 
-        team_traffic_data = {
-            self.team.pk: {"visitors": {"current": 10}, "team": self.team},
-            team_b.pk: {"visitors": {"current": 50}, "team": team_b},
-        }
+    def _select(self, *, persist: bool = True) -> bool:
+        org_team_ids = [self.team.pk, self.team_b.pk]
+        team_id = choose_project_for_user(
+            self.user, {self.team.pk: 10, self.team_b.pk: 50}, visit_days={}, org_team_ids=org_team_ids
+        )
+        if team_id is None or not persist:
+            return False
+        return save_project_selection(self.user, team_id, org_team_ids=org_team_ids)
 
-        result = auto_select_project_for_user(self.user, team_traffic_data)
-        assert result is True
+    @parameterized.expand(
+        [
+            ("first_run", None, True, {"b": True}),
+            ("selection_in_another_org_is_kept", {"other": True}, True, {"other": True, "b": True}),
+            ("deleted_projects_only", {"999999": True}, True, {"999999": True, "b": True}),
+            ("already_enabled_here", {"a": True}, False, {"a": True}),
+            ("opted_out_here", {"a": False}, False, {"a": False}),
+            ("empty_map_is_left_alone", {}, False, {}),
+        ]
+    )
+    def test_enrolls_only_when_no_project_of_this_org_is_in_the_map(
+        self, _name: str, stored: dict | None, expected_written: bool, expected_map: dict
+    ):
+        ids = {"a": str(self.team.pk), "b": str(self.team_b.pk), "other": str(self.other_org_team.pk)}
+        if stored is not None:
+            self.user.partial_notification_settings = {
+                DIGEST_PROJECT_SETTING_KEY: {ids.get(k, k): v for k, v in stored.items()}
+            }
+            self.user.save()
+
+        assert self._select() is expected_written
 
         self.user.refresh_from_db()
-        project_enabled = self.user.notification_settings.get("web_analytics_weekly_digest_project_enabled", {})
-        assert project_enabled[str(team_b.pk)] is True
-        assert str(self.team.pk) not in project_enabled
-
-    def test_skips_if_already_configured(self):
-        self.user.partial_notification_settings = {
-            "web_analytics_weekly_digest_project_enabled": {str(self.team.pk): True},
-        }
-        self.user.save()
-
-        team_traffic_data = {
-            self.team.pk: {"visitors": {"current": 10}, "team": self.team},
+        assert (self.user.partial_notification_settings or {})[DIGEST_PROJECT_SETTING_KEY] == {
+            ids.get(k, k): v for k, v in expected_map.items()
         }
 
-        result = auto_select_project_for_user(self.user, team_traffic_data)
-        assert result is False
+    def test_a_stale_user_does_not_overwrite_an_opt_out_saved_since_it_was_loaded(self):
+        User.objects.filter(pk=self.user.pk).update(
+            partial_notification_settings={DIGEST_PROJECT_SETTING_KEY: {str(self.team.pk): False}}
+        )
+
+        assert self._select() is False
 
         self.user.refresh_from_db()
-        assert self.user.notification_settings["web_analytics_weekly_digest_project_enabled"] == {
-            str(self.team.pk): True
-        }
+        assert self.user.partial_notification_settings == {DIGEST_PROJECT_SETTING_KEY: {str(self.team.pk): False}}
 
-    def test_noop_when_no_teams(self):
-        result = auto_select_project_for_user(self.user, {})
-        assert result is False
+    def test_without_persist_only_the_loaded_user_is_enrolled(self):
+        assert self._select(persist=False) is False
 
+        assert self.user.partial_notification_settings == {DIGEST_PROJECT_SETTING_KEY: {str(self.team_b.pk): True}}
         self.user.refresh_from_db()
-        assert "web_analytics_weekly_digest_project_enabled" not in (self.user.partial_notification_settings or {})
+        assert DIGEST_PROJECT_SETTING_KEY not in (self.user.partial_notification_settings or {})
+
+
+class TestGetVisitorCounts(ClickhouseTestMixin, APIBaseTest):
+    def test_counts_web_visitors_per_project_over_the_last_week(self):
+        recent_only_team = Team.objects.create(organization=self.organization, name="Older traffic")
+        silent_team = Team.objects.create(organization=self.organization, name="Silent")
+        with time_machine.travel(QUERY_TIMESTAMP, tick=False):
+            for distinct_id, event in [("web", "$pageview"), ("mobile", "$screen"), ("custom", "signed_in")]:
+                _create_event(team=self.team, event=event, distinct_id=distinct_id, timestamp="2025-01-27")
+            _create_event(team=recent_only_team, event="$pageview", distinct_id="old", timestamp="2025-01-19")
+            _create_event(team=silent_team, event="signed_in", distinct_id="custom", timestamp="2025-01-27")
+            flush_persons_and_events()
+
+            counts = get_visitor_counts([self.team.pk, recent_only_team.pk, silent_team.pk])
+
+        assert counts == {self.team.pk: 2, recent_only_team.pk: 0}
+
+    @parameterized.expand([("project_default_off", False, 2), ("project_default_on", True, 1)])
+    def test_ranking_leaves_out_test_accounts_when_the_project_does(
+        self, _name: str, default_checked: bool, expected: int
+    ):
+        self.team.test_account_filters = [
+            {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
+        ]
+        self.team.test_account_filters_default_checked = default_checked
+        self.team.save()
+        with time_machine.travel(QUERY_TIMESTAMP, tick=False):
+            _create_person(team_id=self.team.pk, distinct_ids=["visitor"])
+            _create_person(team_id=self.team.pk, distinct_ids=["tester"], properties={"email": "qa@example.com"})
+            _create_pageview(self.team, distinct_id="visitor", timestamp="2025-01-27")
+            _create_pageview(self.team, distinct_id="tester", timestamp="2025-01-27")
+            flush_persons_and_events()
+
+            counts = get_visitor_counts([self.team.pk])
+            ranked = ranking_visitor_counts([self.team], counts, None)
+
+        assert counts == {self.team.pk: 2}
+        assert ranked == {self.team.pk: expected}
 
 
 class TestGetOverviewForTeam(ClickhouseTestMixin, APIBaseTest):
@@ -534,7 +595,12 @@ class TestBuildTeamDigest(ClickhouseTestMixin, APIBaseTest):
                 flush_persons_and_events()
 
             result = build_team_digest(self.team)
+            visitor_counts = get_visitor_counts([self.team.pk])
+            zero_traffic = build_zero_traffic_digest(self.team)
 
+        assert visitor_counts == {}
+        assert {**zero_traffic, "metadata": None} == {**result, "metadata": None}
+        assert zero_traffic["metadata"] == {**result["metadata"], "data_status": "unknown"}
         assert result["team"] == self.team
         assert result["visitors"] == {"current": 0, "previous": None, "change": None}
         assert result["pageviews"] == {"current": 0, "previous": None, "change": None}

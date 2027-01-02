@@ -17,10 +17,14 @@ import {
   type TaskCreationOutput,
   type Workspace,
 } from "@posthog/shared";
-import { ANALYTICS_EVENTS } from "@posthog/shared/analytics-events";
+import {
+  ANALYTICS_EVENTS,
+  type PromptSentProperties,
+} from "@posthog/shared/analytics-events";
 import type { Task } from "@posthog/shared/domain-types";
 import type { FileReadClient } from "../files/identifiers";
 import type { PiRunner } from "../pi-runtime/piRunner";
+import { promptAttachmentProperties } from "../sessions/promptAnalytics";
 import type { TaskCreationApiClient } from "./taskCreationApiClient";
 import type {
   CloudPromptTransport,
@@ -346,7 +350,9 @@ export class TaskCreationSaga extends Saga<
         is_initial: true,
         execution_type: "cloud",
         prompt_length_chars: warmPayload.transport.messageText?.length ?? 0,
-      });
+        send_type: "new",
+        ...promptAttachmentProperties(warmPayload.transport.filePaths),
+      } satisfies PromptSentProperties);
     }
 
     // Channels "generic chat box": a repo-less local/worktree task still starts
@@ -522,7 +528,9 @@ export class TaskCreationSaga extends Saga<
               is_initial: true,
               execution_type: "cloud",
               prompt_length_chars: transport.messageText?.length ?? 0,
-            });
+              send_type: "new",
+              ...promptAttachmentProperties(transport.filePaths),
+            } satisfies PromptSentProperties);
           }
 
           return startedRun;

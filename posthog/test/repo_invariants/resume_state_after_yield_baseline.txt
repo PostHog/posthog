@@ -214,7 +214,6 @@ instana/instana.py::_get_event_rows
 instana/instana.py::_get_metric_rows
 instana/instana.py::_get_offset_rows
 instana/instana.py::_get_paged_rows
-intercom/intercom.py::_company_segments_generator
 intercom/intercom.py::_conversation_parts_generator
 jamf_pro/jamf_pro.py::get_rows
 jellyfish/jellyfish.py::_get_fan_out_rows

@@ -16,7 +16,7 @@ from dateutil.relativedelta import relativedelta
 
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
 
-from .schemas import BingAdsResource
+from .schemas import DAILY_AGGREGATION, BingAdsResource
 
 logger = structlog.get_logger(__name__)
 
@@ -49,6 +49,7 @@ REPORT_GENERATION_RETRY_DELAY_SECONDS = 30
 # The batcher only caps what it accumulates between items, so one oversized item passes straight
 # through and sets the activity's peak memory on its own. Paging the report keeps that peak bounded.
 REPORT_PAGE_ROWS = 50_000
+DEFAULT_CHUNK_SPAN = relativedelta(years=1)
 
 
 def iter_csv_row_pages(csv_lines: Iterable[str], page_rows: int = REPORT_PAGE_ROWS) -> Iterator[list[dict[str, Any]]]:
@@ -67,6 +68,22 @@ def iter_csv_row_pages(csv_lines: Iterable[str], page_rows: int = REPORT_PAGE_RO
         yield page
 
 
+def split_hourly_time_period(row: dict[str, Any]) -> dict[str, Any]:
+    """Split an hourly report's `TimePeriod` ("<date>|<hour>") into an ISO date and an integer `Hour`.
+
+    Bing writes the date as "3/15/2020 12:00:00 AM" by default and as "2020-03-15" under report
+    format version 2.0, so both are accepted. The hour is 0 to 23 in UTC.
+    """
+    date_part, _, hour_part = (row.get("TimePeriod") or "").partition("|")
+    if not hour_part:
+        raise ValueError(f"Expected an hourly Bing Ads TimePeriod of the form '<date>|<hour>', got {date_part!r}")
+    try:
+        date = dt.date.fromisoformat(date_part)
+    except ValueError:
+        date = dt.datetime.strptime(date_part, "%m/%d/%Y %I:%M:%S %p").date()
+    return {**row, "TimePeriod": date.isoformat(), "Hour": int(hour_part)}
+
+
 def fetch_data_in_yearly_chunks(
     client: Any,
     resource: BingAdsResource,
@@ -74,8 +91,9 @@ def fetch_data_in_yearly_chunks(
     start_date: dt.date,
     end_date: dt.date,
     resumable_source_manager: ResumableSourceManager[BingAdsResumeConfig],
+    chunk_span: relativedelta = DEFAULT_CHUNK_SPAN,
 ) -> Iterator[list[dict]]:
-    """Fetch data in yearly chunks to handle Bing Ads API limitations.
+    """Fetch data in yearly chunks (or `chunk_span`) to handle Bing Ads API limitations.
 
     Bing Ads API performs better with smaller date ranges. This function splits
     large date ranges into yearly chunks and aggregates errors for better visibility.
@@ -90,7 +108,7 @@ def fetch_data_in_yearly_chunks(
 
     while current_start <= end_date:
         chunk_end = min(
-            current_start + relativedelta(years=1),
+            current_start + chunk_span,
             end_date,
         )
 
@@ -105,14 +123,14 @@ def fetch_data_in_yearly_chunks(
                 if page:
                     yield page
         except Exception as e:
-            # Bing's 36-month retention boundary moves day by day, so the oldest chunk can land just
+            # Bing's retention boundary moves day by day, so the oldest chunk can land just
             # outside it and get rejected with InvalidCustomDateRangeEnd. That rejection is
             # deterministic — skip the out-of-retention chunk (advancing the checkpoint below) instead
             # of failing the whole sync. Any other error stays fatal so it can retry.
             if "InvalidCustomDateRangeEnd" not in str(e):
                 raise
             logger.warning(
-                "Skipping Bing Ads report chunk outside the 36-month retention window",
+                "Skipping Bing Ads report chunk outside the retention window",
                 resource=resource.value,
                 chunk_start=current_start.isoformat(),
                 chunk_end=chunk_end.isoformat(),
@@ -145,7 +163,7 @@ def build_report_request(
     encapsulates all the verbose setup into a single reusable function.
     """
     report_request = service_factory.create(report_config["report_type"])
-    report_request.Aggregation = "Daily"
+    report_request.Aggregation = report_config.get("aggregation", DAILY_AGGREGATION)
     report_request.ExcludeColumnHeaders = False
     report_request.ExcludeReportFooter = True
     report_request.ExcludeReportHeader = True

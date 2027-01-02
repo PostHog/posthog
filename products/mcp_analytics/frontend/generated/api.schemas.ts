@@ -921,8 +921,10 @@ export interface MCPWrappedApi {
     readonly year: number
     /** When the wrap was computed. */
     readonly generated_at: string
-    /** When the wrap stops showing, 14 days after it was computed. */
+    /** When the wrap stops showing: January 15 of the next year, in UTC. */
     readonly expires_at: string
+    /** When the pop-up stops opening on its own: January 1 of the next year, in UTC. The header button still opens the wrap until `expires_at`. */
+    readonly pop_up_until: string
     /** Values for each story card. */
     readonly cards: MCPWrappedCardsApi
 }

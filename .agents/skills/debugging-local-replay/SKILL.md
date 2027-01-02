@@ -32,7 +32,7 @@ Browser SDK  →  /s endpoint (Caddy proxy :8000)
              →  capture-replay (Rust, :3306)
              →  Kafka (session_recording_snapshot_item_events topic)
              →  ingestion-sessionreplay (Node, :6740, PLUGIN_SERVER_MODE=recordings-blob-ingestion-v2)
-             →  SeaweedFS (blob storage, :8333)
+             →  SeaweedFS (objectstorage, :19000)
              →  recording-api (Node, :6741, PLUGIN_SERVER_MODE=recording-api)
              →  Frontend
 ```
@@ -99,23 +99,21 @@ The pipeline processes are running. Proceed to Step 3.
 
 These Docker containers must be running and healthy:
 
-| Container              | Purpose                          |
-| ---------------------- | -------------------------------- |
-| `posthog-kafka-1`      | Message bus for recording events |
-| `posthog-db-1`         | Postgres for metadata            |
-| `posthog-redis7-1`     | Redis for state                  |
-| `posthog-clickhouse-1` | ClickHouse for session data      |
-| `seaweedfs-main`       | Blob storage for recording data  |
+| Container                 | Purpose                          |
+| ------------------------- | -------------------------------- |
+| `posthog-kafka-1`         | Message bus for recording events |
+| `posthog-db-1`            | Postgres for metadata            |
+| `posthog-redis7-1`        | Redis for state                  |
+| `posthog-clickhouse-1`    | ClickHouse for session data      |
+| `posthog-objectstorage-1` | Blob storage for recording data  |
 
 Check with:
 
 ```bash
-docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "kafka|db|redis7|clickhouse|seaweed"
+docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "kafka|db|redis7|clickhouse|objectstorage"
 ```
 
-All should show `(healthy)` except seaweedfs which doesn't have a health check.
-If `seaweedfs-main` is missing, the `replay` Docker profile may not be active —
-check the `docker-compose` phrocs process output for `--profile replay`.
+All should show `(healthy)`. `objectstorage` reports healthy only once its buckets and keys exist.
 
 ## Step 3 — Is data flowing through Kafka?
 
@@ -136,15 +134,13 @@ orphaned process is holding the consumer group (see common failures).
 
 ## Step 4 — Check SeaweedFS
 
-Ingestion writes recording blobs to SeaweedFS. Verify it's accessible:
+Ingestion writes recording blobs to the `objectstorage` SeaweedFS, in the `posthog` bucket under `session_recordings/`. Verify it answers:
 
 ```bash
-curl -s http://localhost:8333/ | head -5
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:19000/posthog/
 ```
 
-The `SESSION_RECORDING_V2_S3_ENDPOINT` env var must be set correctly.
-In `bin/start`, this defaults to `http://seaweedfs:8333` (the Docker hostname).
-Host processes resolve this via Docker networking.
+`SESSION_RECORDING_V2_S3_ENDPOINT` defaults to `http://localhost:19000` in `.env.development`, with the dev keys `object_storage_root_user` and `object_storage_root_password`.
 
 ## Common failures reference
 

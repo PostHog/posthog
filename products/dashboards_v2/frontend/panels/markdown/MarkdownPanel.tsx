@@ -35,10 +35,8 @@ import type { PanelComponentProps } from '../core/panelDefinition'
 import { isOpenableHref, MARKDOWN_EXTENSIONS, markdownContent, serializeMarkdown } from './markdownContent'
 import type { MarkdownConfig } from './markdownSpec'
 
-// Images only show as links (see markdownContent), and Markdown has no underline.
-const SLASH_COMMANDS = DEFAULT_INLINE_MARKDOWN_SLASH_COMMANDS.filter(
-    (item) => !item.isImagePick && item.title !== 'Underline'
-)
+// Images only show as links (see markdownContent).
+const SLASH_COMMANDS = DEFAULT_INLINE_MARKDOWN_SLASH_COMMANDS.filter((item) => !item.isImagePick)
 
 /**
  * Text that edits in place: what a person types is what viewers see. The config stays Markdown, so text written

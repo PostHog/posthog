@@ -210,6 +210,39 @@ class TestGetRowsTimeSeries:
         ]
 
 
+class TestGetRowsRankedReport:
+    def test_reads_top_active_items_as_ranked_item_rows(self):
+        body = ScriptedResponse(
+            json={
+                "err": 0,
+                "result": [
+                    {"item": {"id": 31, "title": "Timeout", "level": 50}, "counts": [0, 2, 5]},
+                    "bad",
+                    {"item": None, "counts": [1]},
+                    {"item": {"title": "No id"}, "counts": [1]},
+                    {"item": {"id": 17, "title": "KeyError", "level": 40, "counts": "nested"}, "counts": [4, 0, 1]},
+                ],
+            }
+        )
+
+        result = _driver().run("top_active_items", always(body))
+
+        assert result.raised is None
+        assert result.paths == ["/api/1/reports/top_active_items"]
+        assert result.queries == [{"hours": ("24",)}]
+        assert result.rows == [
+            {"id": 31, "title": "Timeout", "level": 50, "counts": [0, 2, 5], "rank": 1},
+            {"id": 17, "title": "KeyError", "level": 40, "counts": [4, 0, 1], "rank": 5},
+        ]
+
+    @pytest.mark.parametrize("result_value", [[], None, {"items": []}])
+    def test_empty_or_malformed_report_yields_nothing(self, result_value):
+        result = _driver().run("top_active_items", always(ScriptedResponse(json={"err": 0, "result": result_value})))
+
+        assert result.raised is None
+        assert result.items == []
+
+
 class TestRollbarSourceResponse:
     @pytest.mark.parametrize("endpoint", list(ENDPOINTS))
     def test_response_metadata_per_endpoint(self, endpoint):

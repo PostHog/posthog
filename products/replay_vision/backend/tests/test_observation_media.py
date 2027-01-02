@@ -164,6 +164,15 @@ class TestObservationMedia(BaseTest):
 
         assert caught.value.non_retryable is True
 
+    def test_an_observation_without_a_result_gets_no_frames(self) -> None:
+        # A run whose finalize was skipped still starts this, and its frames would land on a failed or retried row.
+        ReplayObservation.objects.filter(pk=self.observation.pk).update(status=ObservationStatus.FAILED)
+
+        with pytest.raises(ApplicationError) as caught:
+            self._prepare()
+
+        assert caught.value.non_retryable is True
+
     def test_one_render_links_the_thumbnail_and_each_chapter_frame_the_video_had(self) -> None:
         chapters = [
             {"start_ms": 0, "end_ms": 2_000, "title": "Opens the app", "thumbnail_ms": 1_000},

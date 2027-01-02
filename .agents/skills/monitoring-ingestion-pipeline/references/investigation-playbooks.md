@@ -344,7 +344,7 @@ For cross-environment comparison:
    - Redis: `posthog-solo` (US) vs `posthog-prod-redis-encripted` (EU) for primary
    - MSK: `posthog-prod-us-events-*` vs `posthog-prod-eu-events-*`
    - RDS: `posthog-cloud-prod-us-east-1` vs `posthog-cloud-prod-eu-central-1`
-5. **Deployment differences** — `ingestion-analytics-turbo` exists only in **prod-us**.
+5. **Deployment differences** — `ingestion-analytics-turbo` and `ingestion-analytics-team2` exist only in **prod-us**.
 6. **Kafka topology** — both envs use a **dedicated ingestion MSK** cluster
    (prod-us: c21; prod-eu: `posthog-prod-eu-ingestion-*`) for the consume side and
    **WarpStream** (`warpstream-ingestion-v2` VC) for the ClickHouse output side.

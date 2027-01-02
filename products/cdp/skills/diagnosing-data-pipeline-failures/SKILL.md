@@ -76,12 +76,40 @@ From the state scan, every enabled function at state 2 or 3 is a candidate. Stat
 
 #### Delivery failure shift (destinations)
 
-The watcher tracks execution health, not delivery semantics — a destination erroring fast on every event can sit at state 1 indefinitely. There is no fleet-wide metrics endpoint, so don't brute-force: check the project's high-value destinations (by traffic, by name, by template) with `cdp-functions-metrics-retrieve`.
+The watcher tracks execution health, not delivery semantics — a destination erroring fast on every event can sit at state 1 indefinitely. No metrics tool covers the whole fleet, so don't brute-force one call per function: check the project's high-value destinations (by traffic, by name, by template) with `cdp-functions-metrics-retrieve`, and rank the rest with one bounded `app_metrics` read (below).
 
 Failure share = `failed / triggered` within the same window — never compare either against `filtered`, which is usually orders of magnitude larger and healthy by construction (the filter doing its job). A candidate needs sustained contradiction: share ≥ ~10% over 24h with ≥ ~50 triggered, against a flat-or-quiet history. Two special shapes worth catching:
 
 - **Born broken** — a destination created in the last days failing ~100% since creation (≥ ~20 attempts): a botched setup the team believes is working. `created_at` is in the list response; the activity log (`scopes: ["HogFunction"]`) dates config edits.
 - **Filter starvation** — `triggered` collapsing to ~zero while `filtered` keeps flowing: the filter stopped matching, usually because an upstream event was renamed or stopped firing. The destination isn't failing — it's starving. Confirm the filtered events still exist before calling it (one `execute-sql` count on the filter's event).
+
+#### Function metrics in SQL (`app_metrics`)
+
+The counts behind `cdp-functions-metrics-retrieve` are also in the HogQL `app_metrics` table, which `execute-sql` reads.
+Use it to compare many functions in one read, or to back a chart that reproduces one function's series.
+Confirm the columns first (`system.information_schema.columns` where `table_name = 'app_metrics'`), and bound every read by `app_source = 'hog_function'`, `metric_name` and a `timestamp` window:
+
+```sql
+SELECT app_source_id,
+       sumIf(count, metric_name = 'failed') AS failed,
+       sumIf(count, metric_name = 'triggered') AS triggered,
+       round(failed / triggered, 3) AS failure_share
+FROM app_metrics
+WHERE app_source = 'hog_function'
+  AND metric_name IN ('failed', 'triggered')
+  AND timestamp >= now() - INTERVAL 1 DAY
+GROUP BY app_source_id
+HAVING triggered >= 50
+ORDER BY failure_share DESC
+LIMIT 20
+```
+
+- `app_source_id` is the function id. Match it against the enabled roster from the state scan, and drop ids that are not on it: disabled or deleted functions, and rows that are not a function at all.
+- For one function's daily series, filter on its `app_source_id` and group by `toStartOfDay(timestamp)`.
+- The counts are executions, not people. One person can trigger a function many times, so never report them as people affected.
+- Transformations write no `triggered`, so their share is `failed / (succeeded + failed)`.
+- A share can read slightly above 1 when retries or bucket edges land in the window. Read it as "all failing", not as a data error.
+- No rows for a function means nothing was measured, not zero failures. Before you read absence as health, check that the function has rows over a longer window, or read it with `cdp-functions-metrics-retrieve`. Do this for each function type the first time you use this read on it, `internal_destination` included.
 
 #### Batch export failures and stalls
 
@@ -132,12 +160,13 @@ Say who can act. The next step can live outside the codebase: a remote endpoint 
 
 - `cdp-functions-list` — the fleet state scan: `id`, `name`, `type`, `enabled`, `status: {state, tokens}`, `template.id`, `created_at`/`updated_at`, `filters`. Filters: `enabled`, `type` (JSON **array** of type names, despite the description mentioning commas), `limit`/`offset` with `next` links.
 - `cdp-functions-retrieve` — one function's full definition (inputs minus secrets, filters, code) when you need the mechanism.
-- `cdp-functions-metrics-retrieve` — per-function time series by metric name (`triggered` / `succeeded` / `failed` / `filtered`); `after`/`before`, `interval` hour/day/week. The only metrics tool for functions — there is no fleet-wide equivalent.
+- `cdp-functions-metrics-retrieve` — per-function time series by metric name (`triggered` / `succeeded` / `failed` / `filtered`); `after`/`before`, `interval` hour/day/week. One function per call; for many functions at once, read `app_metrics` with `execute-sql`.
 - `cdp-functions-logs-retrieve` — execution logs with level filter; the diagnosis.
 - `batch-exports-list` / `batch-export-get` — roster and per-export detail; `get` carries `latest_runs` (10 newest: status, records, `latest_error`, interval bounds).
 - `workflows-global-stats` — per-flow succeeded/failed for the whole fleet in one call, most-failing first. Hog flows only — it does not cover destinations.
 - `workflows-stats` / `workflows-list-invocations` / `workflows-logs` — one flow's time series, per-recipient outcomes (`error_kind`, `error_message`, `person_id`), and step trace.
 - `workflows-list-batch-jobs` / `workflows-version-stats` — a flow's batch runs, and the stats of one published version. Use them for batch runs, which `workflows-global-stats`, `workflows-stats` and `workflows-logs` read as zero.
 - `execute-sql` against `system.hog_functions`, `system.hog_flows`, `system.batch_exports` — bulk roster reads without pagination (name your columns; no watcher state here; integer booleans).
+- `execute-sql` against `app_metrics` — function and flow metric counts by `app_source_id`, `metric_name` and `timestamp`; always bounded, see "Function metrics in SQL".
 - `advanced-activity-logs-list` (`scopes: ["HogFunction"]` / `["HogFlow"]` / `["BatchExport"]`) — dating config edits against delivery shifts. It is offered only on a plan with audit logs. Without it, date the last edit from `updated_at` on `system.hog_functions` and `system.hog_flows`, and `last_updated_at` on `system.batch_exports`.
 - `workflows-get-invocation` — the payload that triggered one failed run.

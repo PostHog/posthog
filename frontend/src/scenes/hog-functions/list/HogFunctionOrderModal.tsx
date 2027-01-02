@@ -48,7 +48,9 @@ export function HogFunctionOrderModal(): JSX.Element {
     const { reorderModalOpen, enabledHogFunctions, loading } = useValues(hogFunctionsListLogic)
     const { setReorderModalOpen, saveHogFunctionOrder } = useActions(hogFunctionsListLogic)
 
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [initialOrders, setInitialOrders] = useState<Record<string, number>>({})
+    // oxlint-disable-next-line react-doctor/rerender-state-only-in-handlers
     const [newOrders, setNewOrders] = useState<Record<string, number>>({})
 
     // Store initial orders when modal opens

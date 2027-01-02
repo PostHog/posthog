@@ -15,10 +15,16 @@ from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.project_creation_limits import PLAN_PROJECT_LIMIT_MESSAGE, PROJECT_CREATION_REQUIRES_ADMIN_MESSAGE
+from posthog.test.normal_login import GOOGLE_SSO_SETTINGS, NormalLoginRequirement, require_normal_login
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.core import ACCOUNT_NOT_LINKABLE_MESSAGE, EMAIL_NOT_VERIFIED_MESSAGE
-from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
+from ee.partners.stripe.api.provisioning.test.base import (
+    BASE_PATH,
+    ORGANIZATION_ENFORCES_2FA,
+    StripeProvisioningTestBase,
+    require_login_policy,
+)
 
 URL = f"{BASE_PATH}/provisioning/account_requests"
 CAPTURE = "ee.partners.stripe.api.provisioning.analytics.posthoganalytics.capture"
@@ -113,6 +119,17 @@ class TestAccountRequests(StripeProvisioningTestBase):
         assert res.json()["error"]["code"] == error_code
         assert not User.objects.filter(email="brand-new@example.com").exists()
         assert Organization.objects.count() == organization_count
+
+    @override_settings(**GOOGLE_SSO_SETTINGS)
+    def test_new_user_on_an_sso_enforced_domain_is_not_created(self) -> None:
+        email = "brand-new@sso.example.com"
+        require_normal_login(User(email=email), self.organization, NormalLoginRequirement.SSO_ENFORCED)
+
+        res = self._post_signed(URL, data=_account_request(email))
+
+        assert res.status_code == 403
+        assert res.json()["error"]["code"] == "forbidden"
+        assert not User.objects.filter(email=email).exists()
 
     def test_existing_user_gets_silent_code_for_requested_team(self) -> None:
         with patch(CAPTURE) as capture:
@@ -260,6 +277,16 @@ class TestAccountRequests(StripeProvisioningTestBase):
             (event["outcome"], event.get("kyc_email_verified")) for event in _account_request_events(capture)
         ] == events
         assert Team.objects.filter(organization=self.organization).count() == team_count
+
+    @parameterized.expand([(requirement,) for requirement in [*NormalLoginRequirement, ORGANIZATION_ENFORCES_2FA]])
+    @override_settings(**GOOGLE_SSO_SETTINGS)
+    def test_existing_user_whose_login_requires_2fa_or_sso_is_not_linked(self, requirement: str) -> None:
+        require_login_policy(self.user, self.organization, requirement)
+
+        res = self._post_signed(URL, data=_account_request(self.user.email, kyc={"verified_fields": ["email"]}))
+
+        assert res.status_code == 403
+        assert res.json()["error"] == {"code": "forbidden", "message": ACCOUNT_NOT_LINKABLE_MESSAGE}
 
     @parameterized.expand(
         [

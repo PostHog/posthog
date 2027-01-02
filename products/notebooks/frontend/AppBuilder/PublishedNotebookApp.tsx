@@ -58,6 +58,7 @@ export default function PublishedNotebookApp({
     }
     return (
         <NotebookAppOutputControlsContext.Provider
+            // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
             value={(cell) =>
                 cell.type === 'component' && (cell.tagName === 'PythonV2' || cell.tagName === 'SQLV2') ? (
                     <ViewerComputeControls viewer={viewer} cell={cell} />
@@ -92,7 +93,7 @@ function AppSession({
     const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const [activeTab, setActiveTab] = useState(
-        layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
+        () => layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
     )
     const selectionSequence = useRef(0)
     const chartInputFilters = Object.fromEntries(
@@ -144,6 +145,7 @@ function AppSession({
                 tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
             />
             <NotebookAppQueryChoicesContext.Provider
+                // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                 value={(cell, column) => {
                     const attributes = sqlChoiceSource(cell)
                     if (!cell || !attributes) {
@@ -163,6 +165,7 @@ function AppSession({
                 }}
             >
                 <WidgetFrameSessionContext.Provider
+                    // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
                     value={(nodeId, versionId) => viewerWidgetSession(results?.outputs ?? {}, nodeId, versionId)}
                 >
                     <NotebookAppTableCanvas

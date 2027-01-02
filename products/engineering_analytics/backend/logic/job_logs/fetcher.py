@@ -18,7 +18,6 @@ from posthog.egress.github.transport import github_request, raise_if_github_rate
 from posthog.egress.limiter.policies import Priority
 from posthog.models.integration.github import _is_safe_github_repo_path
 
-_GITHUB_API = "https://api.github.com"
 _DEPOT_JOB_ATTEMPT_LOGS = "https://api.depot.dev/depot.ci.v1.CIService/GetJobAttemptLogs"
 # Caps the bytes held in memory, because the thinner caps only the line count of a decoded log.
 _MAX_LOG_BYTES = 20 * 1024 * 1024
@@ -93,11 +92,10 @@ def fetch_bounded_job_log(
         # repo is team-writable source config, and a crafted value would steer this authenticated
         # request to a different GitHub endpoint.
         raise ValueError(f"Unsafe GitHub repo path: {repo!r}")
-    url = f"{_GITHUB_API}/repos/{repo}/actions/jobs/{job_id}/logs"
     with contextlib.closing(
         github_request(
             "GET",
-            url,
+            f"/repos/{repo}/actions/jobs/{job_id}/logs",
             source="job_logs",
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=timeout,

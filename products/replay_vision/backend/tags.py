@@ -1,6 +1,8 @@
 """Tag slug normalization shared across Replay Vision (classifier output, embedding metadata, Max search)."""
 
 import re
+from collections.abc import Iterable
+from typing import Any
 
 # Anything that isn't a-z, 0-9, underscore, or dash collapses to a single underscore.
 _SLUG_COLLAPSE_PATTERN = r"[^a-z0-9_-]+"
@@ -22,3 +24,8 @@ def clickhouse_slugify_sql(column_expr: str) -> str:
         f"replaceRegexpAll(replaceRegexpAll(lower({column_expr}), '{_SLUG_COLLAPSE_PATTERN}', '_'), "
         f"'{_SLUG_STRIP_PATTERN}', '')"
     )
+
+
+def slug_list(tags: Iterable[Any]) -> list[str]:
+    """`tags` as slugs, order kept and duplicates, blanks and non-strings dropped."""
+    return list(dict.fromkeys(slug for tag in tags if isinstance(tag, str) and (slug := slugify_tag(tag))))

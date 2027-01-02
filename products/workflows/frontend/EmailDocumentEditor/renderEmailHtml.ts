@@ -26,7 +26,8 @@ const LIQUID_TAGS_BETWEEN_ROWS = /(<\/tr>|<table\b[^>]*>)\s*(?:\{%[\s\S]*?%\}\s*
 const FULL_HTML_DOCUMENT = /<\s*(html|body|!doctype)\b/i
 const SAFE_LINK = /^(https?:|mailto:|tel:|#|\/)/i
 const SAFE_IMAGE = /^(https?:|\/)/i
-const STARTS_WITH_LIQUID = /^\s*\{[{%]/
+// A url can be a Liquid or a Hog expression, so anything starting with a brace is left for the send to fill.
+const STARTS_WITH_TEMPLATE = /^\s*\{/
 const SAFE_COLOR = /^(#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|[a-z]+)$/i
 
 const COLUMN_GAP = 16
@@ -73,7 +74,7 @@ export function safeEmailLink(url: unknown): string {
         return ''
     }
     const trimmed = url.trim()
-    if (STARTS_WITH_LIQUID.test(trimmed) || SAFE_LINK.test(trimmed)) {
+    if (STARTS_WITH_TEMPLATE.test(trimmed) || SAFE_LINK.test(trimmed)) {
         return trimmed
     }
     // A bare domain is what people type. Anything with its own scheme (javascript:, data:) isn't allowed.
@@ -85,7 +86,7 @@ function safeImage(url: unknown): string {
         return ''
     }
     const trimmed = url.trim()
-    return STARTS_WITH_LIQUID.test(trimmed) || SAFE_IMAGE.test(trimmed) ? trimmed : ''
+    return STARTS_WITH_TEMPLATE.test(trimmed) || SAFE_IMAGE.test(trimmed) ? trimmed : ''
 }
 
 export function safeColor(color: unknown, fallback = ''): string {

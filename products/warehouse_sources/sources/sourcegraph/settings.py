@@ -249,6 +249,204 @@ query ExternalServices($first: Int!, $after: String) {
 """
 
 
+# `gitRefs` has no `after` argument, so each repository's refs come from one capped request. The
+# target commit is left out because resolving it costs a git lookup per ref; join on `target.oid`.
+GIT_REFS_QUERY = """
+query RepositoryGitRefs($id: ID!, $first: Int!) {
+  node(id: $id) {
+    ... on Repository {
+      gitRefs(first: $first) {
+        nodes {
+          id
+          name
+          abbrevName
+          displayName
+          prefix
+          type
+          url
+          target {
+            oid
+          }
+        }
+        totalCount
+      }
+    }
+  }
+}
+"""
+
+PRECISE_INDEXES_QUERY = """
+query PreciseIndexes($first: Int!, $after: String) {
+  preciseIndexes(first: $first, after: $after) {
+    nodes {
+      id
+      state
+      failure
+      inputCommit
+      inputRoot
+      inputIndexer
+      indexer {
+        key
+        name
+      }
+      projectRoot {
+        path
+        repository {
+          id
+          name
+        }
+      }
+      placeInQueue
+      queuedAt
+      indexingStartedAt
+      indexingFinishedAt
+      uploadedAt
+      processingStartedAt
+      processingFinishedAt
+    }
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
+"""
+
+# Only the definitions are synced. The series points are left out: they change with the filters and
+# display options applied at read time, so they are not a stable record of the view.
+INSIGHT_VIEWS_QUERY = """
+query InsightViews($first: Int!, $after: String) {
+  insightViews(first: $first, after: $after) {
+    nodes {
+      id
+      isFrozen
+      dashboardReferenceCount
+      presentation {
+        __typename
+        ... on LineChartInsightViewPresentation {
+          title
+          seriesPresentation {
+            seriesId
+            label
+            color
+          }
+        }
+        ... on PieChartInsightViewPresentation {
+          title
+          otherThreshold
+        }
+      }
+      dataSeriesDefinitions {
+        __typename
+        ... on SearchInsightDataSeriesDefinition {
+          seriesId
+          query
+          isCalculated
+          generatedFromCaptureGroups
+          groupBy
+        }
+      }
+      defaultFilters {
+        includeRepoRegex
+        excludeRepoRegex
+        searchContexts
+      }
+      repositoryDefinition {
+        __typename
+        ... on InsightRepositoryScope {
+          repositories
+        }
+        ... on RepositorySearchScope {
+          search
+          allRepositories
+        }
+      }
+      timeScope {
+        __typename
+        ... on InsightIntervalTimeScope {
+          unit
+          value
+        }
+      }
+      dashboards(first: 100) {
+        nodes {
+          id
+        }
+      }
+    }
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
+"""
+
+INSIGHTS_DASHBOARDS_QUERY = """
+query InsightsDashboards($first: Int!, $after: String) {
+  insightsDashboards(first: $first, after: $after) {
+    nodes {
+      id
+      title
+      grants {
+        users
+        organizations
+        global
+      }
+    }
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
+"""
+
+# A role holds a few dozen permissions at most, so one nested page covers all of them.
+ROLES_QUERY = """
+query Roles($first: Int!, $after: String) {
+  roles(first: $first, after: $after) {
+    nodes {
+      id
+      name
+      system
+      createdAt
+      permissions(first: 1000) {
+        nodes {
+          id
+          namespace
+          action
+        }
+        totalCount
+      }
+    }
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
+"""
+
+PERMISSIONS_QUERY = """
+query Permissions($first: Int!, $after: String) {
+  permissions(first: $first, after: $after) {
+    nodes {
+      id
+      namespace
+      action
+      displayName
+      createdAt
+    }
+    pageInfo {
+      endCursor
+      hasNextPage
+    }
+  }
+}
+"""
+
+
 def _datetime_field(name: str) -> IncrementalField:
     return {
         "label": name,
@@ -281,6 +479,8 @@ class SourcegraphEndpointConfig:
     # Relay-style cursor pagination (first/after + pageInfo). False = single capped request
     # for connections without a cursor.
     paginated: bool = True
+    # `first` for that single capped request. None uses UNPAGINATED_FETCH_LIMIT in sourcegraph.py.
+    fetch_limit: Optional[int] = None
     # Extra context surfaced in the schema picker.
     description: Optional[str] = None
     sort_mode: Optional[Literal["asc", "desc"]] = "asc"
@@ -355,6 +555,53 @@ SOURCEGRAPH_ENDPOINTS: dict[str, SourcegraphEndpointConfig] = {
         data_path="externalServices",
         sort_mode=None,
         description="Code host connections. Requires a site-admin access token",
+    ),
+    "git_refs": SourcegraphEndpointConfig(
+        name="git_refs",
+        query=GIT_REFS_QUERY,
+        data_path="node.gitRefs",
+        per_repository=True,
+        paginated=False,
+        fetch_limit=10_000,
+        # `name` is the full ref name (refs/heads/main), unique inside one repository.
+        primary_keys=["repositoryId", "name"],
+        sort_mode=None,
+        description="Branches, tags and other git refs of each repository",
+    ),
+    "precise_indexes": SourcegraphEndpointConfig(
+        name="precise_indexes",
+        query=PRECISE_INDEXES_QUERY,
+        data_path="preciseIndexes",
+        sort_mode=None,
+        description="Precise code navigation indexes (uploads and auto-indexing jobs) with their state",
+    ),
+    "insight_views": SourcegraphEndpointConfig(
+        name="insight_views",
+        query=INSIGHT_VIEWS_QUERY,
+        data_path="insightViews",
+        sort_mode=None,
+        description="Code Insights definitions. Requires Code Insights on the instance",
+    ),
+    "insights_dashboards": SourcegraphEndpointConfig(
+        name="insights_dashboards",
+        query=INSIGHTS_DASHBOARDS_QUERY,
+        data_path="insightsDashboards",
+        sort_mode=None,
+        description="Code Insights dashboards. Requires Code Insights on the instance",
+    ),
+    "roles": SourcegraphEndpointConfig(
+        name="roles",
+        query=ROLES_QUERY,
+        data_path="roles",
+        sort_mode=None,
+        description="Roles and the permissions each role grants. Requires a site-admin access token",
+    ),
+    "permissions": SourcegraphEndpointConfig(
+        name="permissions",
+        query=PERMISSIONS_QUERY,
+        data_path="permissions",
+        sort_mode=None,
+        description="Permissions that roles can grant. Requires a site-admin access token",
     ),
 }
 

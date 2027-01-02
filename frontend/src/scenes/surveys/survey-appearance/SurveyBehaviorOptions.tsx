@@ -2,7 +2,7 @@ import { LemonCheckbox, LemonDialog, LemonDivider, LemonInput } from '@posthog/l
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
-import { BACK_BUTTON_DEFAULT_TEXT, NewSurvey } from 'scenes/surveys/constants'
+import { BACK_BUTTON_DEFAULT_TEXT, NewSurvey, SKIP_BUTTON_DEFAULT_TEXT } from 'scenes/surveys/constants'
 
 import { Survey, SurveyAppearance } from '~/types'
 
@@ -99,6 +99,21 @@ export function SurveyBehaviorOptions({
                         disabledReason={disabledReason}
                     />
                 </LemonField.Pure>
+            )}
+            {survey.questions.some((question) => question.optional) && (
+                <>
+                    <LemonDivider className="my-0" />
+                    <LemonField.Pure label="Skip button text" info="Shown on optional questions.">
+                        <LemonInput
+                            size="small"
+                            placeholder={SKIP_BUTTON_DEFAULT_TEXT}
+                            value={survey.appearance?.skipButtonText ?? ''}
+                            onChange={(skipButtonText) => onAppearanceChange({ skipButtonText })}
+                            className="ignore-error-border max-w-xs"
+                            disabledReason={disabledReason}
+                        />
+                    </LemonField.Pure>
+                </>
             )}
         </div>
     )

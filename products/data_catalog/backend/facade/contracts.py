@@ -144,6 +144,14 @@ class UncoveredGroup:
 
 
 @dataclass(frozen=True)
+class TokenScopes:
+    """Whether the caller's token covers insights and dashboards. A session covers both."""
+
+    insights: bool = True
+    dashboards: bool = True
+
+
+@dataclass(frozen=True)
 class ChartSource:
     """A saved chart that ran a proposed metric's queries. People include anyone who only viewed it."""
 
@@ -242,6 +250,14 @@ class SuggestedMetricsPage:
     results: list[SuggestedMetric]
     # Why the scan step that builds the list failed. None when the step did not fail.
     failure_reason: str | None
+
+
+@dataclass(frozen=True)
+class ListedSuggestion:
+    """One entry of the proposed metrics list. ``id`` names the stored row that holds the proposal."""
+
+    id: UUID
+    proposal: ProposedMetric
 
 
 @dataclass(frozen=True)

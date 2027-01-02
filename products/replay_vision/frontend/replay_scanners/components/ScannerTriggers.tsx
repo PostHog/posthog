@@ -32,13 +32,14 @@ import { PropertyFilterType, RecordingUniversalFilters, UniversalFiltersGroup } 
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
 
 import { clampDurationFilter, durationFilterError, MAX_ACTIVE_LABEL } from '../durationBounds'
-import { scannerExperimentScope } from '../experimentTargeting'
+import { watchesAnExperiment } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { overlayEditorFilters } from '../scannerQueryFilters'
 import { scannerSavedFilterLogic } from '../scannerSavedFilterLogic'
 import type { ReplayScanner } from '../types'
 import { ExperimentScopeFilter } from './ExperimentScopeFilter'
+import { ScannerScopeField } from './ScannerScopeField'
 
 // The wizard holds an unsaved draft, so sending someone to the settings scene to define their test
 // account filters drops them out of the flow they were told to fix. Configure them in place instead.
@@ -224,7 +225,8 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
 }
 
 export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Element {
-    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner, originalScanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const scannerScope = useFeatureFlag('VISION_SCANNER_SCOPE')
     const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     useMountedLogic(scannerSavedFilterLogic({ scannerId }))
@@ -239,11 +241,15 @@ export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Eleme
         return <div className="text-muted">Loading…</div>
     }
     // The experiment already limits the scan to exposed people, so a scanner without filters of its own
-    // does not scan every recording.
-    const experimentScoped = scannerExperimentScope(scanner) !== null
+    // does not scan every recording. `watchesAnExperiment` counts the redacted case too: a reader
+    // denied the experiment gets no scope, and warning them of an unfiltered scan would contradict
+    // the banner above that says an experiment narrows it.
+    const experimentScoped = watchesAnExperiment(scanner, originalScanner)
 
     return (
         <div className="space-y-6">
+            {/* Scope is targeting, so it reads above the filters that narrow it further. */}
+            {scannerScope && scanner.scanner_type !== 'experiment' ? <ScannerScopeField scannerId={scannerId} /> : null}
             <ExperimentTargeting scannerId={scannerId} />
             <LemonField name="query">
                 {({ value, onChange }) => {

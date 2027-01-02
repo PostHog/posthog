@@ -1,13 +1,14 @@
 import { useActions, useValues } from 'kea'
 
 import { IconFastForward } from '@posthog/icons'
-import { Button, cn } from '@posthog/quill'
+import { cn } from '@posthog/quill'
 
 import { KeyboardShortcut } from 'lib/lemon-ui/KeyboardShortcut/KeyboardShortcut'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { sessionRecordingPlayerLogic } from 'scenes/session-recordings/player/sessionRecordingPlayerLogic'
 
 import { QuillInspectDOM } from './QuillInspectDOM'
+import { QuillPlayerBarButton } from './QuillPlayerBarButton'
 import { PLAYER_BAR_ON_CLASS, QuillSetPlaybackSpeed } from './QuillSetPlaybackSpeed'
 
 function IconSpeaker({ muted }: { muted: boolean }): JSX.Element {
@@ -34,23 +35,20 @@ export function QuillPlayerBarMute(): JSX.Element {
     const { setMuted } = useActions(sessionRecordingPlayerLogic)
 
     return (
-        <span data-quill className="flex items-center text-foreground">
-            <Button
-                size="icon-sm"
-                className={cn(isMuted && PLAYER_BAR_ON_CLASS)}
-                aria-pressed={isMuted}
-                aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                tooltip={
-                    <span className="flex items-center gap-1">
-                        {isMuted ? 'Unmute audio' : 'Mute audio'} <KeyboardShortcut m />
-                    </span>
-                }
-                onClick={() => setMuted(!isMuted)}
-                data-attr="player-bar-mute"
-            >
-                <IconSpeaker muted={isMuted} />
-            </Button>
-        </span>
+        <QuillPlayerBarButton
+            className={cn(isMuted && PLAYER_BAR_ON_CLASS)}
+            aria-pressed={isMuted}
+            aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+            tooltip={
+                <span className="flex items-center gap-1">
+                    {isMuted ? 'Unmute audio' : 'Mute audio'} <KeyboardShortcut m />
+                </span>
+            }
+            onClick={() => setMuted(!isMuted)}
+            data-attr="player-bar-mute"
+        >
+            <IconSpeaker muted={isMuted} />
+        </QuillPlayerBarButton>
     )
 }
 
@@ -62,7 +60,7 @@ export function QuillPlayerBarControls({ size }: { size: 'small' | 'normal' }): 
         <div data-quill className="flex items-center gap-0.5 text-foreground" data-attr="player-bar-controls">
             {debugMode && <QuillInspectDOM iconOnly={size === 'small'} />}
             <QuillSetPlaybackSpeed short={size === 'small'} />
-            <Button
+            <QuillPlayerBarButton
                 size={size === 'small' ? 'icon-sm' : 'sm'}
                 className={cn(skipInactivitySetting && PLAYER_BAR_ON_CLASS)}
                 aria-pressed={skipInactivitySetting}
@@ -73,7 +71,7 @@ export function QuillPlayerBarControls({ size }: { size: 'small' | 'normal' }): 
             >
                 <IconFastForward />
                 {size !== 'small' && 'Skip inactivity'}
-            </Button>
+            </QuillPlayerBarButton>
         </div>
     )
 }

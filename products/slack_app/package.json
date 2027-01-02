@@ -10,6 +10,7 @@
         "posthog-js": "catalog:"
     },
     "devDependencies": {
+        "@testing-library/react": "*",
         "kea-test-utils": "catalog:"
     },
     "peerDependencies": {

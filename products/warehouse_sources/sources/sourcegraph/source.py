@@ -59,7 +59,7 @@ class SourcegraphSource(ResumableSource[SourcegraphSourceConfig, SourcegraphResu
 
 You can create an access token in Sourcegraph under **Settings > Access tokens**.
 
-The `users`, `organizations`, `exported_events`, `code_hosts` and `external_services` tables require a token created by a **site admin**. The `repositories`, `commits` and `contributors` tables work with any user's token.
+The `users`, `organizations`, `exported_events`, `code_hosts`, `external_services`, `roles` and `permissions` tables require a token created by a **site admin**. The `repositories`, `commits`, `contributors` and `git_refs` tables work with any user's token. The `insight_views` and `insights_dashboards` tables need Code Insights on the instance.
 """,
             iconPath="/static/services/sourcegraph.png",
             docsUrl="https://posthog.com/docs/cdp/sources/sourcegraph",

@@ -263,7 +263,7 @@ export const getDashboardV2BoardsListUrl = (projectId: string, params?: Dashboar
 }
 
 /**
- * List the project's boards, the most recently saved first. Rows leave out the document.
+ * List the project's boards, filtered and ordered as asked, the ones you viewed most recently first by default. Rows leave out the document.
  */
 export const dashboardV2BoardsList = async (
     projectId: string,

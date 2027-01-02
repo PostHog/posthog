@@ -13,7 +13,7 @@ class ExportedRecording(UUIDModel):
         COMPLETE = "complete", "Complete"
         FAILED = "failed", "Failed"
 
-    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="exported_recordings")
+    team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+")
     session_id = models.CharField(max_length=200)
     reason = models.TextField()
     export_location = models.CharField(max_length=1000, null=True, blank=True)
@@ -26,7 +26,7 @@ class ExportedRecording(UUIDModel):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="exported_recordings",
+        related_name="+",
     )
 
     class Meta:

@@ -28,6 +28,7 @@ export function FlaggedFeature({ flag, match, children, fallback }: PostHogFeatu
             // NOTE: this isn't perfect adding a div as it makes it an impure wrapper but for debugging in most cases its good enough for now
             return (
                 <div className="relative outline-2 outline-offset-2 outline-dashed outline-red-200 rounded group">
+                    {/* oxlint-disable-next-line react-doctor/no-transition-all */}
                     <div className="absolute right-0 -top-8 bg-red-200 text-red-800 p-1 rounded text-xs font-medium opacity-0 group-hover:opacity-100 transition-all duration-300 pointer-events-none group-hover:pointer-events-auto">
                         Flagged feature: {flag} - {doesFlagMatch ? 'match' : 'no match'}
                     </div>

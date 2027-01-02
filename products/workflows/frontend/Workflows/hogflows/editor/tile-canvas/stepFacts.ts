@@ -1,5 +1,6 @@
 import { EmailPreviewPerson, renderEmailPreviewText } from 'scenes/hog-functions/email-templater/preview/emailPreview'
 
+import type { ABTestSplit } from '../../steps/abTestSplitsLogic'
 import type { HogFlow, HogFlowAction } from '../../types'
 import { isBranchingAction } from '../../workflowBranches'
 import { renderWithinBudget } from './canvasRenderBudget'
@@ -149,7 +150,9 @@ function conditionalSplitFacts({ key, paths }: PresentationOf<'branch'>): StepFa
 function randomSplitFacts({ split, paths }: PresentationOf<'branch'>): StepFacts {
     return {
         headline: split === 'ab' ? 'A/B test' : 'Random split',
-        detail: paths.map((path) => `${path.share}%`).join(' / ') || undefined,
+        detail: paths.every((path) => path.share !== undefined)
+            ? paths.map((path) => `${path.share}%`).join(' / ') || undefined
+            : undefined,
         fields: paths.map((path) => [path.name, path.rule]),
     }
 }
@@ -447,16 +450,23 @@ export function stepView(
     workflow: Pick<HogFlow, 'edges' | 'exit_condition' | 'actions'>,
     action: HogFlowAction,
     templateName?: string,
-    person?: PreviewPersonInput
+    person?: PreviewPersonInput,
+    split?: ABTestSplit
 ): StepView {
     const pathCount = outgoingEdges(workflow, action.id).length
-    const inputs = [pathCount, action.type === 'exit' ? workflow.exit_condition : undefined, templateName, person]
+    const inputs = [
+        pathCount,
+        action.type === 'exit' ? workflow.exit_condition : undefined,
+        templateName,
+        person,
+        split,
+    ]
     const cached = stepViews.get(action)
     if (cached && sameInputs(cached.inputs, inputs)) {
         return cached.view
     }
     const presentation: StepPresentation =
-        action.type === 'trigger' || action.type === 'exit' ? { kind: 'fields' } : stepPresentation(action)
+        action.type === 'trigger' || action.type === 'exit' ? { kind: 'fields' } : stepPresentation(action, split)
     const view = {
         presentation,
         facts: factsOf(workflow, action, presentation, templateName, person),

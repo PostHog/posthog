@@ -1,6 +1,9 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_TEAM, MOCK_GROUP_TYPES } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
+
+import { lemonToast } from '@posthog/lemon-ui'
 
 import { FLAG_CALLS_NOT_LOADABLE } from 'scenes/hog-functions/filters/flagCallsMatching'
 import { performWideEventsQueryInTwoPhases } from 'scenes/hog-functions/sampleEventsQuery'
@@ -848,6 +851,43 @@ describe('hogFlowEditorTestLogic', () => {
             expect(logic.values.nextActionId).toBe('wait_step')
             await runTestOn('wait_step')
             expect(logic.values.nextActionId).toBe(expectedNextActionId)
+        })
+    })
+
+    describe('a failed test run', () => {
+        it('shows the reason the server gave and reports it with the step type', async () => {
+            const toastSpy = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
+            useMocks({
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations': () => [
+                        400,
+                        { type: 'validation_error', code: 'invalid_input', detail: 'Add a notification title.' },
+                    ],
+                },
+            })
+            logic = hogFlowEditorTestLogic({ id: 'test-workflow' })
+            logic.mount()
+            await expectLogic(workflowLogic({ id: 'test-workflow' })).toDispatchActions(['loadWorkflowSuccess'])
+            logic.actions.setTestInvocationValue('globals', '{}')
+            logic.actions.setSelectedNodeId('exit_node')
+
+            await expectLogic(logic, () => logic.actions.submitTestInvocation()).toDispatchActions([
+                'submitTestInvocationFailure',
+            ])
+
+            expect(toastSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    props: {
+                        className: 'ph-no-capture ph-replay-block',
+                        children: 'Error testing workflow: Add a notification title.',
+                    },
+                }),
+                { capturedMessage: 'Error testing workflow' }
+            )
+            expect(posthog.captureException).toHaveBeenCalledWith(
+                new Error('Error testing workflow'),
+                expect.objectContaining({ workflow_test_step_type: 'exit', status: 400 })
+            )
         })
     })
 })

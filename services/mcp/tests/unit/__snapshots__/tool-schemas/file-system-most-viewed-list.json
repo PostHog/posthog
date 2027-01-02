@@ -1,0 +1,32 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "days": {
+            "default": 30,
+            "description": "Count the people who opened each item in this many past days, at most 35.",
+            "maximum": 35,
+            "minimum": 1,
+            "type": "number"
+        },
+        "limit": {
+            "default": 20,
+            "description": "Maximum number of items to return.",
+            "maximum": 50,
+            "minimum": 1,
+            "type": "number"
+        },
+        "order_by": {
+            "default": "repeat_viewers",
+            "description": "`repeat_viewers` (default) ranks first the items that people opened on two or more days, which favors the work a team returns to over a report that many people opened once. `viewers` ranks by the number of people who opened the item.\n\n* `repeat_viewers` - Repeat viewers\n* `viewers` - Viewers",
+            "enum": ["repeat_viewers", "viewers"],
+            "type": "string"
+        },
+        "type": {
+            "description": "Only rank items of this type, such as `dashboard`, `notebook`, `canvas` or `insight`. Omit it to rank items of every type together.",
+            "maxLength": 150,
+            "minLength": 1,
+            "type": "string"
+        }
+    },
+    "type": "object"
+}

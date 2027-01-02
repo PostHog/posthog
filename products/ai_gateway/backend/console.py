@@ -6,7 +6,7 @@ from typing import cast
 from django import forms
 from django.contrib import messages
 from django.db.models import Model
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect, QueryDict
 from django.urls import reverse
 
 from posthog.admin.console.panels import Fact, Operation, Owner, Panel, ReasonForm, Tone
@@ -18,6 +18,8 @@ from posthog.admin.console.tools import (
     ConsoleTool,
     FieldGroup,
     Filters,
+    Link,
+    Links,
     Notice,
     Page,
     Row,
@@ -32,6 +34,9 @@ from posthog.models.user import User
 
 from products.ai_gateway.backend.facade import api
 from products.ai_gateway.backend.facade.contracts import (
+    ChangeLogQuery,
+    ChangeLogUnavailable,
+    OrganizationLedgerEntry,
     OrganizationWalletUnavailable,
     ProductPricingRule,
     ProductUsageUnavailable,
@@ -45,10 +50,25 @@ AI_GATEWAY = Owner(name="AI gateway", crest="ai-gateway")
 RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
 ORGANIZATION_WALLET_TOOL_KEY = "ai-gateway-organization-wallet"
+LEDGER_ENTRIES_PER_PAGE = 50
+LEDGER_CURSOR_PARAM = "cursor"
 PRODUCTS_TOOL_KEY = "ai-gateway-products"
 LAST_30_DAYS = "last-30-days"
 THIS_MONTH = "this-month"
 LAST_MONTH = "last-month"
+CHANGE_LOG_TOOL_KEY = "ai-gateway-change-log"
+ALL_TIME = "all-time"
+LAST_90_DAYS = "last-90-days"
+# Period to its label and how many UTC days back it reaches, today included. None is every day.
+CHANGE_LOG_PERIODS: dict[str, tuple[str, int | None]] = {
+    ALL_TIME: ("All time", None),
+    LAST_30_DAYS: ("Last 30 days", 30),
+    LAST_90_DAYS: ("Last 90 days", 90),
+}
+CHANGES_PER_PAGE = 50
+CHANGE_LOG_FILTER_FIELDS = ("tool", "who", "target", "period")
+CHANGE_LOG_CURSOR_PARAM = "cursor"
+_CHANGE_STATUS_TONES = {"applied": Tone.SUCCESS, "failed": Tone.DESTRUCTIVE, "pending": Tone.WARNING}
 WALLET_PERIODS = {
     LAST_30_DAYS: "Last 30 days",
     THIS_MONTH: "This calendar month",
@@ -138,12 +158,11 @@ class AIGatewayPanel(Panel):
         facts = [access]
         if obj.llm_gateway_enabled_at:
             facts.append(Fact(label="Enrolled since", value=obj.llm_gateway_enabled_at.strftime("%b %-d, %Y")))
-        # The wallet balance is a blocking call to the gateway, so the team page links to it and shows the local
-        # top-up log instead.
+        # The balance is a blocking gateway call, so the page links to the wallet and shows the local top-up log.
         facts.append(
             Fact(
                 label="Wallet",
-                value="Balance and recent ledger",
+                value="Balance and ledger entries",
                 href=AIGatewayWalletTool.url_for(obj),
             )
         )
@@ -200,6 +219,13 @@ class AIGatewayPanel(Panel):
         return operations
 
 
+def _organization_wallet_url(organization_id: object) -> str:
+    return reverse(
+        RECORD_TYPES["organization"].tool_url_name,
+        kwargs={"pk": organization_id, "tool_key": ORGANIZATION_WALLET_TOOL_KEY},
+    )
+
+
 def _wallet_balance(wallet: TeamWallet) -> str:
     if not wallet.has_ledger:
         return "This region's gateway has no ledger, so there is no wallet to show."
@@ -210,12 +236,22 @@ def _wallet_balance(wallet: TeamWallet) -> str:
 
 @console.register_tool
 class AIGatewayWalletTool(ConsoleTool):
+    """A project's wallet. Staff with the control plane flag are sent to the wallet of its organization."""
+
     key = WALLET_TOOL_KEY
     title = "AI gateway wallet"
     owner = AI_GATEWAY
     group = "Billing"
     description = "The gateway balance and recent ledger entries of one project."
     subject = "team"
+
+    def app_page(self, request: HttpRequest) -> HttpResponse | None:
+        team = self.subject_of(request)
+        # The organization wallet is closed without the flag, so those staff keep the project's own page.
+        if team is None or not api.control_plane_enabled(cast(User, request.user)):
+            return None
+        assert isinstance(team, Team)
+        return HttpResponseRedirect(_organization_wallet_url(team.organization_id))
 
     def page(self, request: HttpRequest) -> Page:
         team = self.subject_of(request)
@@ -268,8 +304,8 @@ class AIGatewayOrganizationPanel(Panel):
             # The balance is a blocking call to the gateway, so the organization page links to it.
             Fact(
                 label="Wallet",
-                value="Balance and spend by product",
-                href=AIGatewayOrganizationWalletTool.url_for(obj),
+                value="Balance, spend by product, and ledger entries",
+                href=_organization_wallet_url(obj.pk),
             ),
         ]
 
@@ -322,13 +358,49 @@ def _usd(amount: Decimal) -> str:
     return f"{sign}${abs(amount):,.2f}"
 
 
+_LEDGER_KINDS = {
+    "debit": "Debit",
+    "topup": "Top-up",
+    "adjustment": "Adjustment",
+    "refund": "Refund",
+    "reversal": "Reversal",
+}
+_LEDGER_POOLS = {"prepaid": "Balance"}
+_NONE = Cell(text="None", muted=True)
+
+
+def _ledger_usd(amount: Decimal) -> str:
+    """One request costs a fraction of a cent, so an amount that is not whole cents shows the ledger's six places."""
+    places = 2 if amount == amount.quantize(Decimal("0.01")) else 6
+    return f"${amount:,.{places}f}"
+
+
+def _ledger_row(entry: OrganizationLedgerEntry) -> Row:
+    kind = _LEDGER_KINDS.get(entry.kind, entry.kind)
+    is_debit = entry.kind == "debit"
+    return Row(
+        cells=(
+            Cell(text=entry.when.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")),
+            Cell(text=f"{kind}, {entry.charge_kind}" if is_debit and entry.charge_kind else kind),
+            Cell(text="Organization", muted=True)
+            if entry.team_id is None
+            else Cell(text=str(entry.team_id), href=reverse("admin_console_team", kwargs={"pk": entry.team_id})),
+            # Only a debit is paid from a pool.
+            Cell(text=_LEDGER_POOLS.get(entry.pool_type, entry.pool_type)) if is_debit and entry.pool_type else _NONE,
+            Cell(text=_ledger_usd(entry.amount_usd)),
+            _NONE if entry.list_cost_usd is None else Cell(text=_ledger_usd(entry.list_cost_usd)),
+            _NONE if entry.reference is None else Cell(text=entry.reference, mono=True),
+        )
+    )
+
+
 @console.register_tool
 class AIGatewayOrganizationWalletTool(ConsoleTool):
     key = ORGANIZATION_WALLET_TOOL_KEY
     title = "AI gateway organization wallet"
     owner = AI_GATEWAY
     group = "Billing"
-    description = "One organization's AI balance and spend."
+    description = "One organization's AI balance, spend, and ledger entries."
     subject = "organization"
 
     def page(self, request: HttpRequest) -> Page:
@@ -409,7 +481,150 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
                     "Charged and Free allocation used cover every product."
                 )
             )
+        blocks.extend(self._ledger_blocks(request, str(organization.pk), period))
         return Page(blocks=tuple(blocks))
+
+    def _ledger_blocks(self, request: HttpRequest, organization_id: str, period: str) -> list[Block]:
+        """The gateway's cursor gives no total and no way back, so the links open the next older page and the newest."""
+        cursor = request.GET.get(LEDGER_CURSOR_PARAM, "").strip() or None
+
+        def page_url(older_than: str | None) -> str:
+            query = QueryDict(mutable=True)
+            query["period"] = period
+            if older_than:
+                query[LEDGER_CURSOR_PARAM] = older_than
+            return f"{self.path(request)}?{query.urlencode()}"
+
+        links = [Link(label="Newest entries", href=page_url(None))] if cursor else []
+        try:
+            ledger = api.organization_ledger(organization_id, LEDGER_ENTRIES_PER_PAGE, cursor)
+        except OrganizationWalletUnavailable as unavailable:
+            blocks: list[Block] = [Notice(text=unavailable.detail)]
+        else:
+            blocks = [
+                Table(
+                    title="Recent ledger entries",
+                    columns=("When", "Kind", "Team", "Paid from", "Amount", "List cost", "Reference"),
+                    rows=tuple(_ledger_row(entry) for entry in ledger.entries),
+                    numeric_columns=(4, 5),
+                    empty_text="No older ledger entries." if cursor else "No ledger entries yet.",
+                )
+            ]
+            if ledger.next_cursor:
+                links.append(Link(label="Older entries", href=page_url(ledger.next_cursor)))
+        if links:
+            blocks.append(Links(items=tuple(links)))
+        return blocks
+
+
+class ChangeLogFilterForm(forms.Form):
+    tool = forms.ChoiceField(
+        label="Tool",
+        required=False,
+        choices=[("", "All tools"), *((tool.key, tool.label) for tool in api.change_log_tools())],
+    )
+    who = forms.CharField(label="Who", required=False, max_length=200)
+    target = forms.CharField(label="Target", required=False, max_length=200)
+    period = forms.ChoiceField(
+        label="Period",
+        required=False,
+        choices=[(period, label) for period, (label, _days) in CHANGE_LOG_PERIODS.items()],
+        initial=ALL_TIME,
+    )
+
+
+@console.register_tool
+class AIGatewayChangeLogTool(ConsoleTool):
+    key = CHANGE_LOG_TOOL_KEY
+    title = "AI gateway change log"
+    owner = AI_GATEWAY
+    group = "AI"
+    description = "Every manual staff change to the gateway."
+
+    def page(self, request: HttpRequest) -> Page:
+        if not api.control_plane_enabled(cast(User, request.user)):
+            return Page(
+                blocks=(
+                    Notice(
+                        text="The change log is not turned on for your account. Ask the AI gateway team for access."
+                    ),
+                )
+            )
+        form = ChangeLogFilterForm(
+            request.GET if any(name in request.GET for name in CHANGE_LOG_FILTER_FIELDS) else None
+        )
+        filters = Filters(
+            form=form,
+            groups=(FieldGroup(title="Filters", field_names=CHANGE_LOG_FILTER_FIELDS),),
+            submit_label="Show",
+            compact=True,
+        )
+        chosen: dict[str, str] = {}
+        if form.is_bound:
+            if not form.is_valid():
+                return Page(blocks=(filters,))
+            chosen = form.cleaned_data
+        days = CHANGE_LOG_PERIODS[chosen.get("period") or ALL_TIME][1]
+        today = datetime.now(UTC).date()
+        cursor = request.GET.get(CHANGE_LOG_CURSOR_PARAM, "").strip() or None
+        columns = ("When", "Who", "Change", "Target", "Status", "Reason")
+        links = [Link(label="Newest changes", href=_change_log_url(request, None))] if cursor else []
+        try:
+            log = api.change_log(
+                ChangeLogQuery(
+                    limit=CHANGES_PER_PAGE,
+                    tool=chosen.get("tool") or None,
+                    actor=chosen.get("who", ""),
+                    target=chosen.get("target", ""),
+                    # Today counts, so a period that reaches it ends tomorrow.
+                    start=None if days is None else today - timedelta(days=days - 1),
+                    end=None if days is None else today + timedelta(days=1),
+                    cursor=cursor,
+                )
+            )
+        except ChangeLogUnavailable as unavailable:
+            table = Table(title="Changes", columns=columns, rows=(), empty_text=unavailable.detail)
+        else:
+            table = Table(
+                title="Changes",
+                columns=columns,
+                rows=tuple(
+                    Row(
+                        cells=(
+                            Cell(text=f"{entry.at:%b %-d, %Y %H:%M} UTC"),
+                            Cell(text=entry.actor),
+                            Cell(text=entry.change),
+                            Cell(text=entry.target, mono=True),
+                            Cell(text=entry.status, tone=_CHANGE_STATUS_TONES.get(entry.status)),
+                            Cell(text=entry.reason),
+                        )
+                    )
+                    for entry in log.entries
+                ),
+                empty_text="No older changes." if cursor else "No changes match.",
+            )
+            if log.next_cursor:
+                links.append(Link(label="Older changes", href=_change_log_url(request, log.next_cursor)))
+        blocks: list[Block] = [
+            filters,
+            Notice(
+                text="Newest first. Who is the name the caller sent with the change. The gateway does not check it. "
+                "Who and Target match the whole value."
+            ),
+            table,
+        ]
+        if links:
+            blocks.append(Links(items=tuple(links)))
+        return Page(blocks=tuple(blocks))
+
+
+def _change_log_url(request: HttpRequest, cursor: str | None) -> str:
+    """The gateway's cursor gives no total and no way back, so the pager links to older changes and to the newest."""
+    query = request.GET.copy()
+    query.pop(CHANGE_LOG_CURSOR_PARAM, None)
+    if cursor:
+        query[CHANGE_LOG_CURSOR_PARAM] = cursor
+    return f"{request.path}?{query.urlencode()}" if query else request.path
 
 
 def _pricing_rule(rule: ProductPricingRule | None) -> str:

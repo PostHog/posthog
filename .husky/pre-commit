@@ -59,45 +59,48 @@ if [ -f .github/scripts/check-comment-density.sh ]; then
     bash .github/scripts/check-comment-density.sh || true
 fi
 
-# Hoglint checks the staged tree for new boundary problems (`hoglint help hook`). A missing command
-# lets the commit through with one line, because CI runs the full check. A GUI client may not have
-# the dev env on PATH, so the flox venv is the fallback. husky runs this file with `sh -e`, so each
-# command that can fail carries its own `||`.
+# Hoglint checks the staged tree for new boundary problems (`hoglint help hook`). With `--lines` a
+# finding blocks only when it sits on a line this commit adds or edits, and Hoglint counts the rest
+# in one line for CI's `hoglint compare`. Exit 0 continues, 1 and 2 stop the commit, and 3 means
+# Hoglint did not judge the commit, so it continues: Hoglint then prints the one line that says CI
+# runs the full check. The hook runs only a hoglint at the version the staged uv.lock pins
+# (bin/helpers/hoglint-command.sh says where it looks), because an older one stops on flags it does
+# not know, which would read as a blocking finding. Without one, the commit continues with that
+# line from here. husky runs this file with `sh -e`, so each command that can fail carries its own `||`.
 #
-# Hoglint runs once, in the full view, because the default view can cut the list short, and the
-# script decides from the staged diff: a finding blocks only on a line this commit adds or edits,
-# and CI's `hoglint compare` judges the rest. stderr goes to its own file, so that
-# no stray line ends up inside the report the script reads. The script prints its `hoglint explain`
-# hints with the command the hook ran, because the venv fallback is not on PATH. The script also
-# sends one `hoglint_run` event through hogli's telemetry, from a detached process.
-hoglint_bin="$(command -v hoglint 2>/dev/null || true)"
-hoglint_command=hoglint
-if [ -z "$hoglint_bin" ] && [ -x .flox/cache/venv/bin/hoglint ]; then
-    hoglint_bin=.flox/cache/venv/bin/hoglint
-    hoglint_command="$hoglint_bin"
-fi
-hoglint_block=0
+# Hoglint also writes its verdict as JSON, from the same run, and hoglint_hook_telemetry.py sends
+# one `hoglint_run` event from it through hogli's telemetry, from a detached process. When the hook
+# finds no hoglint to run, the event says why.
+. "$HOOK_DIR/../bin/helpers/hoglint-command.sh"
+hoglint_pin="$(posthog_hoglint_pin :uv.lock)"
+posthog_find_hoglint "$PWD" "$hoglint_pin"
 if [ -z "$hoglint_bin" ]; then
-    echo "hoglint did not check this commit, because hoglint could not run: the hook could not start the hoglint command. The commit continues. CI runs the full check. To repair hoglint, install the pinned hoglint version again with the dev dependencies."
+    if [ -z "$hoglint_pin" ]; then
+        hoglint_reason=no_pin
+        echo "hoglint did not check this commit, because the hook could not read the hoglint version the staged uv.lock pins. The commit continues. CI runs the full check."
+    elif [ -n "$hoglint_other" ]; then
+        hoglint_reason=version_mismatch
+        echo "hoglint did not check this commit, because this commit pins hoglint $hoglint_pin and the installed hoglint is $hoglint_other_version. The commit continues. CI runs the full check. To install hoglint $hoglint_pin, run 'flox activate' or 'uv sync'."
+    else
+        hoglint_reason=not_installed
+        echo "hoglint did not check this commit, because no hoglint is installed. The commit continues. CI runs the full check. To install hoglint, run 'flox activate' or 'uv sync'."
+    fi
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py --hook pre-commit --could-not-run "$hoglint_reason" --pinned "$hoglint_pin" --found "$hoglint_other_version" --telemetry-opt-out "$hoglint_telemetry_opt_out" || true
 else
-    hoglint_out="$(mktemp)"
-    hoglint_err="$(mktemp)"
-    hoglint_status=0
-    hoglint_python="$(dirname "$hoglint_bin")/python"
-    [ -x "$hoglint_python" ] || hoglint_python=python3
-    # The run's duration for hogli's telemetry. POSIX sh has no millisecond clock, and macOS `date` has no %N.
+    # The run's duration for the event. POSIX sh has no millisecond clock, and macOS `date` has no %N.
     hoglint_started_ns="$("$hoglint_python" -I -S -c 'import time; print(time.time_ns())' 2>/dev/null || true)"
-    "$hoglint_bin" check --index --all > "$hoglint_out" 2> "$hoglint_err" || hoglint_status=$?
-    hoglint_filter=0
-    "$hoglint_python" .github/scripts/hoglint_shadow.py "$hoglint_out" --stderr "$hoglint_err" --status "$hoglint_status" --hook --hoglint "$hoglint_command" --started-ns "$hoglint_started_ns" --telemetry-opt-out "$hoglint_telemetry_opt_out" || hoglint_filter=$?
-    rm -f "$hoglint_out" "$hoglint_err"
-    case "$hoglint_filter" in
+    hoglint_json="$(mktemp)"
+    hoglint_status=0
+    "$hoglint_bin" check --index --lines --json-out "$hoglint_json" || hoglint_status=$?
+    "$hoglint_python" .github/scripts/hoglint_hook_telemetry.py "$hoglint_json" --hook pre-commit --status "$hoglint_status" --started-ns "$hoglint_started_ns" --telemetry-opt-out "$hoglint_telemetry_opt_out" || true
+    rm -f "$hoglint_json"
+    case "$hoglint_status" in
         0) ;;
-        1) hoglint_block=1 ;;
-        *) echo "hoglint could not tell which findings sit on the lines you commit, so this commit goes through. CI runs the full check." ;;
+        1 | 2) exit 1 ;;
+        3) ;;
+        *) echo "hoglint exited $hoglint_status, so this commit continues. CI runs the full check." ;;
     esac
 fi
-[ "$hoglint_block" = 0 ] || exit 1
 
 # Same deal for Python functions the commit adds or edits without full annotations.
 if [ -f .github/scripts/check-touched-typing.sh ]; then

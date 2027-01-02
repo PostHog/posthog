@@ -214,6 +214,69 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             last_active_at="Time at which the account was last active.",
         ),
     },
+    "segments": {
+        "description": "A subset of users and accounts defined by a set of filter criteria. Segmented values use it to break supporter metrics down by group.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(
+            key="Unique key of the segment.",
+            name="Name of the segment.",
+            filters="Filter criteria that decide which users and accounts belong to the segment.",
+        ),
+    },
+    "segmented_values": {
+        "description": "A calculated column that aggregates supporter metrics for a segment. `links.segment` points to the segment.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(
+            key="Unique key of the segmented value.",
+            name="Name of the segmented value.",
+            column_type="Type of metric the column calculates.",
+            object_type="Type of object the column applies to (suggestions or features).",
+        ),
+    },
+    "importance_scores": {
+        "description": "The importance a user gave to a suggestion. `links.suggestion`, `links.user` and `links.response` point to the suggestion, the user and the chosen importance response.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(),
+    },
+    "importance_responses": {
+        "description": "An option on the importance scale that users choose from when they score a suggestion.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(
+            label="Label of the importance response.",
+            value="Numeric value of the importance response.",
+        ),
+    },
+    "internal_statuses": {
+        "description": "A status for internal teams that shows the current state of a suggestion, such as Under Consideration or In Progress.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(
+            name="Name of the internal status.",
+            hex_color="Display color of the internal status, as a hex code.",
+            position="Sort position of the internal status.",
+            is_default="Whether the internal status is one of the default statuses.",
+            default_html_text="Default message text for updates to this status, as HTML.",
+        ),
+    },
+    "internal_status_updates": {
+        "description": "An event when an admin changed the internal status of a suggestion. `links.suggestion`, `links.old_internal_status` and `links.new_internal_status` identify the change.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            "id": _COMMON_COLUMNS["id"],
+            "created_at": _COMMON_COLUMNS["created_at"],
+            "links": _COMMON_COLUMNS["links"],
+            "internal_status_id": "Identifier of the internal status that the suggestion moved to.",
+            "name": "Name of the internal status that the suggestion moved to.",
+            "text": "Message the admin wrote about the status change, if any.",
+            "html_text": "Message the admin wrote about the status change, as HTML.",
+            "teams_notified": "Whether the teams were notified of the status change.",
+            "mail_sent_count": "Number of notification emails sent for the status change.",
+        },
+    },
+    "product_areas": {
+        "description": "A group that organizes features into logical areas.",
+        "docs_url": _DOCS_URL,
+        "columns": _columns(name="Name of the product area."),
+    },
     "teams": {
         "description": "A team of admin users. Suggestions and features can be assigned to a team.",
         "docs_url": _DOCS_URL,

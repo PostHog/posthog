@@ -1,10 +1,10 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { sessionRecordingSavedFiltersLogic } from 'scenes/session-recordings/filters/sessionRecordingSavedFiltersLogic'
+import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { playlistFiltersLogic } from 'scenes/session-recordings/playlist/playlistFiltersLogic'
 import { urls } from 'scenes/urls'
 
@@ -140,11 +140,12 @@ describe('sessionRecordingSavedFiltersLogic', () => {
     })
 
     it.each([
-        ['the replay home in the new layout', urls.replay(ReplayTabs.Home), 'compact', savedFilter.short_id],
-        ['the replay home in the classic layout', urls.replay(ReplayTabs.Home), 'control', undefined],
-        ['another page', urls.replayVision(), 'compact', undefined],
-    ])('writes the applied saved filter into the URL of %s', (_, path, arm, expected) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.REPLAY_WATCH_LAYOUT]: arm })
+        ['the replay home in the new layout', urls.replay(ReplayTabs.Home), false, savedFilter.short_id],
+        ['the replay home in the classic layout', urls.replay(ReplayTabs.Home), true, undefined],
+        ['another page', urls.replayVision(), false, undefined],
+    ])('writes the applied saved filter into the URL of %s', (_, path, preferClassic, expected) => {
+        playerSettingsLogic.mount()
+        playerSettingsLogic.actions.setPreferClassicReplayLayout(preferClassic)
         router.actions.push(path)
         logic.mount()
 

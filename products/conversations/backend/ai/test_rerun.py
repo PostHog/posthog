@@ -17,7 +17,6 @@ from products.conversations.backend.models.constants import Channel, Status
 from products.conversations.backend.temporal.ai_reply.activities.build_context import _build_context_sync
 
 RERUN_MODULE = "products.conversations.backend.ai.rerun"
-FLAG = "products.conversations.backend.temporal.coordinator._is_master_flag_enabled"
 
 
 @time_machine.travel("2026-11-26T12:00:00Z", tick=False)
@@ -53,8 +52,7 @@ class TestAiRerunAPI(APIBaseTest):
         client.start_workflow = AsyncMock(side_effect=start_error)
         return client
 
-    @patch(FLAG, return_value=True)
-    def test_starts_a_manual_run_keyed_on_the_latest_message(self, _flag) -> None:
+    def test_starts_a_manual_run_keyed_on_the_latest_message(self) -> None:
         # Notes that a run or a teammate wrote later must not change the id, or each run would allow another.
         with time_machine.travel("2026-11-26T12:05:00Z", tick=False):
             for context in ({"author_type": "AI", "is_private": True}, {"author_type": "support", "is_private": True}):
@@ -79,12 +77,10 @@ class TestAiRerunAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("ai_turned_off", {"ai_suggestions_enabled": False}, True, None, None, 400, "ai_rerun_unavailable"),
-            ("flag_off", None, False, None, None, 400, "ai_rerun_unavailable"),
+            ("ai_turned_off", {"ai_suggestions_enabled": False}, None, None, 400, "ai_rerun_unavailable"),
             (
                 "run_in_progress",
                 None,
-                True,
                 {"status": "in_progress", "started_at": "now"},
                 None,
                 409,
@@ -93,7 +89,6 @@ class TestAiRerunAPI(APIBaseTest):
             (
                 "nothing_new_since_the_last_run",
                 None,
-                True,
                 None,
                 WorkflowAlreadyStartedError("support-reply", "support-reply-pipeline"),
                 409,
@@ -102,7 +97,7 @@ class TestAiRerunAPI(APIBaseTest):
         ]
     )
     def test_refuses_with_a_reason(
-        self, _name, settings_override, flag_on, triage, start_error, expected_status, expected_error
+        self, _name, settings_override, triage, start_error, expected_status, expected_error
     ) -> None:
         if settings_override is not None:
             self.team.conversations_settings = settings_override
@@ -114,7 +109,7 @@ class TestAiRerunAPI(APIBaseTest):
             self.ticket.save(update_fields=["ai_triage"])
         client = self._temporal_client(start_error=start_error)
 
-        with patch(FLAG, return_value=flag_on), patch(f"{RERUN_MODULE}.sync_connect", return_value=client):
+        with patch(f"{RERUN_MODULE}.sync_connect", return_value=client):
             response = self.client.post(self.url)
 
         assert response.status_code == expected_status
@@ -123,8 +118,7 @@ class TestAiRerunAPI(APIBaseTest):
         self.ticket.refresh_from_db()
         assert "manual_run_claimed_at" not in self.ticket.ai_triage
 
-    @patch(FLAG, return_value=True)
-    def test_a_second_request_is_refused_while_the_first_is_starting(self, _flag) -> None:
+    def test_a_second_request_is_refused_while_the_first_is_starting(self) -> None:
         client = self._temporal_client()
         with patch(f"{RERUN_MODULE}.sync_connect", return_value=client):
             first = self.client.post(self.url)
@@ -135,8 +129,7 @@ class TestAiRerunAPI(APIBaseTest):
         assert second.json()["error_type"] == "ai_rerun_in_progress"
         assert client.start_workflow.await_count == 1
 
-    @patch(FLAG, return_value=True)
-    def test_a_run_stuck_in_progress_does_not_block_forever(self, _flag) -> None:
+    def test_a_run_stuck_in_progress_does_not_block_forever(self) -> None:
         self.ticket.ai_triage = {
             "status": "in_progress",
             "started_at": (timezone.now() - timedelta(hours=2)).isoformat(),

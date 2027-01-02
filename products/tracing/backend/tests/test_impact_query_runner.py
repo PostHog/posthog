@@ -1,5 +1,7 @@
 import datetime as dt
 
+from parameterized import parameterized
+
 from posthog.schema import DateRange, TraceSpansQuery
 
 from posthog.clickhouse.client import sync_execute
@@ -94,11 +96,17 @@ class TestTraceSpansImpact(_ImpactTestBase):
         self.assertEqual(top_sessions[0]["value"], "sess-a")
         self.assertEqual(top_sessions[0]["count"], 2)
 
-    def test_filters_narrow_the_counts(self):
-        impact = self._impact(service_names=["worker"])
-        self.assertEqual(impact["total"], 2)
-        self.assertEqual(impact["sessions"], 0)
-        self.assertEqual(impact["topSessions"], [])
+    @parameterized.expand(
+        [
+            ("service", {"service_names": ["worker"]}, 2, []),
+            ("session", {"session_id": "sess-a"}, 2, ["sess-a"]),
+        ]
+    )
+    def test_filters_narrow_the_counts(self, _name, filters, expected_total, expected_sessions):
+        impact = self._impact(**filters)
+        self.assertEqual(impact["total"], expected_total)
+        self.assertEqual(impact["sessions"], len(expected_sessions))
+        self.assertEqual([entry["value"] for entry in impact["topSessions"]], expected_sessions)
 
     def test_unconfigured_key_reads_as_no_identity(self):
         self.assertNotIn("sess-custom", {entry["value"] for entry in self._impact()["topSessions"]})

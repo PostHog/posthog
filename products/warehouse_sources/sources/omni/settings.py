@@ -16,6 +16,10 @@ ENDPOINTS = (
     "UserModelRoles",
     "UserGroupModelRoles",
     "FolderPermissions",
+    "DocumentFavorites",
+    "DocumentDrafts",
+    "EmbedUsers",
+    "EmailOnlyUsers",
 )
 
 # Only Documents exposes anything close to a timestamp cursor (`sortField=updatedAt`, no
@@ -56,6 +60,10 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     "UserModelRoles": ["userId", "modelId", "connectionId", "roleSource", "sourceUserGroupId"],
     "UserGroupModelRoles": ["userGroupId", "modelId", "connectionId"],
     "FolderPermissions": ["folderId", "principalId"],
+    "DocumentFavorites": ["documentId", "userId"],
+    "DocumentDrafts": ["documentId", "identifier"],
+    "EmbedUsers": ["id"],
+    "EmailOnlyUsers": ["user_id"],
 }
 
 # A stable field to partition on — never the incremental cursor (`updatedAt` changes on every
@@ -78,13 +86,21 @@ PARTITION_KEYS: dict[str, str | None] = {
     "UserModelRoles": None,
     "UserGroupModelRoles": None,
     "FolderPermissions": None,
+    "DocumentFavorites": "favoritedAt",
+    "DocumentDrafts": "createdAt",
+    "EmbedUsers": None,
+    "EmailOnlyUsers": None,
 }
 
 DEFAULT_PAGE_SIZE = 100
+EMAIL_ONLY_USERS_PAGE_SIZE = 20  # the documented maximum for this endpoint
 
-# SCIM users/groups endpoints require an Organization API key (Personal Access Tokens are
-# explicitly documented as unsupported for them). The model-role tables fan out over them.
-SCIM_ENDPOINTS = frozenset({"Users", "UserGroups", "UserModelRoles", "UserGroupModelRoles"})
+# Endpoints that require an Organization API key (Personal Access Tokens are explicitly documented
+# as unsupported for them): the SCIM users/groups endpoints, the model-role tables that fan out over
+# them, and document favoriters.
+ORG_KEY_ENDPOINTS = frozenset(
+    {"Users", "UserGroups", "EmbedUsers", "UserModelRoles", "UserGroupModelRoles", "DocumentFavorites"}
+)
 
 # Child endpoints fetched once per parent row. The parent's sort is pinned to a field that rarely
 # changes so cursor pagination doesn't skip rows edited mid-walk (Documents otherwise sorts by
@@ -135,6 +151,31 @@ FANOUT_ENDPOINTS: dict[str, DependentEndpointConfig] = {
         include_from_parent=["id"],
         parent_field_renames={"id": "folderId"},
         # Listing every grant on a folder needs Manager permission on it, so other folders 403.
+        child_response_actions=[
+            {"status_code": 403, "action": "ignore"},
+            {"status_code": 404, "action": "ignore"},
+        ],
+    ),
+    "DocumentFavorites": DependentEndpointConfig(
+        parent_name="Documents",
+        resolve_param="documentId",
+        resolve_field="identifier",
+        include_from_parent=["identifier"],
+        parent_field_renames={"identifier": "documentId"},
+        parent_params={"sortField": "name", "sortDirection": "asc"},
+        # Listing favoriters needs Manager permission on each document; unpublished documents 404.
+        child_response_actions=[
+            {"status_code": 403, "action": "ignore"},
+            {"status_code": 404, "action": "ignore"},
+        ],
+    ),
+    "DocumentDrafts": DependentEndpointConfig(
+        parent_name="Documents",
+        resolve_param="documentId",
+        resolve_field="identifier",
+        include_from_parent=["identifier"],
+        parent_field_renames={"identifier": "documentId"},
+        parent_params={"sortField": "name", "sortDirection": "asc"},
         child_response_actions=[
             {"status_code": 403, "action": "ignore"},
             {"status_code": 404, "action": "ignore"},

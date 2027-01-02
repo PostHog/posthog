@@ -12,7 +12,9 @@ import aiohttp
 from posthog.egress.harmonic.limiter import ACCOUNT_SCOPE_ID, acquire_harmonic
 from posthog.egress.harmonic.observability import harmonic_egress, record_harmonic_request_duration
 from posthog.egress.limiter.policies import Priority
-from posthog.egress.transport.transport import AsyncEgressClient, EgressBudgetExhausted
+from posthog.egress.transport.transport import AsyncEgressClient, EgressBudgetExhausted, api_url
+
+_API_URL = "https://api.harmonic.ai"
 
 
 class HarmonicEgressBudgetExhausted(EgressBudgetExhausted):
@@ -79,7 +81,7 @@ class _TimedHarmonicSession:
 async def harmonic_request(
     session: aiohttp.ClientSession,
     method: str,
-    url: str,
+    path: str,
     *,
     source: str,
     priority: Priority = Priority.NORMAL,
@@ -87,7 +89,7 @@ async def harmonic_request(
     headers: dict[str, str] | None = None,
     **kwargs: Any,
 ) -> aiohttp.ClientResponse:
-    """Make a gated, recorded Harmonic request on an existing session. ``source`` attributes the
+    """Make a gated, recorded request to ``https://api.harmonic.ai`` + ``path`` on an existing session. ``source`` attributes the
     call to a subsystem; callers own auth (the ``apikey`` header, never a URL query param — a
     URL-borne key leaks into aiohttp exception telemetry)."""
     # Harmonic bills one account-wide budget, so every call carries the same scope.
@@ -97,7 +99,8 @@ async def harmonic_request(
     return await _harmonic_client.request(
         timed_session,
         method,
-        url,
+        api_url(_API_URL, path),
+        allow_redirects=False,
         source=source,
         scope=ACCOUNT_SCOPE_ID,
         priority=priority,

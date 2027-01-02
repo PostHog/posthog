@@ -19,13 +19,17 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models import Organization
+from posthog.models import Organization, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
-from products.access_control.backend.facade.testing import create_property_access_control
+from products.access_control.backend.facade.testing import (
+    create_access_control,
+    create_property_access_control,
+    delete_property_access_control_rule,
+)
 from products.cohorts.backend.models.cohort import Cohort
 from products.event_definitions.backend.facade.enums import PropertyDefinitionType, PropertyType
 from products.event_definitions.backend.facade.testing import create_property_definition
@@ -70,6 +74,94 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         self.assertEqual(updated_flag.active, expect_applied)
         scheduled_change.refresh_from_db()
         self.assertEqual(scheduled_change.executed_at is not None, expect_applied)
+
+    @parameterized.expand([("lost_property_access",), ("left_organization",), ("deleted",)])
+    def test_change_applies_as_saved_after_the_scheduler_loses_access(self, how: str) -> None:
+        scheduler = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+        membership = self.organization.memberships.get(user=scheduler)
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        salary = create_property_definition(
+            team_id=self.team.pk,
+            name="salary",
+            type=PropertyDefinitionType.PERSON,
+            property_type=PropertyType.String,
+        )
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
+        )
+        member_rule = create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=salary.id,
+            access_level=PropertyAccessLevel.READ.value,
+            organization_member_id=membership.id,
+        )
+        feature_flag = FeatureFlag.objects.create(
+            key="flag-1", filters={"groups": []}, team=self.team, created_by=self.user
+        )
+        salary_condition = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
+        condition = {"properties": [salary_condition], "rollout_percentage": 100}
+        ScheduledChange.objects.create(
+            team=self.team,
+            record_id=feature_flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "add_release_condition", "value": {"groups": [condition]}},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            created_by=scheduler,
+        )
+        if how == "lost_property_access":
+            delete_property_access_control_rule(team_id=self.team.pk, property_access_control_id=member_rule)
+        elif how == "left_organization":
+            membership.delete()
+        else:
+            scheduler.delete()
+
+        process_scheduled_changes()
+
+        feature_flag.refresh_from_db()
+        self.assertEqual(feature_flag.filters["groups"][0]["properties"], [salary_condition])
+
+    def test_cohort_change_applies_as_saved_after_the_scheduler_loses_view_access(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        scheduler = User.objects.create_and_join(self.organization, "scheduler@example.com", "password123")
+        owner = User.objects.create_and_join(self.organization, "cohort-owner@example.com", "password123")
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
+            created_by=owner,
+        )
+        feature_flag = FeatureFlag.objects.create(
+            key="flag-1", filters={"groups": []}, team=self.team, created_by=self.user
+        )
+        cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
+        scheduled_change = ScheduledChange.objects.create(
+            team=self.team,
+            record_id=feature_flag.id,
+            model_name="FeatureFlag",
+            payload={"operation": "add_release_condition", "value": {"groups": [{"properties": [cohort_condition]}]}},
+            scheduled_at=datetime.now(UTC) - timedelta(seconds=30),
+            created_by=scheduler,
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="cohort",
+            resource_id=str(cohort.pk),
+            access_level="none",
+            organization_member_id=self.organization.memberships.get(user=scheduler).id,
+        )
+
+        process_scheduled_changes()
+
+        feature_flag.refresh_from_db()
+        scheduled_change.refresh_from_db()
+        assert scheduled_change.failure_reason is None
+        assert feature_flag.filters["groups"][0]["properties"] == [cohort_condition]
 
     def test_schedule_feature_flag_add_release_condition(self) -> None:
         feature_flag = FeatureFlag.objects.create(
@@ -199,28 +291,12 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         [
             ("deleted_cohort", "unrecoverable", "has been deleted"),
             ("disabled_dependency", "recoverable", "depends on disabled flags"),
-            ("restricted_property", "unrecoverable", "don't have access to (salary)"),
         ]
     )
     def test_scheduled_enable_rejected_by_the_flag_api(
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
-        if rejection == "restricted_property":
-            self.organization.available_product_features = [
-                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
-            ]
-            self.organization.save()
-            salary = create_property_definition(
-                team_id=self.team.pk,
-                name="salary",
-                type=PropertyDefinitionType.PERSON,
-                property_type=PropertyType.String,
-            )
-            create_property_access_control(
-                team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
-            )
-            prop = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
-        elif rejection == "deleted_cohort":
+        if rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
         else:
@@ -250,6 +326,7 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         feature_flag.refresh_from_db()
         scheduled_change.refresh_from_db()
         assert feature_flag.active is False
+        assert len(feature_flag.filters["groups"]) == 1
         assert (scheduled_change.executed_at is not None) is (classification == "unrecoverable")
         assert scheduled_change.failure_reason is not None
         failure_data = json.loads(scheduled_change.failure_reason)

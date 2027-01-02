@@ -38,6 +38,31 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "variations": "Variations configured for the section.",
         },
     },
+    "custom_widgets": {
+        "description": "Custom widgets (changesets) in the selected VWO workspace that campaigns can reuse.",
+        "docs_url": "https://developers.wingify.com/v2/reference/get-all-custom-widgets",
+        "columns": {
+            "id": "Custom widget identifier.",
+            "name": "Custom widget name.",
+            "description": "Custom widget description.",
+            "type": "Custom widget type.",
+            "isGlobal": "Whether changes to the widget apply to every running campaign that uses it.",
+            "code": "HTML, JavaScript and CSS of the widget.",
+        },
+    },
+    "feature_flag_rules": {
+        "description": "Rules of each feature flag in each environment, such as rollouts, tests and personalizations.",
+        "docs_url": "https://developers.wingify.com/v2/reference/fme-get-all-feature-flags-rules",
+        "columns": {
+            "id": "Rule identifier.",
+            "environment_id": "Identifier of the environment that the rule applies to.",
+            "feature_id": "Identifier of the feature flag that owns the rule.",
+            "name": "Rule name.",
+            "key": "Rule key.",
+            "type": "Rule type, such as a rollout, a test or a personalization.",
+            "campaignData": "Rule settings, such as the traffic split, the variations and the audience.",
+        },
+    },
     "feature_flags": {
         "description": "Feature flags in the selected VWO workspace, including variables and variations.",
         "docs_url": "https://developers.wingify.com/v2/reference/fme-get-all-feature-flags-of-a-workspace",
@@ -73,6 +98,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "created_at": "Report creation time in UTC.",
             "goals": "Goals associated with the report.",
             "dataIntervalRange": "Time interval covered by the report.",
+        },
+    },
+    "projects": {
+        "description": "Feature Experimentation projects and their environments in the selected VWO workspace.",
+        "docs_url": "https://developers.wingify.com/v2/reference/fme-get-feature-flag-projects-and-environments",
+        "columns": {
+            "id": "Project identifier.",
+            "name": "Project name.",
+            "createdOn": "Project creation time.",
+            "modifiedOn": "Project modification time.",
+            "createdBy": "User who created the project.",
+            "languages": "SDK languages used in the project.",
+            "environments": "Environments of the project, with their identifiers and names. SDK keys are removed.",
         },
     },
     "variations": {

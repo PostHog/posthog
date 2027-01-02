@@ -40,8 +40,9 @@ from products.warehouse_sources.sources.zoho_crm.zoho_crm import (
 
 SCOPE_MISMATCH_MESSAGE = (
     "Your Zoho CRM token is missing a scope for this table. Territories need ZohoCRM.settings.territories.READ, "
-    "and pipelines need ZohoCRM.settings.pipeline.READ and ZohoCRM.settings.layouts.READ. Generate a new refresh "
-    "token with these scopes, or turn off this table in the source's schema settings."
+    "pipelines need ZohoCRM.settings.pipeline.READ and ZohoCRM.settings.layouts.READ, and currencies need "
+    "ZohoCRM.settings.currencies.READ. Generate a new refresh token with these scopes, or turn off this table in the "
+    "source's schema settings."
 )
 
 
@@ -94,6 +95,9 @@ class ZohoCRMSource(ResumableSource[ZohoCRMSourceConfig, ZohoCRMResumeConfig]):
             # Same reason-phrase gap as the blank 400 variant above — match it here too, or a
             # response with no reason phrase retries the whole activity budget before failing.
             "401 Client Error:  for url": "Your Zoho CRM access token is invalid or expired. Reconnect the source to issue a new one.",
+            # Zoho answers these with a 403, so they must come before the 403 entries.
+            "FEATURE_NOT_SUPPORTED": "Your Zoho CRM edition doesn't include multiple currencies. Turn off the Currencies table in the source's schema settings.",
+            "CURRENCIES_NOT_ENABLED": "Multiple currencies aren't turned on for your Zoho CRM org. Turn them on in Zoho CRM under Setup > Company Details > Currencies, or turn off the Currencies table in the source's schema settings.",
             "403 Client Error: Forbidden for url": "Your Zoho CRM token is missing a scope for this module. Re-authorize with the ZohoCRM.modules.ALL, ZohoCRM.settings.fields.READ, and ZohoCRM.settings.modules.READ scopes.",
             "403 Client Error:  for url": "Your Zoho CRM token is missing a scope for this module. Re-authorize with the ZohoCRM.modules.ALL, ZohoCRM.settings.fields.READ, and ZohoCRM.settings.modules.READ scopes.",
             "INVALID_MODULE": "Zoho CRM doesn't have this module enabled for your account. Turn off this table in the source's schema settings, or enable the module in Zoho CRM.",
@@ -124,7 +128,7 @@ class ZohoCRMSource(ResumableSource[ZohoCRMSourceConfig, ZohoCRMResumeConfig]):
             releaseStatus=ReleaseStatus.GA,
             caption="""Connect your Zoho CRM account to pull leads, contacts, deals, and your other modules into the PostHog Data warehouse.
 
-In the [Zoho API console](https://api-console.zoho.com), create a **Self Client** and generate a code for the scopes `ZohoCRM.modules.ALL`, `ZohoCRM.settings.fields.READ`, and `ZohoCRM.settings.modules.READ`. To sync territories, also add `ZohoCRM.settings.territories.READ`. To sync pipelines, also add `ZohoCRM.settings.pipeline.READ` and `ZohoCRM.settings.layouts.READ`. That code is not a refresh token and expires within minutes. Exchange it for a refresh token by sending a POST request to `/oauth/v2/token` on your data center's Zoho accounts domain, with `grant_type=authorization_code`, your client ID, client secret, and the code. Paste the client ID, client secret, and refresh token below, then pick the data center your Zoho account lives in.""",
+In the [Zoho API console](https://api-console.zoho.com), create a **Self Client** and generate a code for the scopes `ZohoCRM.modules.ALL`, `ZohoCRM.settings.fields.READ`, and `ZohoCRM.settings.modules.READ`. To sync territories, also add `ZohoCRM.settings.territories.READ`. To sync pipelines, also add `ZohoCRM.settings.pipeline.READ` and `ZohoCRM.settings.layouts.READ`. To sync currencies, also add `ZohoCRM.settings.currencies.READ`. That code is not a refresh token and expires within minutes. Exchange it for a refresh token by sending a POST request to `/oauth/v2/token` on your data center's Zoho accounts domain, with `grant_type=authorization_code`, your client ID, client secret, and the code. Paste the client ID, client secret, and refresh token below, then pick the data center your Zoho account lives in.""",
             iconPath="/static/services/zoho_crm.png",
             docsUrl="https://posthog.com/docs/cdp/sources/zoho-crm",
             fields=cast(

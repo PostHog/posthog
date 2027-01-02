@@ -69,18 +69,26 @@ class TestLlamaCloudTransport:
     def test_format_day(self, _name: str, value: Any, expected: str) -> None:
         assert _format_day(value) == expected
 
-    def test_get_rows_paginates_with_page_token(self) -> None:
+    @parameterized.expand(
+        [
+            ("parse_jobs", "/api/v2/parse", "id", "job"),
+            ("chat_sessions", "/api/v1/chat", "session_id", "ses"),
+            ("organizations", "/api/v2/organizations", "id", "org"),
+        ]
+    )
+    def test_get_rows_paginates_with_page_token(self, endpoint: str, path: str, key: str, prefix: str) -> None:
         result = self._driver().run(
-            "parse_jobs",
+            endpoint,
             [
-                _page([{"id": "job-1"}], next_page_token="token-1"),
-                _page([{"id": "job-2"}], next_page_token=None),
+                _page([{key: f"{prefix}-1"}], next_page_token="token-1"),
+                _page([{key: f"{prefix}-2"}], next_page_token=None),
             ],
         )
 
         assert result.raised is None
-        assert result.items == [[{"id": "job-1"}], [{"id": "job-2"}]]
-        assert result.requests[0].url.startswith("https://api.cloud.llamaindex.ai/api/v2/parse?")
+        assert result.items == [[{key: f"{prefix}-1"}], [{key: f"{prefix}-2"}]]
+        assert result.paths == [path, path]
+        assert result.requests[0].origin == "https://api.cloud.llamaindex.ai"
         assert result.params("page_token") == [None, "token-1"]
         assert result.params("page_size") == ["100", "100"]
         assert result.saved_states == [LlamaCloudResumeConfig(next_page_token="token-1")]
@@ -404,10 +412,16 @@ class TestLlamaCloudTransport:
             ("usage_metrics", "desc", None),
             ("projects", "asc", None),
             ("pipelines", "asc", None),
+            # Chat session rows carry `session_id` and no `id`.
+            ("chat_sessions", "asc", None, ["session_id"]),
         ]
     )
     def test_llama_cloud_source_response_shape(
-        self, endpoint: str, expected_sort_mode: str, expected_partition_keys: list[str] | None
+        self,
+        endpoint: str,
+        expected_sort_mode: str,
+        expected_partition_keys: list[str] | None,
+        expected_primary_keys: list[str] | None = None,
     ) -> None:
         if endpoint == "usage_metrics":
             script = [_page([{"id": "project-1", "organization_id": "org-1"}]), _page([])]
@@ -421,7 +435,7 @@ class TestLlamaCloudTransport:
         assert result.raised is None
         assert response is not None
         assert response.name == endpoint
-        assert response.primary_keys == ["id"]
+        assert response.primary_keys == (expected_primary_keys or ["id"])
         assert response.sort_mode == expected_sort_mode
         assert response.partition_keys == expected_partition_keys
         assert response.partition_mode == ("datetime" if expected_partition_keys else None)

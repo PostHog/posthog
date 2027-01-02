@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
+    SinglePagePaginator,
     make_tracked_session,
     rename_parent_fields,
     rest_api_resource,
@@ -93,8 +94,10 @@ class PaystackPaginator(BasePaginator):
 
 
 def _build_paginator(config: PaystackEndpointConfig) -> BasePaginator:
+    if config.single_page:
+        return SinglePagePaginator()
     if config.cursor_paginated:
-        return JSONResponseCursorPaginator(cursor_path="meta.next", cursor_param="cursor")
+        return JSONResponseCursorPaginator(cursor_path="meta.next", cursor_param=config.cursor_param)
     return PaystackPaginator(page_size_param=config.page_size_param)
 
 
@@ -104,6 +107,7 @@ def get_resource(name: str) -> EndpointResource:
         "data_selector": "data",
         "path": config.path,
         "paginator": _build_paginator(config),
+        "params": dict(config.params),
     }
     resource: EndpointResource = {
         "name": name,
@@ -116,11 +120,12 @@ def get_resource(name: str) -> EndpointResource:
     }
     if config.fanout is not None:
         endpoint["params"] = {
+            **config.params,
             config.fanout.resolve_param: {
                 "type": "resolve",
                 "resource": config.fanout.parent_name,
                 "field": config.fanout.resolve_field,
-            }
+            },
         }
         resource["include_from_parent"] = config.fanout.include_from_parent
     return resource

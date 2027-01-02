@@ -193,7 +193,8 @@ ENDPOINTS = tuple(EZOFFICEINVENTORY_ENDPOINTS.keys())
 # `members/<id>/checkin_checkout_history*.api`, `custom_roles.api` and
 # `members/<id>/reservation_requests.api`, but the v1 docs give no response envelope for any of
 # them, and a guessed `data_selector` yields an empty table rather than an error. The v2 OpenAPI
-# spec names every envelope, so they are wired there only.
+# spec names every envelope, so they are wired there only. Bundles, projects, depreciation
+# methods and retire reasons are also v2-only: they were added after v2 became the default.
 EZOFFICEINVENTORY_V2_ENDPOINTS: dict[str, EZOfficeInventoryEndpointConfig] = {
     "assets": EZOfficeInventoryEndpointConfig(
         name="assets",
@@ -300,6 +301,36 @@ EZOFFICEINVENTORY_V2_ENDPOINTS: dict[str, EZOfficeInventoryEndpointConfig] = {
         name="purchase_orders",
         path="api/v2/purchase_orders",
         data_selector="purchase_orders",
+        primary_keys=["id"],
+        partition_key="created_at",
+    ),
+    "bundles": EZOfficeInventoryEndpointConfig(
+        name="bundles",
+        # The v2 spec names this path in the singular.
+        path="api/v2/bundle",
+        data_selector="bundles",
+        primary_keys=["id"],
+        partition_key="created_at",
+    ),
+    "projects": EZOfficeInventoryEndpointConfig(
+        name="projects",
+        path="api/v2/projects",
+        data_selector="projects",
+        primary_keys=["id"],
+        partition_key="created_at",
+    ),
+    "depreciation_methods": EZOfficeInventoryEndpointConfig(
+        name="depreciation_methods",
+        path="api/v2/depreciation_methods",
+        data_selector="depreciation_methods",
+        primary_keys=["id"],
+    ),
+    "retire_reasons": EZOfficeInventoryEndpointConfig(
+        name="retire_reasons",
+        path="api/v2/retire_reasons",
+        # The v2 spec puts the list under `members`, which looks copied from the members schema.
+        # Read either key, so the table does not sync empty whichever one the API sends.
+        data_selector="members,retire_reasons",
         primary_keys=["id"],
         partition_key="created_at",
     ),

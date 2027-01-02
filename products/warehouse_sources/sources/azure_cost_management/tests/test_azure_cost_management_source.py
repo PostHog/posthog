@@ -123,10 +123,15 @@ class TestAzureCostManagementSource:
     def test_non_retryable_errors_ignore_transient_failures(self, observed_error: str) -> None:
         assert not any(key in observed_error for key in self.source.get_non_retryable_errors())
 
-    def test_throttle_exhaustion_is_reported_as_retryable(self) -> None:
-        error = "Azure Cost Management error (retryable): status=429, url=https://management.azure.com/q"
-
-        assert any(key in error for key in self.source.get_retryable_errors())
+    @pytest.mark.parametrize(
+        "observed_error",
+        [
+            "Azure Cost Management error (retryable): status=429, url=https://management.azure.com/q",
+            "('Connection broken: IncompleteRead(23601 bytes read, 32905 more expected)', IncompleteRead(23601 bytes read, 32905 more expected))",
+        ],
+    )
+    def test_throttle_exhaustion_and_dropped_connections_are_reported_as_retryable(self, observed_error: str) -> None:
+        assert any(key in observed_error for key in self.source.get_retryable_errors())
 
     def test_source_for_pipeline_passes_config_and_schema_through(self) -> None:
         manager = mock.MagicMock(spec=ResumableSourceManager)

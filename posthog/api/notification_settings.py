@@ -2,11 +2,20 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
-from rest_framework import serializers
+from django.db.models import Q
 
-from posthog.models import User
+from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.request import Request
+
+from posthog.models import Team, User
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import Notifications
+from posthog.permissions import (
+    credential_admits_team,
+    get_personal_api_key_blocked_organization_ids,
+    get_request_reachable_organization_ids,
+)
 
 from products.notifications.backend.facade.api import NotificationType
 
@@ -65,8 +74,98 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
         )
 
 
-def validate_notification_settings(instance: User, notification_settings: Notifications) -> Notifications:
-    current_settings: dict[str, Any] = dict(instance.notification_settings)
+_PROJECT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+_MAX_BIGINT = 2**63 - 1
+MAX_MESSAGING_FAILURE_PROJECTS = 1000
+_WORKFLOW_FAILING_BELL = NotificationType.MESSAGING_WORKFLOW_FAILING.value
+
+
+def _parse_team_id(team_id: object) -> int | None:
+    if not isinstance(team_id, str) or not _PROJECT_ID_PATTERN.fullmatch(team_id):
+        return None
+    parsed = int(team_id)
+    return parsed if parsed <= _MAX_BIGINT else None
+
+
+_MESSAGING_FAILURE_CAP_MESSAGE = (
+    f"You can turn off messaging failure emails for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects. "
+    "Turn off fewer projects, or turn some back on."
+)
+
+
+def _validate_workflow_mute_keys(field: str, incoming: Mapping[str, object], cap_message: str) -> None:
+    if len(incoming) > MAX_MESSAGING_FAILURE_PROJECTS:
+        raise serializers.ValidationError(cap_message, code="invalid_input")
+    for team_id in incoming:
+        if _parse_team_id(team_id) is None:
+            raise serializers.ValidationError(
+                f"{field} keys must be project or team ids, got {team_id!r}", code="invalid_input"
+            )
+
+
+def _validate_team_ids(incoming: dict, merged: dict) -> None:
+    _validate_workflow_mute_keys("messaging_failures_disabled", incoming, _MESSAGING_FAILURE_CAP_MESSAGE)
+    for team_id in [team_id for team_id, muted in merged.items() if not muted]:
+        del merged[team_id]
+    if len(merged) > MAX_MESSAGING_FAILURE_PROJECTS:
+        raise serializers.ValidationError(_MESSAGING_FAILURE_CAP_MESSAGE, code="invalid_input")
+
+
+_DICT_KEY_VALIDATORS = {
+    "pipeline_notifications_disabled": _validate_pipeline_notifications,
+    "messaging_failures_disabled": _validate_team_ids,
+}
+
+
+def _changed_numeric_ids(stored: Mapping[str, object], incoming: Mapping[str, object]) -> set[int]:
+    changed: set[int] = set()
+    for team_id, muted in incoming.items():
+        if bool(stored.get(team_id, False)) == bool(muted):
+            continue
+        parsed = _parse_team_id(team_id)
+        if parsed is not None:
+            changed.add(parsed)
+    return changed
+
+
+def _reject_projects_outside_the_credential(
+    request: Request | None, incoming: Notifications, current: Notifications
+) -> None:
+    if request is None:
+        return
+    stored_bells: dict = (current.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
+    incoming_bells: dict = (incoming.get("realtime_notifications_disabled") or {}).get(_WORKFLOW_FAILING_BELL) or {}
+    changed_email_ids = _changed_numeric_ids(
+        current.get("messaging_failures_disabled") or {}, incoming.get("messaging_failures_disabled") or {}
+    )
+    changed_ids = changed_email_ids | _changed_numeric_ids(stored_bells, incoming_bells)
+    if not changed_ids:
+        return
+    check_scope = get_request_reachable_organization_ids(request) is not None
+    blocked_orgs = get_personal_api_key_blocked_organization_ids(request)
+    if not check_scope and not blocked_orgs:
+        return
+    rows = list(
+        Team.objects.filter(Q(id__in=changed_ids) | Q(project_id__in=changed_email_ids)).values_list(
+            "id", "project_id", "organization_id"
+        )
+    )
+    orgs_by_team = {team_id: org_id for team_id, _, org_id in rows}
+    required_teams = {(team_id, orgs_by_team.get(team_id)) for team_id in changed_ids} | {
+        (team_id, org_id) for team_id, project_id, org_id in rows if project_id in changed_email_ids
+    }
+    for team_id, organization_id in required_teams:
+        if check_scope and not credential_admits_team(request, team_id, organization_id):
+            raise PermissionDenied("This token cannot access your current project.")
+        if organization_id in blocked_orgs:
+            raise PermissionDenied("Personal API keys are disabled for members in this organization.")
+
+
+def validate_notification_settings(
+    instance: User, notification_settings: Notifications, request: Request | None = None
+) -> Notifications:
+    stored_settings = instance.notification_settings
+    current_settings: dict[str, Any] = dict(stored_settings)
 
     _reject_locked_notification_settings(instance, notification_settings, current_settings)
 
@@ -76,6 +175,7 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
         "web_analytics_weekly_digest_project_enabled",
         "organization_member_join_email_disabled",
         "pipeline_notifications_disabled",
+        "messaging_failures_disabled",
     )
 
     for key, value in notification_settings.items():
@@ -100,8 +200,9 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
                         code="invalid_input",
                     )
             merged = {**current_settings.get(key, {}), **value}
-            if key == "pipeline_notifications_disabled":
-                _validate_pipeline_notifications(value, merged)
+            validate_keys = _DICT_KEY_VALIDATORS.get(key)
+            if validate_keys:
+                validate_keys(value, merged)
             current_settings[key] = merged
         elif key == "realtime_notifications_disabled":
             if not isinstance(value, dict):
@@ -126,6 +227,12 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
                             f"Disabled flag for {type_key} must be boolean, got {type(disabled)}",
                             code="invalid_input",
                         )
+                if type_key == _WORKFLOW_FAILING_BELL:
+                    _validate_workflow_mute_keys(
+                        type_key,
+                        team_map,
+                        f"You can update messaging failure notifications for at most {MAX_MESSAGING_FAILURE_PROJECTS:,} projects at once.",
+                    )
             existing = current_settings.get("realtime_notifications_disabled", {}) or {}
             realtime_merged: dict[str, dict[str, bool]] = {**existing}
             for type_key, team_map in value.items():
@@ -151,6 +258,8 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
                     code="invalid_input",
                 )
             current_settings[key] = value
+
+    _reject_projects_outside_the_credential(request, notification_settings, stored_settings)
 
     # Older mobile clients expose one switch for both chat and loop notifications.
     if "mobile_push_tasks_enabled" in notification_settings:

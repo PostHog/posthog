@@ -175,6 +175,31 @@ class TestV2Pagination:
         assert result.saved_states == []
 
 
+class TestV2ListEnvelopes:
+    # A wrong path or list key does not raise: the table syncs empty, so each one is pinned here.
+    @pytest.mark.parametrize(
+        ("endpoint", "expected_path", "list_key"),
+        [
+            ("bundles", "/api/v2/bundle", "bundles"),
+            ("projects", "/api/v2/projects", "projects"),
+            ("depreciation_methods", "/api/v2/depreciation_methods", "depreciation_methods"),
+            # The spec names the retire reasons list `members`; the resource name is read too.
+            ("retire_reasons", "/api/v2/retire_reasons", "members"),
+            ("retire_reasons", "/api/v2/retire_reasons", "retire_reasons"),
+        ],
+    )
+    def test_reads_rows_from_list_key(self, endpoint: str, expected_path: str, list_key: str) -> None:
+        result = _driver().run(
+            endpoint,
+            [ScriptedResponse(json={list_key: [{"id": 1}, {"id": 2}], "metadata": {"next_page": None}})],
+            api_version=EZOFFICEINVENTORY_API_VERSION_V2,
+        )
+
+        assert result.raised is None
+        assert result.paths == [expected_path]
+        assert result.rows == [{"id": 1}, {"id": 2}]
+
+
 class TestHistoryFanout:
     """The history and reservation tables are per-item sub-resources fanned out over their list endpoint."""
 

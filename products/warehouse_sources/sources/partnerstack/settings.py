@@ -7,8 +7,9 @@ class PartnerStackEndpointConfig:
     path: str
     # PartnerStack objects are identified by a globally unique `key`, so it is a safe primary key.
     primary_keys: list[str] = field(default_factory=lambda: ["key"])
-    # Sales-cycle stage lookups return the whole list in one response, with no `limit` or cursor.
+    # Sales-cycle stage and tier lookups return the whole list in one response, with no `limit` or cursor.
     paginated: bool = True
+    data_selector: str = "data.items"
 
 
 # PartnerStack Vendor API v2 list endpoints. All are full-refresh only: while most objects expose
@@ -24,6 +25,16 @@ PARTNERSTACK_ENDPOINTS: dict[str, PartnerStackEndpointConfig] = {
     "rewards": PartnerStackEndpointConfig(name="rewards", path="/rewards"),
     "deal_stages": PartnerStackEndpointConfig(name="deal_stages", path="/sales_cycles/deal/stages", paginated=False),
     "lead_stages": PartnerStackEndpointConfig(name="lead_stages", path="/sales_cycles/lead/stages", paginated=False),
+    "actions": PartnerStackEndpointConfig(name="actions", path="/actions"),
+    "groups": PartnerStackEndpointConfig(name="groups", path="/groups"),
+    # Without `tier_collection_key`, `/tiers` returns every tier, as a bare list under `data`.
+    "tiers": PartnerStackEndpointConfig(name="tiers", path="/tiers", paginated=False, data_selector="data"),
+    "tier_collections": PartnerStackEndpointConfig(
+        name="tier_collections",
+        path="/tiers/collection",
+        paginated=False,
+        data_selector="data.tier_collections",
+    ),
 }
 
 ENDPOINTS = tuple(PARTNERSTACK_ENDPOINTS.keys())

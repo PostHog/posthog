@@ -106,6 +106,21 @@ class LivePipelineCapReached(AutoresearchConflict):
         super().__init__(message)
 
 
+class TrainingSpendCapAboveCeiling(AutoresearchConflict):
+    """The project asked for a training spend cap above the staff ceiling.
+
+    An ``AutoresearchConflict``, so the viewset maps it to a 400 with the message as-is, and the
+    message is user-facing copy.
+    """
+
+    def __init__(self, *, ceiling_usd: int) -> None:
+        self.ceiling_usd = ceiling_usd
+        super().__init__(
+            f"The monthly training budget can be at most ${ceiling_usd} for this project. "
+            "Contact support to raise this limit."
+        )
+
+
 class InvalidTarget(ValueError):
     """The target names something the labeler cannot honor.
 
@@ -447,10 +462,12 @@ class ProjectLimits:
     max_live_pipelines: int
     live_pipelines: int
     max_training_spend_usd_per_month: int
+    # The staff ceiling on max_training_spend_usd_per_month, in whole US dollars.
+    training_spend_ceiling_usd_per_month: int
     # Token plus compute cost of this UTC calendar month's sandbox training runs, in US dollars.
     training_spend_usd: float
     training_spend_resets_at: datetime
-    # Where each limit came from: project, default or code.
+    # Where each limit came from: project, default, code or project_setting.
     max_training_runs_per_day_source: str
     max_iterations_per_run_source: str
     max_live_pipelines_source: str
