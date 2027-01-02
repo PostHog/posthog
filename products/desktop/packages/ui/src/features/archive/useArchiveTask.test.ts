@@ -8,6 +8,10 @@ import { taskKeys } from "../tasks/taskKeys";
 
 const mocks = vi.hoisted(() => ({
   archiveTask: vi.fn(),
+  archivedTaskIdsQueryKey: vi.fn(() => ["archived-task-ids"]),
+  listQueryKey: vi.fn(() => ["archive-list"]),
+  archiveMutate: vi.fn(async () => ({})),
+  serverArchiveScope: '["us","user-a",42]',
 }));
 
 vi.mock(
@@ -20,16 +24,21 @@ vi.mock(
   }),
 );
 vi.mock("@posthog/di/container", () => ({
-  resolveService: () => ({}),
+  resolveService: () => ({
+    archive: { archive: { mutate: mocks.archiveMutate } },
+  }),
 }));
 vi.mock("@posthog/host-router/react", () => ({
   useHostTRPC: () => ({
     archive: {
-      archivedTaskIds: { queryKey: () => ["archived-task-ids"] },
-      list: { queryKey: () => ["archive-list"] },
+      archivedTaskIds: { queryKey: mocks.archivedTaskIdsQueryKey },
+      list: { queryKey: mocks.listQueryKey },
       pathFilter: () => ({ queryKey: ["archive-path-filter"] }),
     },
   }),
+}));
+vi.mock("./useServerArchiveScope", () => ({
+  useServerArchiveScope: () => mocks.serverArchiveScope,
 }));
 vi.mock("./useUnarchiveTask", () => ({
   useUnarchiveTask: () => ({ restore: vi.fn() }),
@@ -103,4 +112,33 @@ describe("useArchiveTask", () => {
       );
     },
   );
+
+  it("scopes archive query keys and forwards serverArchiveScope when archiving", async () => {
+    mocks.archiveTask.mockImplementation(
+      async (
+        taskId: string,
+        deps: { archive: (id: string) => Promise<void> },
+      ) => {
+        await deps.archive(taskId);
+      },
+    );
+    const { result } = renderHook(() => useArchiveTask(), { wrapper });
+
+    await act(async () => {
+      await result.current.archiveTask({ taskId: "task-1" });
+    });
+
+    expect(mocks.archivedTaskIdsQueryKey).toHaveBeenCalledWith({
+      serverArchiveScope: mocks.serverArchiveScope,
+    });
+    expect(mocks.listQueryKey).toHaveBeenCalledWith({
+      serverArchiveScope: mocks.serverArchiveScope,
+    });
+    expect(mocks.archiveMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "task-1",
+        serverArchiveScope: mocks.serverArchiveScope,
+      }),
+    );
+  });
 });

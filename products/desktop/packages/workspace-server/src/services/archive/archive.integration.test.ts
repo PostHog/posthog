@@ -667,6 +667,45 @@ describe("ArchiveService integration", () => {
         ).not.toContain("Private server task");
       }));
 
+    it("scopes workspace-backed archived tasks to the archiving account", () =>
+      withTestContext({ mode: "local" }, async (ctx) => {
+        const legacyWs = ctx.workspaceRepo.create({
+          taskId: "legacy-local-task",
+          repositoryId: null,
+          mode: "local",
+        });
+        ctx.archiveRepo.create({
+          workspaceId: legacyWs.id,
+          branchName: null,
+          checkpointId: null,
+          title: "Legacy unscoped archive",
+        });
+
+        await ctx.service.archiveTask({
+          taskId: TASK_ID,
+          title: "Account A workspace task",
+          serverArchiveScope: "us:user-a:42",
+        });
+
+        expect(ctx.service.getArchivedTaskIds("us:user-a:42")).toEqual([
+          "legacy-local-task",
+          TASK_ID,
+        ]);
+        expect(ctx.service.getArchivedTaskIds("us:user-b:42")).toEqual([
+          "legacy-local-task",
+        ]);
+        expect(
+          ctx.service
+            .getArchivedTasks("us:user-b:42")
+            .map((task) => task.taskId),
+        ).toEqual(["legacy-local-task"]);
+
+        await ctx.service.unarchiveTask(TASK_ID);
+        expect(
+          ctx.taskMetadataRepo.findByTaskId(TASK_ID)?.serverArchiveScope,
+        ).toBeNull();
+      }));
+
     // Unarchive and delete are parallel "remove a rowless task from the archived
     // list" operations sharing the same arrange step; the per-case `extraAssert`
     // covers what's unique (delete also drops the metadata row, not just the
