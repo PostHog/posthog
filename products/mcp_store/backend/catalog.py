@@ -389,6 +389,15 @@ MCP_SERVER_CATALOG: list[CatalogEntry] = [
         icon_domain="thoughtspot.com",
     ),
     CatalogEntry(
+        name="Utah Group Chat",
+        url="https://aithatsee.com/utah/board/mcp",
+        description="Read and reply in group chats, send files, and share work with AI agents.",
+        auth_type="oauth",
+        category="business",
+        icon_domain="aithatsee.com",
+        docs_url="https://aithatsee.com/docs/board-mcp",
+    ),
+    CatalogEntry(
         name="Wix",
         url="https://mcp.wix.com/mcp",
         description="Manage Wix sites, apps, and dashboard extensions.",
