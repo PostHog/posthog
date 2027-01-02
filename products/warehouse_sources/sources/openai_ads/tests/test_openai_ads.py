@@ -274,6 +274,14 @@ class TestInsights:
         [
             ("campaign_inside_history", [{"id": "cmpn_1", "created_at": 1777075200}], "2026-04-25"),
             ("iso_created_at", [{"id": "cmpn_1", "created_at": "2026-04-25T10:00:00Z"}], "2026-04-25"),
+            (
+                "draft_before_published_campaign",
+                [
+                    {"id": "cmpn_draft", "created_at": 1776902400},
+                    {"id": "cmpn_1", "created_at": 1777075200, "start_time": 1777161600},
+                ],
+                "2026-04-26",
+            ),
             ("no_campaign_yet", [], "2026-07-20"),
             ("campaign_without_created_at", [{"id": "cmpn_1"}], "2025-07-22"),
         ]
@@ -288,6 +296,24 @@ class TestInsights:
         windows = _requested_windows(result.requests)
         assert windows[0]["since"] == expected_since
         assert windows[-1]["until"] == "2026-07-20"
+
+    @time_machine.travel("2026-07-21", tick=False)
+    def test_first_window_moves_start_forward_when_api_rejects_pre_delivery_range(self) -> None:
+        rejected = ScriptedResponse(status=400, json={"error": {"code": "server_error"}})
+        result = _driver().run(
+            "campaign_insights",
+            _insights_script(
+                rejected,
+                rejected,
+                _page([{"id": "b1", "start_time": 1, "end_time": 2}], has_more=False),
+                campaigns=[{"id": "cmpn_1", "created_at": 1777161600}],
+            ),
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 1
+        windows = _requested_windows(result.requests)
+        assert [window["since"] for window in windows[:3]] == ["2026-04-26", "2026-04-27", "2026-04-28"]
 
     @time_machine.travel("2026-07-21", tick=False)
     def test_resume_reuses_the_pinned_window_with_the_saved_cursor(self) -> None:
