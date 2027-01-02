@@ -14,6 +14,7 @@ from products.revenue_analytics.backend.views.sources.helpers import (
 from products.warehouse_sources.backend.facade.contracts import RevenueSourceTable
 from products.warehouse_sources.backend.facade.sources import (
     CHARGE_RESOURCE_NAME as STRIPE_CHARGE_RESOURCE_NAME,
+    INVOICE_PAYMENT_RESOURCE_NAME as STRIPE_INVOICE_PAYMENT_RESOURCE_NAME,
     INVOICE_RESOURCE_NAME as STRIPE_INVOICE_RESOURCE_NAME,
 )
 
@@ -107,6 +108,9 @@ def build(handle: SourceHandle) -> BuiltQuery:
     schemas = source.schemas
     invoice_schema = next((schema for schema in schemas if schema.name == STRIPE_INVOICE_RESOURCE_NAME), None)
     charge_schema = next((schema for schema in schemas if schema.name == STRIPE_CHARGE_RESOURCE_NAME), None)
+    invoice_payment_schema = next(
+        (schema for schema in schemas if schema.name == STRIPE_INVOICE_PAYMENT_RESOURCE_NAME), None
+    )
 
     if invoice_schema is None and charge_schema is None:
         return BuiltQuery(
@@ -118,12 +122,16 @@ def build(handle: SourceHandle) -> BuiltQuery:
 
     invoice_table: RevenueSourceTable | None = None
     charge_table: RevenueSourceTable | None = None
+    invoice_payment_table: RevenueSourceTable | None = None
 
     if invoice_schema is not None and invoice_schema.table is not None:
         invoice_table = invoice_schema.table
 
     if charge_schema is not None and charge_schema.table is not None:
         charge_table = charge_schema.table
+
+    if invoice_payment_schema is not None and invoice_payment_schema.table is not None:
+        invoice_payment_table = invoice_payment_schema.table
 
     if invoice_table is None and charge_table is None:
         return BuiltQuery(
@@ -379,6 +387,77 @@ def build(handle: SourceHandle) -> BuiltQuery:
     # Include charges that don't have an invoice unless explictly disabled
     invoiceless_charges_query: ast.SelectQuery | None = None
     if charge_table is not None and source.include_invoiceless_charges:
+        # Stripe API versions from 2025-03-31.basil removed the `invoice` field from charges, so
+        # `invoice_id` is empty on charges that pay an invoice. InvoicePayment holds that link. A
+        # charge whose payment matches a paid InvoicePayment is not invoiceless, or the view counts
+        # the invoice and the charge as two revenue items.
+        invoiced_payment_join: ast.JoinExpr | None = None
+        invoiceless_charge_filter: list[ast.Expr] = []
+        if invoice_payment_table is not None:
+            invoiced_payments_query = ast.SelectQuery(
+                select=[
+                    ast.Alias(alias="linked_payment_intent_id", expr=ast.Field(chain=["payment_intent_id"])),
+                    ast.Alias(alias="linked_charge_id", expr=ast.Field(chain=["charge_id"])),
+                ],
+                select_from=ast.JoinExpr(alias="invoice_payment", table=ast.Field(chain=[invoice_payment_table.name])),
+                where=ast.And(
+                    exprs=[
+                        ast.CompareOperation(
+                            op=ast.CompareOperationOp.Eq,
+                            left=ast.Field(chain=["status"]),
+                            right=ast.Constant(value="paid"),
+                        ),
+                        ast.Or(
+                            exprs=[
+                                ast.Call(name="notEmpty", args=[ast.Field(chain=["payment_intent_id"])]),
+                                ast.Call(name="notEmpty", args=[ast.Field(chain=["charge_id"])]),
+                            ]
+                        ),
+                    ]
+                ),
+                group_by=[
+                    ast.Field(chain=["payment_intent_id"]),
+                    ast.Field(chain=["charge_id"]),
+                ],
+            )
+            invoiced_payment_join = ast.JoinExpr(
+                alias="invoiced_payment",
+                table=invoiced_payments_query,
+                join_type="LEFT JOIN",
+                constraint=ast.JoinConstraint(
+                    constraint_type="ON",
+                    expr=ast.Or(
+                        exprs=[
+                            ast.And(
+                                exprs=[
+                                    ast.Call(name="notEmpty", args=[ast.Field(chain=["charge", "payment_intent_id"])]),
+                                    ast.CompareOperation(
+                                        op=ast.CompareOperationOp.Eq,
+                                        left=ast.Field(chain=["charge", "payment_intent_id"]),
+                                        right=ast.Field(chain=["invoiced_payment", "linked_payment_intent_id"]),
+                                    ),
+                                ]
+                            ),
+                            ast.And(
+                                exprs=[
+                                    ast.Call(name="notEmpty", args=[ast.Field(chain=["charge", "id"])]),
+                                    ast.CompareOperation(
+                                        op=ast.CompareOperationOp.Eq,
+                                        left=ast.Field(chain=["charge", "id"]),
+                                        right=ast.Field(chain=["invoiced_payment", "linked_charge_id"]),
+                                    ),
+                                ]
+                            ),
+                        ]
+                    ),
+                ),
+            )
+            # The LEFT JOIN fills unmatched right-side strings with '' because join_use_nulls is 0.
+            invoiceless_charge_filter = [
+                ast.Call(name="empty", args=[ast.Field(chain=["invoiced_payment", "linked_payment_intent_id"])]),
+                ast.Call(name="empty", args=[ast.Field(chain=["invoiced_payment", "linked_charge_id"])]),
+            ]
+
         invoiceless_charges_query = ast.SelectQuery(
             select=[
                 ast.Alias(alias="id", expr=ast.Field(chain=["id"])),
@@ -454,7 +533,15 @@ def build(handle: SourceHandle) -> BuiltQuery:
                 ),
             ],
             # Simple query, simply refer to the `stripe_charge` table
-            select_from=ast.JoinExpr(table=ast.Field(chain=[charge_table.name])),
+            select_from=(
+                ast.JoinExpr(
+                    alias="charge",
+                    table=ast.Field(chain=[charge_table.name]),
+                    next_join=invoiced_payment_join,
+                )
+                if invoiced_payment_join is not None
+                else ast.JoinExpr(table=ast.Field(chain=[charge_table.name]))
+            ),
             # Only include succeeded charges because they're the ones that represent revenue
             # and only include charges that don't have an invoice (i.e. one-time charges via Payment Intents)
             where=ast.And(
@@ -470,6 +557,7 @@ def build(handle: SourceHandle) -> BuiltQuery:
                         right=ast.Constant(value="succeeded"),
                         op=ast.CompareOperationOp.Eq,
                     ),
+                    *invoiceless_charge_filter,
                 ]
             ),
         )

@@ -51,6 +51,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
     CHARGE_RESOURCE_NAME,
     CUSTOMER_PAYMENT_METHOD_HISTORY_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
+    INVOICE_PAYMENT_RESOURCE_NAME,
     INVOICE_RESOURCE_NAME,
     PAYMENT_METHOD_HISTORY_MAPPING_KEY,
     PRODUCT_RESOURCE_NAME,
@@ -469,6 +470,10 @@ class StripeSource(
                 SuggestedTable(
                     table=INVOICE_RESOURCE_NAME,
                     tooltip="Enable for the best Revenue analytics experience.",
+                ),
+                SuggestedTable(
+                    table=INVOICE_PAYMENT_RESOURCE_NAME,
+                    tooltip="Enable so revenue analytics does not count invoice charges twice on Stripe API versions from 2025-03-31.basil.",
                 ),
                 SuggestedTable(
                     table=SUBSCRIPTION_RESOURCE_NAME,
