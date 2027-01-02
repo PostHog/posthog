@@ -281,3 +281,121 @@ async def test_embedding_outage_preserves_batch_until_recovery_or_timeout(
                 assert emitted == []
                 assert completed == []
                 assert [drop.stage for drop in drops] == ["grouping_prep"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_search_enabled", [True, False])
+async def test_raw_signal_embedding_search_runs_and_labels_candidate_arm(raw_search_enabled: bool) -> None:
+    from products.signals.backend.temporal.types import ReportContext, SignalCandidate
+
+    signal = EmitSignalInputs(
+        team_id=1,
+        signal_id="sig-1",
+        source_product="zendesk",
+        source_type="ticket",
+        source_id="ticket-1",
+        description="restated customer ticket",
+    )
+    source_sync_signal = EmitSignalInputs(
+        team_id=1,
+        signal_id="sig-sync",
+        source_product="github",
+        source_type="issue",
+        source_id="gh-1",
+        description="source update",
+        sync_with_source=True,
+        source_match_signal_id="prev-sig",
+        source_match_report_id="existing-report",
+    )
+    raw_candidate = SignalCandidate(
+        signal_id="dup-sig",
+        report_id="dup-report",
+        content="original customer ticket",
+        distance=0.285,
+        source_product="zendesk",
+        source_type="ticket",
+    )
+    searched_embeddings: list[list[float]] = []
+    fetched_report_ids: list[str] = []
+    captured_match_input: grouping.MatchSignalToReportInput | None = None
+
+    async def execute(activity: object, input: object, **kwargs: object) -> object:
+        nonlocal captured_match_input
+        if activity == grouping.get_embedding_activity:
+            assert isinstance(input, grouping.GenerateEmbeddingInput)
+            if input.content == "paraphrased query":
+                return grouping.GenerateEmbeddingOutput(embedding=[1.0, 2.0])
+            if input.content == "restated customer ticket":
+                return grouping.GenerateEmbeddingOutput(embedding=[10.0, 20.0])
+            return grouping.GenerateEmbeddingOutput(embedding=[99.0, 99.0])
+        if activity == grouping.generate_search_queries_activity:
+            return grouping.GenerateSearchQueriesOutput(queries=["paraphrased query"])
+        if activity == grouping.run_signal_semantic_search_activity:
+            assert isinstance(input, grouping.RunSignalSemanticSearchInput)
+            searched_embeddings.append(input.embedding)
+            if input.embedding == [10.0, 20.0]:
+                return RunSignalSemanticSearchOutput(candidates=[raw_candidate])
+            return RunSignalSemanticSearchOutput(candidates=[])
+        if activity == grouping.fetch_report_contexts_activity:
+            assert isinstance(input, grouping.FetchReportContextsInput)
+            fetched_report_ids.extend(input.report_ids)
+            return grouping.FetchReportContextsOutput(
+                contexts={
+                    "dup-report": ReportContext(
+                        report_id="dup-report",
+                        title="Duplicate ticket report",
+                        signal_count=1,
+                    )
+                }
+            )
+        if activity == grouping.match_signal_to_report_activity:
+            assert isinstance(input, grouping.MatchSignalToReportInput)
+            if input.signal_id == "sig-1":
+                captured_match_input = input
+            return NewReportMatch(
+                title="Example report",
+                summary="Example summary",
+                match_metadata=NoMatchMetadata(reason="new"),
+            )
+        if activity == grouping.assign_and_emit_signal_activity:
+            return grouping.AssignAndEmitSignalOutput(
+                report_id="report", promoted=False, timestamp=datetime.now(UTC), run_count=0
+            )
+        if activity == grouping.wait_for_signal_in_clickhouse_activity:
+            return None
+        if activity == grouping.complete_signal_grouping_activity:
+            return None
+        raise AssertionError(f"Unexpected activity: {activity}")
+
+    with (
+        patch.object(grouping.workflow, "execute_activity", side_effect=execute),
+        patch.object(
+            grouping.workflow,
+            "patched",
+            side_effect=lambda name: raw_search_enabled and name == "signals-raw-embedding-search-v1",
+        ),
+        patch.object(grouping.workflow, "logger", Mock()),
+    ):
+        await grouping._process_signal_batch([signal, source_sync_signal], FetchSignalTypeExamplesOutput(examples=[]))
+
+    assert captured_match_input is not None
+    if raw_search_enabled:
+        assert searched_embeddings == [[1.0, 2.0], [10.0, 20.0]]
+        assert "dup-report" in fetched_report_ids
+        assert captured_match_input.queries == ["paraphrased query", grouping.RAW_SIGNAL_QUERY_LABEL]
+        assert captured_match_input.query_results[1] == [raw_candidate]
+        prompt = grouping._build_matching_prompt(
+            captured_match_input.description,
+            captured_match_input.source_product,
+            captured_match_input.source_type,
+            captured_match_input.queries,
+            captured_match_input.query_results,
+            captured_match_input.report_contexts,
+        )
+        assert f'--- Query 1: "{grouping.RAW_SIGNAL_QUERY_LABEL}" ---' in prompt
+        assert "dup-sig" in prompt
+        assert "found by 1/2 queries" in prompt
+    else:
+        assert searched_embeddings == [[1.0, 2.0]]
+        assert "dup-report" not in fetched_report_ids
+        assert captured_match_input.queries == ["paraphrased query"]
