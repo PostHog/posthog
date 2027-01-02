@@ -58,6 +58,7 @@ SERVER_ERROR_MESSAGE = (
 _FORBIDDEN_PREFIX = "403 Client Error: Forbidden for url:"
 
 _T = TypeVar("_T")
+_UNSET = object()
 
 # OpenAI Ads keeps daily delivery reporting for the most recent 365 days and rejects an earlier
 # `since` with a 400 (https://developers.openai.com/ads/reporting). The window is one day shorter
@@ -294,25 +295,37 @@ def _account_currency(api_key: str) -> str:
 
 
 def _oldest_campaign_date(api_key: str) -> date | None:
-    """The day the account's oldest campaign was created, so a first sync can start there.
+    """The first day the account's campaigns delivered, so a first sync can start there.
 
     OpenAI Ads answers an insights range from before the account ran any campaign with a
     `server_error`, however short the range is, so a first sync that starts a year back fails on
-    its first window every time. An account with no campaign yet has nothing to report, so the
-    window starts at today and shrinks to one day. None keeps the full reporting history.
+    its first window every time. A campaign's `created_at` can be days before its first delivery:
+    a draft that was never published still has one. So the history starts at the earliest
+    campaign `start_time`, which is set only on campaigns that can deliver. Campaigns without a
+    `start_time` (drafts and old payloads) fall back to the oldest `created_at`.
+    An account with no campaign yet has nothing to report, so the window starts at today and
+    shrinks to one day. None keeps the full reporting history.
     """
+    first_created_at: Any = _UNSET
+    saw_campaign = False
     for page in _retry_forbidden_server_errors(
         _make_client(api_key).paginate(
             path="/v1/campaigns",
-            params={"limit": 1, "order": "asc"},
-            paginator=SinglePagePaginator(),
+            params={"limit": LIST_PAGE_SIZE, "order": "asc"},
+            paginator=_ListPaginator(),
             data_selector="data",
         )
     ):
         for campaign in page:
-            created_at = campaign.get("created_at")
-            return _to_utc_date(created_at) if created_at is not None else None
-    return datetime.now(tz=UTC).date()
+            saw_campaign = True
+            if first_created_at is _UNSET:
+                first_created_at = campaign.get("created_at")
+            start_time = campaign.get("start_time")
+            if start_time is not None:
+                return _to_utc_date(start_time)
+    if not saw_campaign:
+        return datetime.now(tz=UTC).date()
+    return _to_utc_date(first_created_at) if first_created_at is not _UNSET and first_created_at is not None else None
 
 
 def _list_pages(client: RESTClient, path: str, params: dict[str, Any]) -> Iterator[list[dict[str, Any]]]:
@@ -454,6 +467,19 @@ def _rest_config(
     }
 
 
+def _is_insights_range_server_error(error: HTTPError) -> bool:
+    """Whether OpenAI Ads rejected an insights date range that starts before any delivery.
+
+    It answers such a range with a 400 whose body code is `server_error`, not a 403 like its
+    ordinary server fault. No rows exist for the rejected part of the range, so moving the range
+    start forward keeps the sync moving and still reads every day that has delivery.
+    """
+    response = error.response
+    if response is None or response.status_code != 400:
+        return False
+    return "code=server_error" in str(error)
+
+
 def _insights_source(
     config: OpenAIAdsEndpointConfig,
     api_key: str,
@@ -516,19 +542,46 @@ def _insights_source(
     first_resource = window_resource(windows[0], resume.cursor if resume is not None else None)
 
     def pages() -> Iterator[Any]:
+        # A first sync can start before the account's first delivery: OpenAI Ads then rejects the
+        # window with a 400 `server_error` (see `_is_insights_range_server_error`). Move the window
+        # start forward one day at a time until the API accepts it, and keep the error if no window
+        # is accepted, so a real failure still ends the sync.
+        any_window_succeeded = False
+        last_skip_error: HTTPError | None = None
         for index, window in enumerate(windows):
-            resource = first_resource
             if index > 0:
                 # Every row of the earlier windows is already yielded, so a resume can start here.
                 resumable_source_manager.save_state(
                     OpenAIAdsResumeConfig(cursor=None, since=window.start, until=window.end)
                 )
                 resumable_source_manager.safe_point()
-                resource = window_resource(window, None)
-            # This wrapper hides the framework's own safe points, and a window can hold no rows.
-            for page in resource:
-                yield page
-                resumable_source_manager.safe_point()
+            current = window
+            resource: Resource | None = None
+            if index == 0:
+                resource = first_resource
+            while True:
+                if resource is None:
+                    resource = window_resource(current, None)
+                progressed = False
+                try:
+                    # This wrapper hides the framework's own safe points, and a window can hold no rows.
+                    for page in resource:
+                        progressed = True
+                        yield page
+                        resumable_source_manager.safe_point()
+                    any_window_succeeded = True
+                    break
+                except HTTPError as error:
+                    if any_window_succeeded or progressed or not _is_insights_range_server_error(error):
+                        raise
+                    last_skip_error = error
+                    next_start = date.fromisoformat(current.start) + timedelta(days=1)
+                    if next_start > date.fromisoformat(current.end):
+                        break
+                    current = SyncWindow(start=next_start.isoformat(), end=current.end)
+                    resource = None
+        if not any_window_succeeded and last_skip_error is not None:
+            raise last_skip_error
 
     return _source_response(
         config, lambda: _retry_forbidden_server_errors(pages()), column_hints=first_resource.column_hints
