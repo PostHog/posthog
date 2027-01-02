@@ -33,7 +33,7 @@ class EncryptedFieldMixin:
     @cached_property
     def keys(self):
         # NOTE: We previously encrypted some values with the SECRET_KEY which generally speaking we don't want or need to do
-        # The SALT_KEY env is rather our list of comma seperated keys that we want to use as our symmetric keys.
+        # The SALT_KEY env is rather our list of comma separated keys that we want to use as our symmetric keys.
         # The SECRET_KEY should only be used for ephemeral data like access tokens
 
         # First we use the ENCRYPTION_SALT_KEYS env variable to generate keys
