@@ -1657,6 +1657,28 @@ _MOVED_COLUMN_FIELDS: dict[str, dict[str, ast.ExpressionField]] = {
     },
 }
 
+# Stripe's 2025-03-31.basil release moved the link between an invoice and its payment into the
+# InvoicePayment object. Its `payment` field is stored as JSON and holds either a PaymentIntent or a
+# Charge id, so expose both ids as fields for the revenue analytics view to join on.
+external_tables["stripe_invoicepayment"] = {
+    "id": StringDatabaseField(name="id"),
+    "object": StringDatabaseField(name="object"),
+    "status": StringDatabaseField(name="status"),
+    "invoice_id": StringDatabaseField(name="invoice"),
+    "payment": StringJSONDatabaseField(name="payment"),
+    "payment_type": _expression("payment_type", _json_str("payment", "type")),
+    "payment_intent_id": _expression("payment_intent_id", _json_str("payment", "payment_intent")),
+    "charge_id": _expression("charge_id", _json_str("payment", "charge")),
+    "amount_paid": IntegerDatabaseField(name="amount_paid"),
+    "amount_requested": IntegerDatabaseField(name="amount_requested"),
+    "currency": StringDatabaseField(name="currency"),
+    "is_default": BooleanDatabaseField(name="is_default"),
+    "livemode": BooleanDatabaseField(name="livemode"),
+    "status_transitions": StringJSONDatabaseField(name="status_transitions"),
+    "__created": IntegerDatabaseField(name="created", hidden=True),
+    "created_at": _expression("created_at", _epoch_to_datetime(_f("__created"))),
+}
+
 
 def _referenced_keys(field: ast.ExpressionField) -> set[str]:
     collector = _SingleFieldChainCollector()

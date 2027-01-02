@@ -48,6 +48,7 @@ class TestGetHogqlColumnNameMapping:
             ("stripe_invoice", "period_end", "period_end_at"),
             ("stripe_creditnote", "voided_at", "voided_at"),
             ("stripe_subscription", "latest_invoice", "latest_invoice_id"),
+            ("stripe_invoicepayment", "invoice", "invoice_id"),
         ]
     )
     def test_maps_raw_column_to_hogql_visible_name(self, table: str, raw: str, expected: str) -> None:
@@ -97,6 +98,16 @@ class TestResolveExternalTableFields:
         columns = _plain_columns("stripe_invoice")
 
         assert set(_resolve("stripe_invoice", columns)) == set(external_tables["stripe_invoice"])
+
+    def test_invoice_payment_json_fields_drop_without_payment_column(self) -> None:
+        columns = _plain_columns("stripe_invoicepayment") - {"payment"}
+
+        resolved = _resolve("stripe_invoicepayment", columns)
+
+        assert "invoice_id" in resolved
+        assert "payment_intent_id" not in resolved
+        assert "charge_id" not in resolved
+        assert "payment_type" not in resolved
 
     def test_unknown_table_has_no_curated_fields(self) -> None:
         assert resolve_external_table_fields("some_postgres_table", []) is None

@@ -17,6 +17,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.github.nam
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.constants import (
     CHARGE_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
+    INVOICE_PAYMENT_RESOURCE_NAME,
     INVOICE_RESOURCE_NAME,
     PRODUCT_RESOURCE_NAME,
     SUBSCRIPTION_RESOURCE_NAME,
@@ -27,6 +28,7 @@ github_schema_repo_endpoint = schema_repo_endpoint
 __all__ = [
     "CHARGE_RESOURCE_NAME",
     "CUSTOMER_RESOURCE_NAME",
+    "INVOICE_PAYMENT_RESOURCE_NAME",
     "INVOICE_RESOURCE_NAME",
     "NamingConvention",
     "PRODUCT_RESOURCE_NAME",

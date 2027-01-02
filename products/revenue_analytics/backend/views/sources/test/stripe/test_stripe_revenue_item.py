@@ -16,6 +16,7 @@ from products.revenue_analytics.backend.views.sources.test.stripe.base import St
 from products.warehouse_sources.backend.facade.sources import (
     CHARGE_RESOURCE_NAME,
     CUSTOMER_RESOURCE_NAME,
+    INVOICE_PAYMENT_RESOURCE_NAME,
     INVOICE_RESOURCE_NAME,
     PRODUCT_RESOURCE_NAME,
     SUBSCRIPTION_RESOURCE_NAME,
@@ -99,6 +100,27 @@ class TestRevenueItemStripeBuilder(StripeSourceBaseTest):
 
         with self.assertRaises(ValueError):
             build(handle)
+
+    def test_invoiceless_charges_exclude_charges_linked_to_paid_invoice_payments(self):
+        schemas = [CHARGE_RESOURCE_NAME, INVOICE_RESOURCE_NAME, INVOICE_PAYMENT_RESOURCE_NAME]
+        self.setup_stripe_external_data_source(schemas=schemas)
+
+        query_sql = build(self.stripe_handle).query.to_hogql()
+
+        assert "invoice_payment" in query_sql
+        assert "LEFT JOIN" in query_sql
+        assert "linked_payment_intent_id" in query_sql
+        assert "linked_charge_id" in query_sql
+        assert "empty(invoiced_payment.linked_payment_intent_id)" in query_sql
+        assert "empty(invoiced_payment.linked_charge_id)" in query_sql
+
+    def test_invoiceless_charges_keep_charges_when_invoice_payments_not_synced(self):
+        schemas = [CHARGE_RESOURCE_NAME, INVOICE_RESOURCE_NAME]
+        self.setup_stripe_external_data_source(schemas=schemas)
+
+        query_sql = build(self.stripe_handle).query.to_hogql()
+
+        assert "invoice_payment" not in query_sql
 
     def test_revenue_item_query_contains_required_fields(self):
         """Test that the generated query contains all required revenue item fields."""
