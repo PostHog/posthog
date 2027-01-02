@@ -2,7 +2,10 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deriveWorktreePath } from "./worktree-path";
+import {
+  deriveWorktreePath,
+  getManagedWorktreeParentDir,
+} from "./worktree-path";
 
 const REPO = "/repos/posthog";
 const REPO_NAME = "posthog";
@@ -55,5 +58,40 @@ describe("deriveWorktreePath", () => {
     expect(deriveWorktreePath(tmpDir, "/a/b/other-repo", "feat")).toBe(
       path.join(tmpDir, "feat", "other-repo"),
     );
+  });
+});
+
+describe("getManagedWorktreeParentDir", () => {
+  const BASE = "/managed/worktrees";
+  const REPO = "/repos/posthog";
+
+  it("returns the dedicated parent for the managed layout", () => {
+    expect(
+      getManagedWorktreeParentDir(path.join(BASE, NAME, REPO_NAME), BASE, REPO),
+    ).toBe(path.join(BASE, NAME));
+  });
+
+  it.each([
+    ["legacy shared layout", path.join(BASE, REPO_NAME, NAME)],
+    ["external adopted worktree", "/Users/dev/code/posthog.feature"],
+    [
+      "path next to the base with a shared prefix",
+      "/managed/worktrees-evil/p/posthog",
+    ],
+    ["ambiguous legacy-shaped path", path.join(BASE, REPO_NAME, REPO_NAME)],
+    ["unexpected deeper nesting", path.join(BASE, NAME, "nested", REPO_NAME)],
+    ["the base directory itself", BASE],
+  ])("does not return a parent for %s", (_label, worktreePath) => {
+    expect(getManagedWorktreeParentDir(worktreePath, BASE, REPO)).toBeNull();
+  });
+
+  it("resolves relative and dot-segment paths before checking the layout", () => {
+    expect(
+      getManagedWorktreeParentDir(
+        path.join(BASE, NAME, "..", NAME, REPO_NAME),
+        BASE,
+        "/repos/./posthog",
+      ),
+    ).toBe(path.join(BASE, NAME));
   });
 });

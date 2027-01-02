@@ -1,4 +1,3 @@
-import path from "node:path";
 import {
   ROOT_LOGGER,
   type RootLogger,
@@ -50,7 +49,10 @@ import {
   captureWorktreeCheckpoint,
   restoreWorktreeFromCheckpoint,
 } from "../worktree-checkpoint/worktree-checkpoint";
-import { deriveWorktreePath as deriveWorktreePathFromBase } from "../worktree-path/worktree-path";
+import {
+  deriveWorktreePath as deriveWorktreePathFromBase,
+  getManagedWorktreeParentDir,
+} from "../worktree-path/worktree-path";
 import { getCurrentBranchName } from "../worktree-query/worktree-query";
 import { recoverArchiveDetailsFromLogs } from "./archive-recovery";
 import { ARCHIVE_FILE_WATCHER, ARCHIVE_SESSION_CANCELLER } from "./identifiers";
@@ -324,14 +326,20 @@ export class ArchiveService {
         await step(
           async () => {
             try {
+              const worktreeBasePath =
+                this.workspaceSettings.getWorktreeLocation();
               const manager = new WorktreeManager({
                 mainRepoPath: folderPath,
-                worktreeBasePath: this.workspaceSettings.getWorktreeLocation(),
+                worktreeBasePath,
                 logger: this.log,
               });
               await manager.deleteWorktree(worktreePath);
-              const parentDir = path.dirname(worktreePath);
-              await forceRemove(parentDir);
+              const parentDir = getManagedWorktreeParentDir(
+                worktreePath,
+                worktreeBasePath,
+                folderPath,
+              );
+              if (parentDir) await forceRemove(parentDir);
             } catch (error) {
               this.log.warn(
                 `Failed to remove worktree at ${worktreePath}; archiving anyway (on-disk worktree may need manual cleanup)`,
@@ -475,9 +483,11 @@ export class ArchiveService {
           },
           async () => {
             if (restoredWorktreeName) {
+              const worktreeBasePath =
+                this.workspaceSettings.getWorktreeLocation();
               const manager = new WorktreeManager({
                 mainRepoPath: folderPath,
-                worktreeBasePath: this.workspaceSettings.getWorktreeLocation(),
+                worktreeBasePath,
                 logger: this.log,
               });
               const worktreePath = await this.deriveWorktreePath(
@@ -485,8 +495,12 @@ export class ArchiveService {
                 restoredWorktreeName,
               );
               await manager.deleteWorktree(worktreePath);
-              const parentDir = path.dirname(worktreePath);
-              await forceRemove(parentDir);
+              const parentDir = getManagedWorktreeParentDir(
+                worktreePath,
+                worktreeBasePath,
+                folderPath,
+              );
+              if (parentDir) await forceRemove(parentDir);
             }
           },
         );

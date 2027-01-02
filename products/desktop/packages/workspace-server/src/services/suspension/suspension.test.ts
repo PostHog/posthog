@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockGetAutoSuspendEnabled = vi.hoisted(() => vi.fn(() => true));
@@ -133,7 +134,7 @@ function makeService(mocks: ReturnType<typeof createMocks>) {
 
 function seedWorktreeWorkspace(
   mocks: ReturnType<typeof createMocks>,
-  overrides: Partial<Workspace> = {},
+  overrides: Partial<Workspace> & { worktreePath?: string } = {},
 ) {
   const ws = mocks.workspaceRepo.create({
     taskId: overrides.taskId ?? "task-1",
@@ -150,7 +151,7 @@ function seedWorktreeWorkspace(
   mocks.worktreeRepo.create({
     workspaceId: resolved.id,
     name: `wt-${resolved.taskId}`,
-    path: `/tmp/worktrees/wt-${resolved.taskId}/repo`,
+    path: overrides.worktreePath ?? `/tmp/worktrees/wt-${resolved.taskId}/repo`,
   });
   return resolved;
 }
@@ -318,6 +319,31 @@ describe("SuspensionService", () => {
         expect(suspended[0].reason).toBe("inactivity");
       },
     );
+  });
+
+  describe("worktree disk cleanup", () => {
+    it("does not force-remove the parent of an adopted external worktree", async () => {
+      const externalPath = "/Users/dev/code/posthog.feature";
+      seedWorktreeWorkspace(mocks, { worktreePath: externalPath });
+
+      await service.suspendTask("task-1", "manual");
+
+      expect(mockWorktreeManagerProto.deleteWorktree).toHaveBeenCalledWith(
+        externalPath,
+      );
+      expect(fs.rm).not.toHaveBeenCalled();
+    });
+
+    it("reclaims the dedicated parent of a managed worktree", async () => {
+      seedWorktreeWorkspace(mocks);
+
+      await service.suspendTask("task-1", "manual");
+
+      expect(fs.rm).toHaveBeenCalledWith(
+        "/tmp/worktrees/wt-task-1",
+        expect.objectContaining({ recursive: true, force: true }),
+      );
+    });
   });
 
   describe("withRollback", () => {
