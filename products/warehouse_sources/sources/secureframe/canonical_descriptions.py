@@ -58,7 +58,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "owner_assigned_at": "The date the test owner was assigned.",
             "owner_name": "The test owner's name.",
             "pass": "True if the test is passing, false otherwise.",
-            "passed_with_upload": "True if the test passed from the existance of an upload, false otherwise.",
+            "passed_with_upload": "True if the test passed from the existence of an upload, false otherwise.",
             "passed_with_upload_justification": "The justification used on evidence upload to pass the test if applicable.",
             "promote_at": "The current date set for implementation of the test.",
             "promoted_by_name": "The name of the user who set the implementation date.",
