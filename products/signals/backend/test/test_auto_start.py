@@ -822,7 +822,8 @@ def test_autostart_blocks_a_repository_the_installation_no_longer_reaches(team: 
         )
 
     assert outcome == AutostartOutcome(
-        status="blocked", reason="Connect or repair GitHub access to the selected repository"
+        status="blocked",
+        reason="The report's repository is no longer connected; select a connected repository to fix it",
     )
     create_task.assert_not_called()
 

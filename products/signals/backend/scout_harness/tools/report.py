@@ -1433,6 +1433,39 @@ def _normalize_repository(repository: str | None) -> str | None:
     return normalized
 
 
+def _validate_connected_repository_sync(
+    team_id: int, repository: str | None, *, report_id: str | None = None
+) -> None:
+    """Refuse an explicit repository that the team's GitHub connection cannot reach."""
+    if repository is None or repository == NO_REPO:
+        return
+    from products.signals.backend.report_generation.select_repo import (  # noqa: PLC0415
+        capture_saved_repository_unreachable,
+        saved_repository_connected,
+    )
+
+    if not saved_repository_connected(team_id, repository):
+        capture_saved_repository_unreachable(
+            team_id=team_id,
+            repository=repository,
+            path="scout",
+            report_id=report_id,
+        )
+        raise InvalidScoutReportError(
+            f"Repository '{repository}' is not reachable by this project's GitHub connection. "
+            "Choose a connected repository or omit `repository`."
+        )
+
+
+async def _validate_connected_repository(
+    team_id: int, repository: str | None, *, report_id: str | None = None
+) -> None:
+    """Async wrapper for `_validate_connected_repository_sync`."""
+    await database_sync_to_async(_validate_connected_repository_sync, thread_sensitive=False)(
+        team_id, repository, report_id=report_id
+    )
+
+
 SOURCE_ISSUE_ALREADY_REPORTED_REASON = "source_issue_already_reported"
 
 
@@ -2484,7 +2517,8 @@ async def emit_report(
     built_tags = _build_tags(tags) or []
     # Validate the explicit repository format up front (cheap, pure) so a malformed `owner/repo` fails
     # before the safety-judge LLM call rather than after.
-    _normalize_repository(repository)
+    normalized_repository = _normalize_repository(repository)
+    await _validate_connected_repository(team.id, normalized_repository)
     signals = _build_signals(evidence)
     validate_scout_report(title, summary, signals)
     actionability_assessment = _build_actionability(
@@ -2722,7 +2756,8 @@ def emit_report_sync(
     built_tags = _build_tags(tags) or []
     # Validate the explicit repository format up front (cheap, pure) so a malformed `owner/repo` fails
     # before the safety-judge LLM call rather than after.
-    _normalize_repository(repository)
+    normalized_repository = _normalize_repository(repository)
+    _validate_connected_repository_sync(team.id, normalized_repository)
     signals = _build_signals(evidence)
     validate_scout_report(title, summary, signals)
     actionability_assessment = _build_actionability(
@@ -3706,6 +3741,7 @@ async def edit_report(
     )
     # Validated up front (cheap, pure) so a malformed `owner/repo` fails before the safety-judge call.
     normalized_repository = _normalize_repository(repository)
+    _validate_connected_repository_sync(team.id, normalized_repository, report_id=report_id)
     built_actionability = _build_edit_actionability(
         choice=actionability, explanation=actionability_explanation, already_addressed=already_addressed
     )
@@ -3864,6 +3900,7 @@ def edit_report_sync(
     )
     # Validated up front (cheap, pure) so a malformed `owner/repo` fails before the safety-judge call.
     normalized_repository = _normalize_repository(repository)
+    _validate_connected_repository_sync(team.id, normalized_repository, report_id=report_id)
     built_actionability = _build_edit_actionability(
         choice=actionability, explanation=actionability_explanation, already_addressed=already_addressed
     )
