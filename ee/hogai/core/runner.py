@@ -602,7 +602,12 @@ class BaseAgentRunner(ABC):
                     or len(proposal_ids) != len(set(proposal_ids))
                     or any(proposal_id not in approval_interrupts for proposal_id in proposal_ids)
                     or any(
-                        approval_interrupts[proposal_id].value.tool_name != "create_insight"
+                        (
+                            approval_interrupts[proposal_id].value.get("tool_name")
+                            if isinstance(approval_interrupts[proposal_id].value, dict)
+                            else approval_interrupts[proposal_id].value.tool_name
+                        )
+                        != "create_insight"
                         for proposal_id in proposal_ids
                         if proposal_id in approval_interrupts
                     )

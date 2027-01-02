@@ -2622,6 +2622,23 @@
             "required": ["action", "proposal_id"],
             "type": "object"
         },
+"ApproveAllResumePayload": {
+            "additionalProperties": false,
+            "properties": {
+                "action": {
+                    "const": "approve_all",
+                    "type": "string"
+                },
+                "proposal_ids": {
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                }
+            },
+            "required": ["action", "proposal_ids"],
+            "type": "object"
+        },
         "ArtifactContent": {
             "anyOf": [
                 {
@@ -58816,6 +58833,9 @@
             "anyOf": [
                 {
                     "$ref": "#/definitions/ApprovalResumePayload"
+                },
+                {
+                    "$ref": "#/definitions/ApproveAllResumePayload"
                 },
                 {
                     "$ref": "#/definitions/FormResumePayload"

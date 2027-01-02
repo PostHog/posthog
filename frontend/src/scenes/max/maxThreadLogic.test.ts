@@ -3292,13 +3292,13 @@ describe('maxThreadLogic', () => {
             logic.actions.setConversation(MOCK_CONVERSATION)
             for (const id of ['first', 'second', 'third']) {
                 logic.actions.addPendingApprovalData(approval(id, 'pending'))
+                logic.actions.setPendingApproval(id)
             }
             logic.actions.setResolvedApprovalStatus('third', 'approved')
-            logic.actions.setPendingApproval('first')
 
             await expectLogic(logic, () => {
                 logic.actions.continueAfterRejection('first', 'monthly')
-            }).toDispatchActions(['autoRejectPendingApprovals'])
+            }).toDispatchActions(['autoRejectPendingApprovals', 'clearPendingApproval'])
 
             expect(logic.values.resolvedApprovalStatuses['second']?.status).toBe('auto_rejected')
             expect(logic.values.resolvedApprovalStatuses['third']?.status).toBe('approved')
@@ -3320,6 +3320,25 @@ describe('maxThreadLogic', () => {
             logic.actions.setConversation({ ...MOCK_CONVERSATION, pending_approvals: [approval('other', 'pending')] })
             expect(logic.values.pendingApprovalsData['other'].decision_status).toBe('pending')
             expect(visibleProposal()).toBe('other')
+        })
+
+        it('keeps active approvals in tool-call order and drops IDs absent from the server state', () => {
+            logic.actions.setConversation({
+                ...MOCK_CONVERSATION,
+                pending_approvals: [approval('first', 'pending'), approval('second', 'pending')],
+            })
+            expect(logic.values.activePendingApprovalProposalIds).toEqual(['first', 'second'])
+
+            logic.actions.addPendingApprovalData(approval('stale', 'pending'))
+            logic.actions.setPendingApproval('stale')
+            expect(logic.values.activePendingApprovalProposalIds).toEqual(['first', 'second', 'stale'])
+
+            logic.actions.setConversation({
+                ...MOCK_CONVERSATION,
+                pending_approvals: [approval('first', 'pending'), approval('second', 'pending')],
+            })
+            expect(logic.values.activePendingApprovalProposalIds).toEqual(['first', 'second'])
+            expect(logic.values.pendingApprovalsData.stale?.decision_status).toBe('pending')
         })
     })
 

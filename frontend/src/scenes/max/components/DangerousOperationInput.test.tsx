@@ -69,10 +69,27 @@ describe('DangerousOperationInput', () => {
 
         expect(screen.getByText('Update insight one')).toBeInTheDocument()
         expect(screen.getByText('Update insight two')).toBeInTheDocument()
+        expect(screen.getByText('Change 1 of 2')).toBeInTheDocument()
+        expect(screen.getByText('Change 2 of 2')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Approve first change' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Reject first change' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: 'Approve all 2 insight edits' }))
 
         expect(continueAfterApprovals).toHaveBeenCalledWith(['proposal-1', 'proposal-2'])
         expect(continueAfterApproval).not.toHaveBeenCalled()
+    })
+
+    it('keeps the single-operation approval action label', () => {
+        render(
+            <DangerousOperationInput
+                operations={[{ ...insightOperations[0], toolName: 'create_experiment', preview: 'Create experiment' }]}
+            />
+        )
+
+        fireEvent.click(screen.getByRole('button', { name: 'Approve and execute' }))
+
+        expect(continueAfterApproval).toHaveBeenCalledWith('proposal-1')
+        expect(continueAfterApprovals).not.toHaveBeenCalled()
     })
 
     it('does not offer bulk approval when a pending operation is not an insight edit', () => {

@@ -181,8 +181,6 @@ export interface maxThreadLogicValues {
     activeStreamingThreads: number // maxLogic
     activeThreadKey: string // maxLogic
     autoRun: boolean // maxLogic
-    inAppPromptMode: { mode: AgentMode | null } | null // maxLogic
-    linkPromptMode: string | null // maxLogic
     parentConversationId: string | null // maxLogic
     pendingBindTaskId: string | null // maxLogic
     question: string // maxLogic
@@ -227,6 +225,7 @@ export interface maxThreadLogicValues {
     isSharedThread: boolean
     multiQuestionFormPending: boolean
     pendingApprovalProposalId: string | null
+    activePendingApprovalProposalIds: string[]
     pendingApprovalsData: Record<string, PendingApproval>
     pendingPrompt: string | null
     queueData: {
@@ -556,6 +555,9 @@ export interface maxThreadLogicActions {
     setPendingApproval: (proposalId: string) => {
         proposalId: string
     }
+    removePendingApproval: (proposalId: string) => {
+        proposalId: string
+    }
     setQueueLimit: (limit: number) => {
         limit: number
     }
@@ -786,8 +788,6 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             [
                 'question',
                 'autoRun',
-                'inAppPromptMode',
-                'linkPromptMode',
                 'threadLogicKey as activeThreadKey',
                 'activeStreamingThreads',
                 'conversationId as parentConversationId',
@@ -930,6 +930,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         }),
         setCancelLoading: (cancelLoading: boolean) => ({ cancelLoading }),
         setPendingApproval: (proposalId: string) => ({ proposalId }),
+        removePendingApproval: (proposalId: string) => ({ proposalId }),
         clearPendingApproval: true,
         autoRejectPendingApprovals: true,
         appendSandboxEntry: (entry: LogEntry) => ({ entry }),
@@ -1186,6 +1187,20 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                     // Otherwise, use the first (newest) pending approval
                     return pendingApprovals[0]?.proposal_id ?? null
                 },
+            },
+        ],
+        // Preserve approval events in tool-call order and exclude approvals no longer pending.
+        activePendingApprovalProposalIds: [
+            (props.conversation?.pending_approvals?.filter((approval) => approval.decision_status === 'pending') ?? [])
+                .map((approval) => approval.proposal_id),
+            {
+                setPendingApproval: (state, { proposalId }) =>
+                    state.includes(proposalId) ? state : [...state, proposalId],
+                removePendingApproval: (state, { proposalId }) => state.filter((id) => id !== proposalId),
+                clearPendingApproval: () => [],
+                setConversation: (_, { conversation }) =>
+                    (conversation?.pending_approvals?.filter((approval) => approval.decision_status === 'pending') ?? [])
+                        .map((approval) => approval.proposal_id),
             },
         ],
 
@@ -2494,11 +2509,13 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         },
         autoRejectPendingApprovals: () => {
             // The backend rejects the whole batch on feedback, so every card still pending is rejected too.
-            for (const approval of Object.values(values.pendingApprovalsData)) {
-                if (approval.decision_status === 'pending' && !values.resolvedApprovalStatuses[approval.proposal_id]) {
-                    actions.setResolvedApprovalStatus(approval.proposal_id, 'auto_rejected')
+            for (const proposalId of values.activePendingApprovalProposalIds) {
+                const approval = values.pendingApprovalsData[proposalId]
+                if (approval && approval.decision_status === 'pending' && !values.resolvedApprovalStatuses[proposalId]) {
+                    actions.setResolvedApprovalStatus(proposalId, 'auto_rejected')
                 }
             }
+            actions.clearPendingApproval()
         },
         continueAfterApproval: ({ proposalId }) => {
             actions.clearQueuedMessages()
@@ -2507,6 +2524,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             // mounted to show the resolved state. The alreadyResolved check in askMax
             // prevents auto-rejection for resolved approvals.
             actions.setResolvedApprovalStatus(proposalId, 'approved')
+            actions.removePendingApproval(proposalId)
             // Resume the conversation with the approval payload
             actions.streamConversation(
                 {
@@ -2524,6 +2542,8 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         continueAfterApprovals: ({ proposalIds }) => {
             actions.clearQueuedMessages()
             proposalIds.forEach((proposalId) => actions.setResolvedApprovalStatus(proposalId, 'approved'))
+            actions.clearPendingApproval()
+            posthog.capture('max bulk approval', { count: proposalIds.length })
             actions.streamConversation(
                 {
                     agent_mode: values.isSandboxMode ? null : values.agentMode,
@@ -2544,6 +2564,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             // mounted to show the resolved state with feedback. The alreadyResolved check
             // in askMax prevents auto-rejection for resolved approvals.
             actions.setResolvedApprovalStatus(proposalId, 'rejected', feedback)
+            actions.removePendingApproval(proposalId)
             if (feedback) {
                 actions.autoRejectPendingApprovals()
             }
@@ -3039,8 +3060,6 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             }
         }
 
-        applyHandoffAgentMode(logic)
-
         // Check for URL-based mode from side panel options (e.g., #panel=max:mode=research:question)
         // This must be done in maxThreadLogic's afterMount to ensure the correct instance sets the mode
         if (
@@ -3167,15 +3186,6 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         },
     })),
 ])
-
-function applyHandoffAgentMode({ actions, values, props }: maxThreadLogicType): void {
-    if (values.inAppPromptMode !== null) {
-        actions.setAgentMode(values.inAppPromptMode.mode)
-    }
-    if (props.panelId !== SIDE_PANEL_PANEL_ID && values.linkPromptMode) {
-        actions.setAgentMode(agentModeFromParam(values.linkPromptMode, values.featureFlags))
-    }
-}
 
 /**
  * Enhances AssistantMessages with tool call completion status by matching

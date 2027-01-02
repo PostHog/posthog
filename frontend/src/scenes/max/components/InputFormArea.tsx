@@ -55,7 +55,7 @@ function ActiveInputForm(): JSX.Element | null {
     // Use raw state values instead of selector to ensure re-renders on state changes
     const {
         activeMultiQuestionForm,
-        pendingApprovalProposalId,
+        activePendingApprovalProposalIds,
         pendingApprovalsData,
         resolvedApprovalStatuses,
         sandboxConversationKey,
@@ -66,24 +66,22 @@ function ActiveInputForm(): JSX.Element | null {
     // Resolved approvals are shown as summaries in the chat thread, not in the input area
     const activeDangerousOperationApprovals = useMemo(
         () =>
-            Object.values(pendingApprovalsData)
-                .filter(
-                    (approval) =>
-                        approval.decision_status === 'pending' && !resolvedApprovalStatuses[approval.proposal_id]
-                )
-                .map((approval) => ({
-                    status: 'pending_approval' as const,
-                    proposalId: approval.proposal_id,
-                    toolName: approval.tool_name,
-                    preview: approval.preview,
-                    payload: approval.payload as Record<string, unknown>,
-                }))
-                .sort(
-                    (left, right) =>
-                        Number(right.proposalId === pendingApprovalProposalId) -
-                        Number(left.proposalId === pendingApprovalProposalId)
-                ),
-        [pendingApprovalProposalId, pendingApprovalsData, resolvedApprovalStatuses]
+            activePendingApprovalProposalIds.flatMap((proposalId) => {
+                const approval = pendingApprovalsData[proposalId]
+                if (!approval || approval.decision_status !== 'pending' || resolvedApprovalStatuses[proposalId]) {
+                    return []
+                }
+                return [
+                    {
+                        status: 'pending_approval' as const,
+                        proposalId: approval.proposal_id,
+                        toolName: approval.tool_name,
+                        preview: approval.preview,
+                        payload: approval.payload as Record<string, unknown>,
+                    },
+                ]
+            }),
+        [activePendingApprovalProposalIds, pendingApprovalsData, resolvedApprovalStatuses]
     )
 
     // Sandbox permission requests take precedence in the input area, mirroring the LangGraph

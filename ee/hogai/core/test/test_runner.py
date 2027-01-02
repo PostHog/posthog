@@ -834,8 +834,17 @@ class TestRunnerClientToolCallInterrupt(BaseTest):
 
         def operation(name: str) -> Callable[[AssistantState], dict[str, object]]:
             def run(state: AssistantState) -> dict[str, object]:
-                response = interrupt(
-                    ApprovalRequest(
+                approval = (
+                    {
+                        "status": "pending_approval",
+                        "proposal_id": proposal_ids[name],
+                        "tool_name": "create_insight",
+                        "preview": name,
+                        "payload": {},
+                        "original_tool_call_id": name,
+                    }
+                    if name == "second"
+                    else ApprovalRequest(
                         proposal_id=proposal_ids[name],
                         tool_name="create_insight",
                         preview=name,
@@ -843,6 +852,7 @@ class TestRunnerClientToolCallInterrupt(BaseTest):
                         original_tool_call_id=name,
                     )
                 )
+                response = interrupt(approval)
                 if response["action"] == "approve":
                     executed.append(name)
                 return {}
@@ -875,6 +885,40 @@ class TestRunnerClientToolCallInterrupt(BaseTest):
             {decision["decision_status"] for decision in self.conversation.approval_decisions.values()},
             {"approved"},
         )
+
+    async def test_approve_all_rejects_a_proposal_that_is_not_pending(self) -> None:
+        proposal_id = str(uuid4())
+        runner, mock_graph = self._create_runner_with_interrupt(
+            ApprovalRequest(
+                proposal_id=proposal_id,
+                tool_name="create_insight",
+                preview="Update insight",
+                payload={},
+            )
+        )
+        runner._resume_payload = {"action": "approve_all", "proposal_ids": [proposal_id, str(uuid4())]}
+
+        with self.assertRaisesRegex(ValueError, "Approval does not match a pending operation"):
+            await runner._init_or_update_state()
+
+        mock_graph.aupdate_state.assert_not_called()
+
+    async def test_approve_all_rejects_non_insight_operations(self) -> None:
+        proposal_id = str(uuid4())
+        runner, mock_graph = self._create_runner_with_interrupt(
+            ApprovalRequest(
+                proposal_id=proposal_id,
+                tool_name="create_experiment",
+                preview="Create experiment",
+                payload={},
+            )
+        )
+        runner._resume_payload = {"action": "approve_all", "proposal_ids": [proposal_id, str(uuid4())]}
+
+        with self.assertRaisesRegex(ValueError, "Approval does not match a pending operation"):
+            await runner._init_or_update_state()
+
+        mock_graph.aupdate_state.assert_not_called()
 
     @parameterized.expand([("approve", None), ("reject", None), ("reject", "make them monthly")])
     async def test_response_targets_selected_parallel_approval(self, action: str, feedback: str | None) -> None:

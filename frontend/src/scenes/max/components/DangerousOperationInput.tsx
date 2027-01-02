@@ -20,9 +20,14 @@ export function DangerousOperationInput({ operations }: DangerousOperationInputP
     const [status, setStatus] = useState<'pending' | 'approving' | 'rejecting' | 'custom'>('pending')
     const proposalIds = operations.map((operation) => operation.proposalId)
     const firstOperation = operations[0]
+    const hasMultipleOperations = operations.length > 1
 
     const options: Option[] = [
-        { label: 'Approve this change', value: 'approve', icon: <IconCheck /> },
+        {
+            label: hasMultipleOperations ? 'Approve first change' : 'Approve and execute',
+            value: 'approve',
+            icon: <IconCheck />,
+        },
         ...(operations.length > 1 && operations.every((operation) => operation.toolName === 'create_insight')
             ? [
                   {
@@ -32,7 +37,11 @@ export function DangerousOperationInput({ operations }: DangerousOperationInputP
                   },
               ]
             : []),
-        { label: 'Reject this operation', value: 'reject', icon: <IconX /> },
+        {
+            label: hasMultipleOperations ? 'Reject first change' : 'Reject this operation',
+            value: 'reject',
+            icon: <IconX />,
+        },
     ]
 
     const handleSelect = (value: string | null): void => {
@@ -61,17 +70,24 @@ export function DangerousOperationInput({ operations }: DangerousOperationInputP
                 <IconWarning className="text-warning size-4" />
                 <span className="font-medium">Approval required</span>
             </div>
-            {operations.length > 1 || firstOperation.toolName !== 'finalize_plan' ? (
+            {hasMultipleOperations || firstOperation.toolName !== 'finalize_plan' ? (
                 <p className="text-xs text-secondary m-0">Review the changes below before approving:</p>
             ) : null}
             <LemonDivider className="my-0 -mx-3 w-[calc(100%+var(--spacing)*6)]" />
-            <div className="max-h-60 overflow-y-auto">
-                {operations.map((operation) => (
-                    <MarkdownMessage
-                        key={operation.proposalId}
-                        content={operation.preview}
-                        id={`approval-${operation.proposalId}`}
-                    />
+            <div className="max-h-60 overflow-y-auto flex flex-col gap-2">
+                {operations.map((operation, index) => (
+                    <div key={operation.proposalId} className="flex flex-col gap-2">
+                        {hasMultipleOperations && (
+                            <div className="text-xs font-semibold text-secondary">
+                                Change {index + 1} of {operations.length}
+                            </div>
+                        )}
+                        <MarkdownMessage
+                            content={operation.preview}
+                            id={`approval-${operation.proposalId}`}
+                        />
+                        {index < operations.length - 1 && <LemonDivider className="my-0" />}
+                    </div>
                 ))}
             </div>
             <LemonDivider className="my-0 -mx-3 w-[calc(100%+var(--spacing)*6)]" />
@@ -79,7 +95,11 @@ export function DangerousOperationInput({ operations }: DangerousOperationInputP
                 options={options}
                 onSelect={handleSelect}
                 allowCustom
-                customPlaceholder="Explain what you'd like instead..."
+                customPlaceholder={
+                    hasMultipleOperations
+                        ? `Explain what you'd like instead (rejects all ${operations.length} changes)...`
+                        : "Explain what you'd like instead..."
+                }
                 onCustomSubmit={handleCustomSubmit}
                 disabled={streamingActive}
                 loading={isLoading}
