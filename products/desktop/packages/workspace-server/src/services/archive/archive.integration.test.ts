@@ -484,7 +484,7 @@ describe("ArchiveService integration", () => {
         );
       }));
 
-    it("archive finds worktree at legacy path format", () =>
+    it("archive finds worktree at legacy path format without removing shared parent", () =>
       withTestContext({}, async (ctx) => {
         const repoName = path.basename(ctx.repoPath);
         const worktreeName = "legacy-wt";
@@ -493,6 +493,8 @@ describe("ArchiveService integration", () => {
           repoName,
           worktreeName,
         );
+        const legacyParent = path.dirname(legacyPath);
+        const siblingPath = path.join(legacyParent, "sibling.txt");
 
         await fs.mkdir(legacyPath, { recursive: true });
         ctx.git(`worktree add "${legacyPath}" HEAD --detach`);
@@ -500,6 +502,7 @@ describe("ArchiveService integration", () => {
           path.join(legacyPath, "legacy.txt"),
           "legacy content",
         );
+        await fs.writeFile(siblingPath, "keep");
 
         const workspace = ctx.workspaceRepo.create({
           taskId: TASK_ID,
@@ -517,6 +520,44 @@ describe("ArchiveService integration", () => {
 
         expect(archived.checkpointId).toBeTruthy();
         expect(await pathExists(legacyPath)).toBe(false);
+        expect(await pathExists(legacyParent)).toBe(true);
+        expect(await fs.readFile(siblingPath, "utf8")).toBe("keep");
+      }));
+
+    it("archive preserves the shared parent of an adopted external worktree", () =>
+      withTestContext({}, async (ctx) => {
+        const externalParent = path.join(
+          path.dirname(ctx.repoPath),
+          "code-parent",
+        );
+        const externalPath = path.join(externalParent, "posthog.feature");
+        const sentinelPath = path.join(
+          externalParent,
+          "unrelated-sentinel.txt",
+        );
+
+        await fs.mkdir(externalParent, { recursive: true });
+        await fs.writeFile(sentinelPath, "keep");
+        ctx.git(`worktree add "${externalPath}" HEAD --detach`);
+
+        const workspace = ctx.workspaceRepo.create({
+          taskId: TASK_ID,
+          repositoryId: ctx.repoId,
+          mode: "worktree",
+        });
+
+        ctx.worktreeRepo.create({
+          workspaceId: workspace.id,
+          name: "posthog.feature",
+          path: externalPath,
+        });
+
+        const archived = await ctx.service.archiveTask(ctx.archiveInput());
+
+        expect(archived.checkpointId).toBeTruthy();
+        expect(await pathExists(externalPath)).toBe(false);
+        expect(await pathExists(externalParent)).toBe(true);
+        expect(await fs.readFile(sentinelPath, "utf8")).toBe("keep");
       }));
 
     it("archive succeeds when worktree was deleted externally", () =>
