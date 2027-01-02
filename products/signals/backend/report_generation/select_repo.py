@@ -59,6 +59,7 @@ __all__ = [
     "REPO_SELECTION_DUMMY_REPOSITORY",
     "RepoSelectionRejectedError",
     "RepoSelectionResult",
+    "capture_saved_repository_unreachable",
     "persisted_repo_selection",
     "repo_selection_set_by_person",
     "resolve_team_github_integration",
@@ -107,6 +108,38 @@ def saved_repository_connected(team_id: int, repository: str) -> bool:
     """
     connected = list_team_connected_repositories(team_id)
     return not connected or repository.lower() in connected
+
+
+def capture_saved_repository_unreachable(
+    *, team_id: int, repository: str, path: str, report_id: str | None = None
+) -> None:
+    """Record that a saved or scout-supplied repository is unreachable by the team's GitHub connection."""
+    try:
+        import posthoganalytics  # noqa: PLC0415
+
+        from posthog.event_usage import groups  # noqa: PLC0415
+        from posthog.models import Team  # noqa: PLC0415
+
+        team = Team.objects.only("id", "uuid", "organization_id").get(id=team_id)
+        properties: dict[str, object] = {
+            "team_id": team_id,
+            "repository": repository,
+            "path": path,
+        }
+        if report_id is not None:
+            properties["report_id"] = report_id
+        posthoganalytics.capture(
+            distinct_id=str(team.uuid),
+            event="signal_report_saved_repository_unreachable",
+            properties=properties,
+            groups=groups(team=team),
+        )
+    except Exception as e:
+        logger.warning(
+            "signal_report_saved_repository_unreachable capture failed for report %s: %s",
+            report_id,
+            e,
+        )
 
 
 def repository_discovery_scope(

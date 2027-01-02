@@ -19946,6 +19946,38 @@ class TestCloudUsageGate(BaseTaskAPITest):
         self.assertIsNone(task.repository)
         self.assertNotIn("attacker/repo", task.repositories)
 
+    def test_create_pr_treats_unreachable_saved_repository_as_unresolved(self):
+        from products.signals.backend.models import SignalReport
+        from products.tasks.backend.facade.repo_selection_types import RepoSelectionResult
+
+        report = SignalReport.objects.create(team=self.team)
+        stale_selection = RepoSelectionResult(repository="old-org/old-repo", reason="stale")
+        with (
+            patch("products.signals.backend.facade.api.persisted_repo_selection", return_value=stale_selection),
+            patch("products.signals.backend.facade.api.saved_repository_connected", return_value=False),
+            patch("products.signals.backend.facade.api.capture_saved_repository_unreachable") as capture_mock,
+            patch("products.tasks.backend.logic.repo_selection.cascade.cascade_select_repository", return_value=None),
+        ):
+            response = self.client.post(
+                "/api/projects/@current/tasks/",
+                {
+                    "title": "Fix bug",
+                    "description": "Fix bug",
+                    "origin_product": Task.OriginProduct.SIGNAL_REPORT,
+                    "signal_report": str(report.id),
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(response.json()["code"], "report_implementation_repository_unresolved")
+        capture_mock.assert_called_once_with(
+            team_id=self.team.id,
+            repository="old-org/old-repo",
+            path="manual_implement",
+            report_id=str(report.id),
+        )
+
     def test_create_signal_report_task_rejects_client_repository(self):
         from products.signals.backend.models import SignalReport
 

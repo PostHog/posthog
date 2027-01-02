@@ -21,6 +21,7 @@ from products.signals.backend.github_optional import ResearchAccessPolicy
 from products.signals.backend.recurrence import recurrence_rejects_repository
 from products.signals.backend.report_generation.select_repo import (
     RepoSelectionResult,
+    capture_saved_repository_unreachable,
     persisted_repo_selection,
     resolve_team_github_integration,
     saved_repository_connected,
@@ -254,6 +255,12 @@ async def select_repository_activity(input: SelectRepositoryInput) -> RepoSelect
                     report_id=input.report_id,
                     team_id=input.team_id,
                     repository=previous.repository,
+                )
+                await database_sync_to_async(capture_saved_repository_unreachable, thread_sensitive=False)(
+                    team_id=input.team_id,
+                    repository=previous.repository,
+                    path="research",
+                    report_id=input.report_id,
                 )
                 previous = None
             if previous is not None and previous.repository is not None and sources is not None:

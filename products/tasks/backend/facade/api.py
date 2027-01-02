@@ -9098,7 +9098,9 @@ def create_task(
         and signal_report_task_relationship in (None, "implementation")
     ):
         from products.signals.backend.facade.api import (  # noqa: PLC0415 — cross-product read kept off the api import path
+            capture_saved_repository_unreachable,
             persisted_repo_selection,
+            saved_repository_connected,
         )
         from products.tasks.backend.logic.repo_selection.cascade import (  # noqa: PLC0415 — keeps repo-selection agent imports lazy
             cascade_select_repository,
@@ -9110,6 +9112,14 @@ def create_task(
         # the cascade rather than create a task whose sandbox can only read, never push.
         selection = persisted_repo_selection(str(signal_report.id))
         resolved_repository = selection.repository if selection is not None else None
+        if resolved_repository and not saved_repository_connected(team_id, resolved_repository):
+            capture_saved_repository_unreachable(
+                team_id=team_id,
+                repository=resolved_repository,
+                path="manual_implement",
+                report_id=str(signal_report.id),
+            )
+            resolved_repository = None
         if not resolved_repository:
             resolved_repository = cascade_select_repository(
                 team_id,
@@ -9119,7 +9129,7 @@ def create_task(
                 single_repo_wins=True,
                 allow_refresh=False,
             )
-            if selection is not None:
+            if selection is not None and selection.repository is None:
                 _capture_no_repo_selection_override(
                     team=team,
                     report_id=str(signal_report.id),

@@ -1621,6 +1621,22 @@ async def maybe_autostart_implementation_task(
             ResearchAccessPolicy.repository_available, thread_sensitive=False
         )(team_id, repository, priority=EgressPriority.BATCH)
         if not repository_reachable:
+            from products.signals.backend.report_generation.select_repo import (  # noqa: PLC0415
+                capture_saved_repository_unreachable,
+                saved_repository_connected,
+            )
+
+            if not await database_sync_to_async(saved_repository_connected, thread_sensitive=False)(team_id, repository):
+                await database_sync_to_async(capture_saved_repository_unreachable, thread_sensitive=False)(
+                    team_id=team_id,
+                    repository=repository,
+                    path="automatic_implementation",
+                    report_id=report_id,
+                )
+                return AutostartOutcome(
+                    status="blocked",
+                    reason="The report's repository is no longer connected; select a connected repository to fix it",
+                )
             return AutostartOutcome(
                 status="blocked", reason="Connect or repair GitHub access to the selected repository"
             )
