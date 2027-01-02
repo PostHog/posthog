@@ -383,6 +383,7 @@ class SpecificityResult(BaseModel):
 
 MAX_SIGNALS_IN_SPECIFICITY_CONTEXT = 8
 MAX_RESEARCHED_SUMMARY_CHARS = 2000
+RAW_SIGNAL_QUERY_LABEL = "nearest by the signal's own text"
 
 
 def _build_matching_prompt(
@@ -1639,17 +1640,31 @@ async def _process_signal_batch(
             )
         )
 
-        # Step 4: Semantic search for all queries (all parallel)
+        # Step 4: Semantic search for all queries + raw signal embeddings (all parallel)
+        use_raw_embedding_search = workflow.patched("signals-raw-embedding-search-v1")
+        raw_search_indices: list[int] = (
+            [
+                i
+                for i, signal in enumerate(batch)
+                if not (signal.source_match_signal_id and signal.source_match_report_id)
+            ]
+            if use_raw_embedding_search
+            else []
+        )
+        all_search_embeddings = [
+            *[emb.embedding for emb in all_query_embeddings],
+            *[signal_embeddings[i].embedding for i in raw_search_indices],
+        ]
         all_search_results: list[RunSignalSemanticSearchOutput] = list(
             await asyncio.gather(
                 *[
                     workflow.execute_activity(
                         run_signal_semantic_search_activity,
-                        RunSignalSemanticSearchInput(team_id=team_id, embedding=emb.embedding, limit=10),
+                        RunSignalSemanticSearchInput(team_id=team_id, embedding=emb, limit=10),
                         start_to_close_timeout=timedelta(minutes=5),
                         retry_policy=RetryPolicy(maximum_attempts=3),
                     )
-                    for emb in all_query_embeddings
+                    for emb in all_search_embeddings
                 ]
             )
         )
@@ -1672,6 +1687,11 @@ async def _process_signal_batch(
             per_signal_queries[sig_idx].append(q_text)
             per_signal_query_embeddings[sig_idx].append(all_query_embeddings[flat_idx].embedding)
             per_signal_ch_results[sig_idx].append(all_search_results[flat_idx].candidates)
+        raw_offset = len(all_query_embeddings)
+        for offset, sig_idx in enumerate(raw_search_indices):
+            per_signal_queries[sig_idx].append(RAW_SIGNAL_QUERY_LABEL)
+            per_signal_query_embeddings[sig_idx].append(signal_embeddings[sig_idx].embedding)
+            per_signal_ch_results[sig_idx].append(all_search_results[raw_offset + offset].candidates)
 
         # Step 4.5: Fetch report contexts for all CH candidates (group-aware matching)
         all_candidate_report_ids = list(
